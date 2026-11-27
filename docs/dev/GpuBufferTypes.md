@@ -320,6 +320,24 @@ draws through `MaterialPropertyBlock.SetConstantBuffer`, with a screen readback 
    - S4: not run. Without instancing, `DrawMeshInstancedProcedural` can't run, and the spike shader reports unsupported.
 4. **Vertex cost:** not run yet; it needs the real constant path.
 
+## Constant path on devices (2026-11-28, commit b759ef0)
+
+Profiling players from the dev project (6000.7.0b4), the feature matrix's base scene (1024 lights, 300 occluders, 433
+drawn, frozen, MSAA off): the GLES player resolves Auto to constant buffers (64 KB windows on both phones), the Vulkan
+player to structured buffers. GPU active cycles per frame (Mali counters), median of the last three samples:
+
+| Scenario | 15C GLES (constant) | 15C Vulkan (structured) | 11T GLES (constant) | 11T Vulkan (structured) |
+|---|---|---|---|---|
+| Full resolution | 40.0 M | 41.3 M | 9.5 M | 8.95 M |
+| Clip box rooms + cut-outs | 41.1 M | 40.6 M | 9.6 M | 9.05 M |
+| Light buffer 0.25 | 12.1 M | 11.1 M | 3.55 M | 3.50 M |
+
+- Within -3 % to +9 % of each other; these compare whole APIs and drivers, not only the buffer type (spike 4 would
+  force Constant on Vulkan in one player: needs a stress test switch).
+- No errors, link failures or skipped-light warnings; pictures match the Vulkan captures.
+- 16 KB windows weren't measured on phones (both bind 64 KB); the suite covers them on desktop
+  (FULUMA_GPU_BUFFER_TYPE=ConstantSmall).
+
 ## Spikes before the refactor
 
 1. **GLES compile:** compile the constant variants (16 and 64 KB) for GLES3x. Check `layout(std140) uniform` with a
