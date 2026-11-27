@@ -101,6 +101,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		[SerializeField, Range(SpotLightGpuMirror.MinimumRingLength, SpotLightGpuMirror.MaximumRingLength)]
 		private int dynamicBufferCount = SpotLightGpuMirror.DefaultRingLength;
 
+		[Tooltip("How the light data reaches the shader. Auto: constant buffers on OpenGL ES 3 and OpenGL Core, structured buffers elsewhere, each falling back to the other. Prefer Structured: structured buffers wherever the device has them in vertex shaders, else constant buffers. Constant: constant buffers only. The type in use is ActiveGpuBufferType.")]
+		[SerializeField] private GpuBufferType gpuBufferType = GpuBufferType.Auto;
+
 		[Header("Spot Lights")]
 		[Tooltip("Proxy mesh LODs for spot lights, picked per light by its size on screen. The built-in set is used when left empty.")]
 		[SerializeField] private SpotLightProxyArrayDescriptor spotLightDescriptor;
@@ -538,6 +541,28 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		public int DynamicBufferCount => dynamicBufferCount;
 
 		/// <summary>
+		/// How the light data reaches the shader (structured or constant buffers). Changing it recreates the pass.
+		/// </summary>
+		public GpuBufferType GpuBufferType
+		{
+			get => gpuBufferType;
+			set
+			{
+				if (value == gpuBufferType)
+					return;
+
+				gpuBufferType = value;
+				Create();
+			}
+		}
+
+		/// <summary>
+		/// The GPU buffer type in use on this device, from <see cref="GpuBufferType"/>; None when the pass couldn't be
+		/// created (it logs why).
+		/// </summary>
+		public GpuBufferStorage ActiveGpuBufferType => _spotLightRenderPass?.BufferStorage ?? GpuBufferStorage.None;
+
+		/// <summary>
 		/// Shader of the downsampled light buffer; null means the default (<c>Hidden/Fuluma/LightBuffer</c>). Changing it
 		/// recreates the pass.
 		/// </summary>
@@ -710,7 +735,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			_spotLightRenderPass = new FulumaSpotLightRenderPass(Store, shader, spotLightBufferSize, spotLightDescriptor,
 				IsUsing(FidelityFeatures.SpotLightLods), lightBufferScale, lightBufferShader, lightBufferUpsample, lightBufferLights,
-				largeLightScreenSize, IsUsing(FidelityFeatures.SceneDepth), clipBoxBufferSize, dynamicBufferCount)
+				largeLightScreenSize, IsUsing(FidelityFeatures.SceneDepth), clipBoxBufferSize, dynamicBufferCount, gpuBufferType)
 			{
 				renderPassEvent = @event
 			};
@@ -812,6 +837,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				lampGlare = LampGlare.None;
 			nearPlaneFadeDistance = ClampFinite(nearPlaneFadeDistance, MinNearPlaneFadeDistance, float.MaxValue, DefaultNearPlaneFadeDistance);
 			dynamicBufferCount = math.clamp(dynamicBufferCount, SpotLightGpuMirror.MinimumRingLength, SpotLightGpuMirror.MaximumRingLength);
+
+			if ((uint)gpuBufferType > (uint)GpuBufferType.Constant)
+				gpuBufferType = GpuBufferType.Auto;
 			maxSpotLights = math.max(1, maxSpotLights);
 			spotLightBufferSize = math.max(1, spotLightBufferSize);
 			clipBoxPieceLimit = math.clamp(clipBoxPieceLimit, FulumaSpotLightRenderPass.MinClipBoxPieces, FulumaSpotLightRenderPass.MaxClipBoxPieces);

@@ -662,6 +662,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				serialized.FindProperty("lightIntensity").floatValue = float.NaN;
 				serialized.FindProperty("nearPlaneFadeDistance").floatValue = -1f;
 				serialized.FindProperty("dynamicBufferCount").intValue = 9;
+				serialized.FindProperty("gpuBufferType").intValue = 7;
 				serialized.FindProperty("maxSpotLights").intValue = -5;
 				serialized.FindProperty("clipBoxPieceLimit").intValue = 1;
 				serialized.FindProperty("lightBufferScale").floatValue = float.PositiveInfinity;
@@ -676,6 +677,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				Assert.AreEqual(1f, feature.LightIntensity);
 				Assert.AreEqual(0.001f, feature.NearPlaneFadeDistance);
 				Assert.AreEqual(SpotLightGpuMirror.MaximumRingLength, feature.DynamicBufferCount);
+				Assert.AreEqual(GpuBufferType.Auto, feature.GpuBufferType);
 				Assert.AreEqual(1, feature.MaxSpotLights);
 				Assert.AreEqual(FulumaSpotLightRenderPass.MinClipBoxPieces, feature.ClipBoxPieceLimit);
 				Assert.AreEqual(LightBufferScaling.Full, feature.LightBufferScale);

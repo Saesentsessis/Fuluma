@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **GPU Buffer Type** setting (`GpuBufferType`: Auto, Prefer Structured, Constant) and `ActiveGpuBufferType`, the type in
+  use on this device. Auto follows URP's rule for its own light data: constant buffers on OpenGL ES 3 and OpenGL Core,
+  structured buffers elsewhere. The feature now also needs GPU instancing and at least 5 structured buffers in vertex
+  shaders for the structured type, and logs which one the device lacks.
+
 ### Changed
 
 - The visible light indices of a camera are uploaded with one `SetData`, packed back to back, into a GPU buffer sized

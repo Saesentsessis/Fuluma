@@ -72,8 +72,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		public const int MaxClipBoxPieces = 5;
 
-		private const string RenderPassCouldNotBeInitializedMessage =
-			"FulumaSpotLightRenderPass could not be initialized: it needs compute shaders and structured buffers (SSBOs) in vertex shaders.";
+		private const string NoInstancingMessage =
+			"FulumaSpotLightRenderPass could not be initialized: it needs GPU instancing, which Unity doesn't support on this device (SystemInfo.supportsInstancing).";
+
+		private const string NoGpuBufferTypeMessage =
+			"FulumaSpotLightRenderPass could not be initialized: this device supports no GPU buffer type that GPU Buffer Type {0} allows (structured buffers need {1} in vertex shaders, it has {2}; constant buffers: {3}).";
 
 		private const string MissingDepthTextureMessage =
 			"Fake spot lights need URP's depth texture here (no depth input attachment on this platform, or MSAA with a light buffer); enable 'Depth Texture' in the URP asset.";
@@ -170,6 +173,26 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		{
 			var g = math.clamp(anisotropy, 0f, 0.99f);
 			return new Vector4(1f - g * g, 1f + g * g, 2f * g, 0f);
+		}
+
+		/// <summary>
+		/// Why <see cref="GpuBufferTypes.Resolve(GpuBufferType, in GpuCapabilities)"/> found nothing: no instancing, or no
+		/// buffer type the setting allows.
+		/// </summary>
+		private static void LogNoBufferStorage(GpuBufferType requested, in GpuCapabilities capabilities)
+		{
+			if (capabilities.SupportsInstancing == false)
+			{
+				Debug.LogError(StringUtils.PrependFulumaPrefix(NoInstancingMessage));
+				return;
+			}
+
+			var constant = GpuBufferTypes.ConstantBuffersImplemented == false
+				? "not implemented yet"
+				: GpuBufferTypes.SupportsConstant(capabilities) ? "supported" : "not supported";
+			var vertexBuffers = capabilities.SupportsComputeShaders ? capabilities.MaxComputeBufferInputsVertex : 0;
+			Debug.LogError(StringUtils.PrependFulumaPrefix(string.Format(NoGpuBufferTypeMessage, requested,
+				GpuBufferTypes.StructuredBuffersNeeded, vertexBuffers, constant)));
 		}
 
 		/// <summary>
@@ -488,7 +511,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			LightBufferLights lightBufferLights = LightBufferLights.All,
 			float largeLightScreenSize = LightBufferScaling.DefaultLargeLightScreenSize, bool useSceneDepth = true,
 			int initialClipBoxCapacity = SpotLightGpuMirror.MinimumClipBoxCapacity,
-			int dynamicBufferCount = SpotLightGpuMirror.DefaultRingLength)
+			int dynamicBufferCount = SpotLightGpuMirror.DefaultRingLength, GpuBufferType bufferType = GpuBufferType.Auto)
 		{
 			_compatibilityPath = CompatibilityModeActive;
 			_lightBufferLights = lightBufferLights;
@@ -505,9 +528,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				return;
 			}
 
-			if (SystemInfo.supportsComputeShaders == false || SystemInfo.maxComputeBufferInputsVertex < 1)
+			var capabilities = GpuCapabilities.Current;
+			BufferStorage = GpuBufferTypes.Resolve(bufferType, capabilities);
+			if (BufferStorage == GpuBufferStorage.None)
 			{
-				Debug.LogError(StringUtils.PrependFulumaPrefix(RenderPassCouldNotBeInitializedMessage));
+				LogNoBufferStorage(bufferType, capabilities);
 				return;
 			}
 
@@ -687,6 +712,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// Whether the pass could be built (a shader, and a GPU that supports it); a pass that couldn't draws nothing.
 		/// </summary>
 		internal bool IsCreated => _material != null && _mirror != null;
+
+		/// <summary>
+		/// The GPU buffer type the pass resolved its setting to on this device; None when it couldn't be created.
+		/// </summary>
+		internal GpuBufferStorage BufferStorage { get; }
 
 		/// <summary>
 		/// Fades the inside pass's glow to 0 where its proxy meets the near plane, over <paramref name="distance"/> (eye
