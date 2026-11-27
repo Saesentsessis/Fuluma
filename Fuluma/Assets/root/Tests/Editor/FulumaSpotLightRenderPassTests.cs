@@ -782,6 +782,48 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			AssertSamePicture(after, before, $"BEFORE OPAQUES {scale} {upsample} {lights}");
 		}
 
+		/// <summary>
+		/// The light buffer shader's second SubShader (shader model 3.5, for OpenGL ES 3.0: loads instead of gathers),
+		/// picked on this GPU by lowering the shader's LOD limit, draws the same picture as the first: the same texels, in
+		/// the same order. Scales: 0.5 and 0.2 gather in the downsample (one and several gathers per pixel), 0.75 loads in
+		/// both SubShaders; the wall's edge sends the depth-aware composite down its weighted path.
+		/// </summary>
+		[Test]
+		public void Render_LightBufferWithoutGathers_MatchesTheGatherSubShader([Values(0.5f, 0.2f, 0.75f)] float scale,
+			[Values(LightBufferUpsample.DepthAware, LightBufferUpsample.Bilinear)] LightBufferUpsample upsample)
+		{
+			const int loadsLod = 100;
+
+			using var scene = CreateTimingScene(scale, upsample, LightBufferLights.All);
+			var shader = Shader.Find(DownsampledLightBuffer.ShaderName);
+			Assert.AreEqual(2, ShaderUtil.GetShaderData(shader).SubshaderCount, "A gather SubShader and a load SubShader.");
+
+			var gathers = RenderWithTiming(scene, LightBufferTiming.AfterOpaques, false);
+			LightContribution loads;
+			var previousLod = shader.maximumLOD;
+			try
+			{
+				shader.maximumLOD = loadsLod;
+				loads = RenderWithTiming(scene, LightBufferTiming.AfterOpaques, false);
+			}
+			finally
+			{
+				shader.maximumLOD = previousLod;
+			}
+
+			var worst = 0f;
+			for (var y = 0; y < TimingSceneSize; y++)
+			for (var x = 0; x < TimingSceneSize; x++)
+			{
+				var a = gathers.Pixel(x, y);
+				var b = loads.Pixel(x, y);
+				worst = math.max(worst, math.max(math.abs(a.r - b.r), math.max(math.abs(a.g - b.g), math.abs(a.b - b.b))));
+			}
+
+			Assert.Greater(gathers.MaxLuminance, 0f, "The test scene should glow.");
+			Assert.LessOrEqual(worst, 1e-4f, $"Loads should read what gathers read ({scale}, {upsample}).");
+		}
+
 		[TestCase(true, CopyDepthMode.ForcePrepass, DepthPrimingMode.Disabled, TestName = "Render_LightBufferTimingAuto_UsesTheForcedPrepass")]
 		[TestCase(false, CopyDepthMode.AfterTransparents, DepthPrimingMode.Forced, TestName = "Render_LightBufferTimingAuto_UsesThePrimedDepth")]
 		[TestCase(true, CopyDepthMode.ForcePrepass, DepthPrimingMode.Forced, TestName = "Render_LightBufferTimingAuto_UsesThePrimedDepth_WithForcedPrepass")]

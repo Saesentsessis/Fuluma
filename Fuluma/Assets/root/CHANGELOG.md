@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   table of 341 or 1,365 boxes, and lights past it are skipped with a warning
   (`FulumaProfiling.LastSkippedClipBoxSpotLights`). Mali GPUs have no structured buffers in vertex shaders on OpenGL ES,
   so Fuluma drew nothing there before.
+- The downsampled light buffer's shader has a second SubShader for OpenGL ES 3.0 (no texture gathers): the same
+  texels through loads, picked automatically where shader model 4.5 isn't available.
 
 ### Changed
 

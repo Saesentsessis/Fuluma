@@ -49,10 +49,11 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		// Custom mode keeping everything counts every variant of every pass: the near fade group only exists in the inside
 		// pass (960 + 480 per GPU buffer type for the spot light shader, not 2 x 960; 3 types), the checkerboard only in
 		// the downsample pass and the
-		// camera depth texture in the downsample and depth-aware composite passes (2 x 2 + 1 + 2). Keeping one value per
+		// camera depth texture in the downsample and depth-aware composite passes (2 x 2 + 1 + 2, in each of the light
+		// buffer's two SubShaders: gathers and loads). Keeping one value per
 		// group keeps exactly one variant per pass.
 		[TestCase("spotLight", 4320, 2)]
-		[TestCase("lightBuffer", 7, 3)]
+		[TestCase("lightBuffer", 14, 6)]
 		public void Preview_CountsEveryPassWithItsOwnGroups(string schemaId, long variants, long oneValueEach)
 		{
 			var schema = schemaId == "spotLight" ? FulumaShaderKeywords.SpotLight : FulumaShaderKeywords.LightBuffer;

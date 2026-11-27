@@ -30,6 +30,7 @@ it.
 | Minimum | GLES 3.0, **only on devices where Unity supports instancing** (user, 2026-11-27, after the spikes). The S4 (Adreno 320) is not one: Unity 2022.3 and 6000.0 report no instancing and no constant buffers there, so it is unsupported and no longer the floor device. No other GLES 3.0 device is available for now; the 15C (GLES 3.2) is the reference |
 | WebGL 2 | Checked in a browser, lowest priority |
 | Release | 0.3.0, after everything else (even after WebGL 2); CHANGELOG / README may be filled on the fly |
+| Vulkan comparison (spike 4) | Constant vs structured buffers in one Vulkan player (a `-fulumaGpuBufferType` stress test switch), on the 15C and the 11T: the very last step, after the release (user, 2026-11-28) |
 | `Fuluma6000` | Keeps its embedded URP 17.0.4 experiment for the S4 builds |
 | Light buffer formats | Glow: B10G11R11 → RGBA16F → the camera's color format; linear depth: R32_UInt (float bits) everywhere, measured against R32F; no refusal, no forced full resolution (section 7) |
 
@@ -228,7 +229,10 @@ markers, frame time on the phones.
 - **Light buffer shader** (`FulumaLightBuffer.shader`):
   - Its depth downsample and depth-aware composite passes are `#pragma target 4.5` for `GATHER_RED`, which
     `API/GLES3.hlsl` only provides from 4.5.
-  - Decided: a second SubShader at target 3.5 with per-texel loads (4 `LOAD`s per gather). Unity picks the first
+  - Done (2026-11-28): a second SubShader at target 3.5 with per-texel loads (4 `LOAD`s per gather), LOD 100 under
+    the gather SubShader's 200; both compile `FulumaLightBuffer.hlsl`. GLES dumps: `#version 300 es` without
+    `textureGather` vs `#version 310 es` with it; on desktop the forced load SubShader draws the same pictures.
+    Was: a second SubShader at target 3.5 with per-texel loads (4 `LOAD`s per gather). Unity picks the first
     SubShader the device supports, so GLES 3.0 devices get the loads with no keyword and no runtime choice.
   - **Render target formats (researched 2026-11-27):**
     - GLES 3.0 core renders to no float format: R11F_G11F_B10F, RGBA16F and R32F need `EXT_color_buffer_float` /
