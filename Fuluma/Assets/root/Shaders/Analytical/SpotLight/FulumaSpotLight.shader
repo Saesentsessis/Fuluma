@@ -3,7 +3,8 @@
 // SpotLightProxyMeshBuilder.cs (one submesh per LOD; inside-pass lights always use LOD0).
 //
 // Layout follows URP's Lit shader:
-//   FulumaSpotLightInput.hlsl        GPU data, buffers, material constants, scene depth access
+//   FulumaSpotLightInput.hlsl        GPU data layouts, material constants, scene depth access
+//   FulumaSpotLightStorage.hlsl      where a drawn light's data and clip boxes come from, per GPU buffer type
 //   FulumaSpotLightScattering.hlsl   in-scattering: inverse-square falloff, Gauss-Legendre quadrature per segment
 //   FulumaSpotLightForwardPass.hlsl  vertex/fragment programs
 //   ../ShaderLibrary/Intersections.hlsl  ray vs. sphere-capped cone (shared by analytical lights)

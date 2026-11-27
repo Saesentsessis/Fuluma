@@ -66,7 +66,7 @@ void FulumaClipBoxVaryings(uint reference, float3 cameraPosition, float3 viewVec
     if (reference == FULUMA_CLIP_BOX_NONE)
         return;
 
-    FulumaPackedClipBox box = _FulumaClipBoxes[reference & FULUMA_CLIP_BOX_INDEX_MASK];
+    FulumaPackedClipBox box = FulumaLoadClipBox(reference & FULUMA_CLIP_BOX_INDEX_MASK);
     float3x3 toBox = float3x3(box.row0.xyz, box.row1.xyz, box.row2.xyz);
     float3 offset = float3(box.row0.w, box.row1.w, box.row2.w);
 
@@ -161,8 +161,11 @@ Varyings FulumaSpotLightVertex(Attributes input)
 {
     // The instance is the n-th visible light of this draw's list; which pass draws it was decided by CPU culling
     // (SpotLightCullingMath.CameraNearProxy).
-    uint lightIndex = _FulumaVisibleSpotLights[_FulumaVisibleOffset + input.instanceID];
-    FulumaSpotLight light = LoadFulumaSpotLight(lightIndex);
+    FulumaPackedTransformData packedTransform;
+    FulumaPackedSpotLightData packedData;
+    uint2 clipBoxReferences;
+    FulumaLoadDrawLight(input.instanceID, packedTransform, packedData, clipBoxReferences);
+    FulumaSpotLight light = FulumaDecodeSpotLight(packedTransform, packedData);
 
     float widenedHalfAngle, inflation;
     FulumaSpotProxyShape(light.cosOuter, widenedHalfAngle, inflation);
@@ -194,9 +197,6 @@ Varyings FulumaSpotLightVertex(Attributes input)
         FulumaIsInsideCappedCone(cameraRay, light.range, light.cosOuter) ? 1.0 : 0.0,
         FulumaIsInsideCappedCone(cameraRay, light.range, cosInner) ? 1.0 : 0.0);
 
-#if defined(FULUMA_CLIPPING)
-    uint2 clipBoxReferences = _FulumaSpotClipBoxReferences[lightIndex];
-#endif
 #if defined(_FULUMA_CLIP_BOX_SINGLE) || defined(_FULUMA_CLIP_BOXES)
     output.clipBoxReferences = clipBoxReferences;
 #endif

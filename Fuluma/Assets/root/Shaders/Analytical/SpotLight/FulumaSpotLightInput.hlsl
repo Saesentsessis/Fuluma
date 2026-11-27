@@ -26,29 +26,6 @@ struct FulumaPackedSpotLightData
     uint packedHalves;      // low 16 bits: half angleScale, high 16 bits: half intensity
 };
 
-// One pair per light pool (static or dynamic), bound on that pool's materials once per camera.
-StructuredBuffer<FulumaPackedTransformData> _FulumaSpotTransforms;
-StructuredBuffer<FulumaPackedSpotLightData> _FulumaSpotLights;
-
-// Visible lights of this draw, from CPU culling (SpotLightCuller): dense indices into the two buffers above. Each draw
-// reads its own list, starting at _FulumaVisibleOffset.
-StructuredBuffer<uint> _FulumaVisibleSpotLights;
-uint _FulumaVisibleOffset;
-
-// MSAA sample count of the depth input attachment (only read by the _DEPTH_AS_INPUT_ATTACHMENT_MSAA variant).
-int _FulumaMsaaSampleCount;
-
-// Shape of the proxy LOD this draw uses, set per draw by the pass (SpotLightProxyShape.cs). x: cos(pi / rim segments),
-// y: largest cap face angle per radian of the widened half-angle.
-float4 _FulumaSpotProxyShape;
-
-CBUFFER_START(UnityPerMaterial)
-    float _Intensity;
-    float _FulumaNearFadeDistance;  // _FULUMA_NEAR_FADE: eye-depth distance past the near plane over which the glow fades in
-    float _FulumaClipPieceLimit;    // _FULUMA_CLIP_BOXES: most pieces of a ray integrated (3 to 5), the rest merge
-    float4 _FulumaPhase;            // _FULUMA_PHASE_HG: (a, b, m) of the phase function, see FulumaSpotPhase
-CBUFFER_END
-
 // Clip box variants, one per clip class (FulumaSpotLightRenderPass draws each class with its own): _FULUMA_CLIP_BOX_SINGLE
 // for lights with one box, _FULUMA_CLIP_BOX_PAIR for one keep and one subtract box, _FULUMA_CLIP_BOX_UNION for two keep
 // boxes, _FULUMA_CLIP_BOX_EXCLUDE for two subtract boxes, _FULUMA_CLIP_BOXES for the rest (three or four boxes; or any
@@ -75,12 +52,24 @@ CBUFFER_END
 
 #if defined(FULUMA_CLIPPING)
 #include "../ShaderLibrary/ClipBoxes.hlsl"
-
-// The store's clip boxes, by box index, and this draw's pool's per-light references (index-aligned with
-// _FulumaSpotLights; 0xFFFF slots for a light without boxes).
-StructuredBuffer<FulumaPackedClipBox> _FulumaClipBoxes;
-StructuredBuffer<uint2> _FulumaSpotClipBoxReferences;
 #endif
+
+// The light data's buffers and loaders, per GPU buffer type.
+#include "FulumaSpotLightStorage.hlsl"
+
+// MSAA sample count of the depth input attachment (only read by the _DEPTH_AS_INPUT_ATTACHMENT_MSAA variant).
+int _FulumaMsaaSampleCount;
+
+// Shape of the proxy LOD this draw uses, set per draw by the pass (SpotLightProxyShape.cs). x: cos(pi / rim segments),
+// y: largest cap face angle per radian of the widened half-angle.
+float4 _FulumaSpotProxyShape;
+
+CBUFFER_START(UnityPerMaterial)
+    float _Intensity;
+    float _FulumaNearFadeDistance;  // _FULUMA_NEAR_FADE: eye-depth distance past the near plane over which the glow fades in
+    float _FulumaClipPieceLimit;    // _FULUMA_CLIP_BOXES: most pieces of a ray integrated (3 to 5), the rest merge
+    float4 _FulumaPhase;            // _FULUMA_PHASE_HG: (a, b, m) of the phase function, see FulumaSpotPhase
+CBUFFER_END
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Decoded light
@@ -114,10 +103,9 @@ float4 FulumaDecodeRGBA8(uint packed)
     return float4(packed & 0xFF, (packed >> 8) & 0xFF, (packed >> 16) & 0xFF, packed >> 24) / 255.0;
 }
 
-FulumaSpotLight LoadFulumaSpotLight(uint index)
+// Decodes a light loaded with FulumaLoadDrawLight (FulumaSpotLightStorage.hlsl).
+FulumaSpotLight FulumaDecodeSpotLight(FulumaPackedTransformData transform, FulumaPackedSpotLightData data)
 {
-    FulumaPackedTransformData transform = _FulumaSpotTransforms[index];
-    FulumaPackedSpotLightData data = _FulumaSpotLights[index];
 
     float4 color = FulumaDecodeRGBA8(data.packedColor);
     float intensity = f16tof32(data.packedHalves >> 16);
