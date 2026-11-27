@@ -47,6 +47,9 @@ jobs:
     name: ${{ inputs.unityVersion }} ${{ inputs.testMode }} on ${{ matrix.platform }}
     runs-on: ${{ matrix.os }}
 
+    env:
+      ARTIFACTS_PATH: artifacts-${{ inputs.unityVersion }}-${{ inputs.testMode }}-${{ matrix.platform }}
+
     # game-ci/unity-test-runner publishes results as a Check Run via githubToken,
     # which requires checks:write. Bounded by the caller's granted permissions.
     permissions:
@@ -94,11 +97,16 @@ jobs:
         run: echo "image=unityci/editor:ubuntu-${{ inputs.unityVersion }}-${{ matrix.platform }}-3" >> $GITHUB_OUTPUT
         shell: bash
 
+      # The Editor on GitHub's Linux runners sometimes dies from a signal (137: killed, out of memory; 139:
+      # segfault, often while shutting down after the tests), and a rerun of the job passes. So this attempt may
+      # fail without failing the job: "Check for a Unity crash" reruns it once when Unity reported no failed tests;
+      # real failures fail the job right away ("Fail on test failures").
       # Pinned: v4.4.0 (what @v4 points to) looks up the newest game-ci/cli through an unauthenticated GitHub API
       # call that fails with 403 under the shared rate limit. Fixed by game-ci/unity-test-runner#332, unreleased
       # as of 2026-11-24: move to the first 4.4.x that includes it.
       - uses: game-ci/unity-test-runner@v4.3.2
         id: tests
+        continue-on-error: true
         env:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
           UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
@@ -110,12 +118,70 @@ jobs:
           customImage: ${{ steps.custom_image.outputs.image }}
           githubToken: ${{ secrets.GITHUB_TOKEN }}
           checkName: ${{ inputs.unityVersion }} ${{ inputs.testMode }} ${{ matrix.platform }} Test Results
-          artifactsPath: artifacts-${{ inputs.unityVersion }}-${{ inputs.testMode }}-${{ matrix.platform }}
+          artifactsPath: ${{ env.ARTIFACTS_PATH }}
           customParameters: -CI true -GITHUB_ACTIONS true
+
+      # The runner writes <testMode>-results.xml and Unity's log <testMode>.log into the artifacts path. Failed tests
+      # in the results, or compile errors in the log, are real failures. Anything else (no results, or results
+      # without failures: Unity was killed or crashed) is retried once.
+      - name: Check for a Unity crash
+        id: crash
+        if: steps.tests.outcome == 'failure'
+        shell: bash
+        env:
+          TEST_MODE: ${{ inputs.testMode }}
+          PROJECT_PATH: ${{ inputs.projectPath }}
+        run: |
+          results="$ARTIFACTS_PATH/$TEST_MODE-results.xml"
+          log="$ARTIFACTS_PATH/$TEST_MODE.log"
+          failed=""
+          if [ -f "$results" ]; then
+            failed=$(grep -m1 '<test-run' "$results" | grep -o ' failed="[0-9]*"' | grep -o '[0-9]\+' || true)
+          fi
+
+          if [ -n "$failed" ] && [ "$failed" -gt 0 ]; then
+            echo "$failed failed test(s): no retry."
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+          elif [ -f "$log" ] && grep -q 'error CS[0-9]' "$log"; then
+            echo "Compile errors in the Unity log: no retry."
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Unity failed without failed tests (failed: ${failed:-no results}; crash or kill?): retrying once."
+            if [ -f "$log" ]; then grep -n -i -m5 'signal\|crash' "$log" || true; fi
+            echo "retry=true" >> "$GITHUB_OUTPUT"
+            # A killed Editor leaves its lock file behind, and the next Editor would refuse the project.
+            sudo rm -rf "$PROJECT_PATH/Temp"
+          fi
+
+      - uses: game-ci/unity-test-runner@v4.3.2
+        id: tests_retry
+        if: steps.crash.outputs.retry == 'true'
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          projectPath: ${{ inputs.projectPath }}
+          unityVersion: ${{ inputs.unityVersion }}
+          testMode: ${{ inputs.testMode }}
+          customImage: ${{ steps.custom_image.outputs.image }}
+          githubToken: ${{ secrets.GITHUB_TOKEN }}
+          checkName: ${{ inputs.unityVersion }} ${{ inputs.testMode }} ${{ matrix.platform }} Test Results (retry)
+          artifactsPath: ${{ env.ARTIFACTS_PATH }}-retry
+          customParameters: -CI true -GITHUB_ACTIONS true
+
+      - name: Fail on test failures
+        if: steps.tests.outcome == 'failure' && steps.crash.outputs.retry != 'true'
+        shell: bash
+        run: |
+          echo "::error::Unity tests failed (see the attempt's test results); not a crash, so no retry."
+          exit 1
 
       # --------------------------------------------------------------------- #
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: Test results for ${{ inputs.unityVersion }} ${{ inputs.testMode }} on ${{ matrix.platform }}
-          path: ${{ steps.tests.outputs.artifactsPath }}
+          path: |
+            ${{ env.ARTIFACTS_PATH }}
+            ${{ env.ARTIFACTS_PATH }}-retry
