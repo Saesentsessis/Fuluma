@@ -29,13 +29,21 @@ three LODs:
 | 1   | 12, 9, 7, 4      | ≥ 0.08      |
 | 2   | 10, 7, 4         | the rest    |
 
+> [!NOTE]
+> **Spot Light LODs off.** With the Spot Light LODs fidelity feature off, every light uses LOD0 only.
+
 ## Properties
 
 | Property                | Description                                                                     | Default         | Range    | Runtime change                                              |
 |-------------------------|---------------------------------------------------------------------------------|-----------------|----------|-------------------------------------------------------------|
-| LODs                    | Proxy LODs, finest first, with non-increasing screen sizes. At most 8 are used. | None (built-in) | 1 to 8   | Applies when a feature's pass is next recreated (see Notes) |
+| LODs                    | Proxy LODs, finest first, with non-increasing screen sizes. At most 8 are used. | None (built-in) | 1 to 8   | Applies when a feature's pass is next recreated (see below) |
 | LODs > Band Resolutions | Vertices per ring, from the rim toward the cap tip.                             | Per LOD         | ≥ 3 each | As above                                                    |
 | LODs > Screen Size      | Smallest screen size drawn with this LOD; smaller lights use the next one.      | Per LOD         | ≥ 0      | As above                                                    |
+
+> [!IMPORTANT]
+> **Edits apply when the pass is recreated.** The render feature builds its proxy mesh when its pass is created,
+> and doesn't notice edits to an asset it already uses. After editing one, clear the feature's Spot Light
+> Descriptor field and assign the asset again, or change any other setting that recreates the pass.
 
 ## Scripting
 
@@ -55,10 +63,3 @@ public static void UseProxies(FulumaRenderFeature fuluma, SpotLightProxyArrayDes
     fuluma.SpotLightDescriptor = proxies; // Recreates the pass; null returns to the built-in set.
 }
 ```
-
-## Notes
-
-- **Spot Light LODs off.** With the Spot Light LODs fidelity feature off, every light uses LOD0 only.
-- **Edits apply when the pass is recreated.** The render feature builds its proxy mesh when its pass is created,
-  and doesn't notice edits to an asset it already uses. After editing one, clear the feature's Spot Light
-  Descriptor field and assign the asset again, or change any other setting that recreates the pass.

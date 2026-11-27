@@ -15,11 +15,16 @@ them additively with an analytical shader, straight onto the camera or into a do
 upscaled. It works with URP's RenderGraph and in URP's Compatibility Mode (see
 [Render paths](#render-paths)).
 
+> [!IMPORTANT]
+> **The renderer must be the one in use.** The feature draws only on the renderers it is added to, so every quality
+> level's URP asset (and every renderer a camera may use) needs one. The inspector of every light and clip box warns
+> when no renderer draws its store, or when a quality level doesn't.
+
 - **One store per feature.** The feature draws its **Override Store**, or the default store when that is empty.
   Lights in another store need a feature of their own. See
   [Light Stores & Cameras](../README.md#light-stores--cameras).
 - **Camera filter.** A camera draws the lights only if its culling mask includes one of **Camera Layers**. Preview
-  cameras and cameras rendering into a depth-only texture never draw them.
+  cameras (inspector and asset previews) and cameras rendering into a depth-only texture never draw them.
 - **Pass event.** The default, **After Rendering Skybox**, is recommended: the lights read the scene depth the
   opaques leave behind, glow in front of the sky, and transparent objects drawn afterwards blend over the glow behind
   them. **After Rendering Opaques** is fine where no sky shows: URP draws the skybox after it, over any glow in front
@@ -40,6 +45,10 @@ upscaled. It works with URP's RenderGraph and in URP's Compatibility Mode (see
 | Override Store  | The store whose lights this feature draws. Empty: the default store, where components register unless they name a store of their own.             | None (default store) | Any Light Store | Recreates the pass |
 | Camera Layers   | Cameras draw the lights only if their culling mask includes one of these layers, as if the lights lived on them. Preview cameras never draw them. | Everything           | Any layer mask  | Immediate          |
 | Light Intensity | Global multiplier on the brightness of every fake light the feature draws, whatever its type. 0 skips the feature: no culling, no passes.         | 1                    | ≥ 0             | Immediate          |
+
+> [!NOTE]
+> **Lights that emit nothing** (intensity 0, color alpha 0, or a black color) are skipped by culling at no extra
+> cost, so dimming a light to 0 removes its draw too. With **Light Intensity** at 0 the whole feature does nothing.
 
 **Scattering**
 
@@ -66,6 +75,29 @@ Each option is its own shader variant; see [Scattering](../README.md#scattering)
 | Dynamic Buffer Count | GPU buffers that per-frame data (dynamic lights' transforms, dynamic clip boxes) rotates through; each frame writes the next one, so the GPU can still read the frames before. 3 covers a GPU running one to two frames behind; 2 saves memory where it runs at most one frame behind; 1 rewrites a buffer the GPU may still be reading (a stall, or moving lights a frame off), fine without dynamic lights or boxes. | 3       | 1 to 3 | Inspector only; used when the store's GPU buffers are first created |
 | GPU Buffer Type | How the light data reaches the shader. **Auto**: constant buffers on OpenGL ES 3 and OpenGL Core (as URP does for its own lights: usually faster there), structured buffers elsewhere, each falling back to the other. **Prefer Structured**: structured buffers (SSBOs) wherever the device has them in vertex shaders, else constant buffers. **Constant**: constant buffers only. Without GPU instancing, or without any type the setting allows, nothing draws and the pass logs why. `ActiveGpuBufferType` tells which type is in use. | Auto | Auto, Prefer Structured, Constant | Recreates the pass |
 
+> [!NOTE]
+> **Constant buffers** (GPU Buffer Type Constant, or Auto on OpenGL ES 3 and OpenGL Core): each frame and camera, the
+> visible lights' data is copied into constant buffers and drawn in windows of 16 KB, or 64 KB where the device binds
+> that much (`SystemInfo.maxConstantBufferSize`).
+>
+> | Limit | 16 KB windows | 64 KB windows |
+> |---|---|---|
+> | Lights per draw without clip boxes | 512 | 2,048 |
+> | Lights per draw with clip boxes | 341 | 1,365 |
+> | Distinct clip boxes a camera's visible lights can use | 341 | 1,365 |
+>
+> More lights than a draw holds just take more draws. Lights sharing boxes (a room's keep box for all its lights) count
+> each box once.
+
+> [!WARNING]
+> Past the clip box limit, the lights whose boxes don't fit are **not drawn**: never drawn without their boxes, which
+> would let them glow through walls. A warning is logged once, and `FulumaProfiling.LastSkippedClipBoxSpotLights`
+> counts them.
+
+> [!IMPORTANT]
+> **GPU instancing is required.** Without it (`SystemInfo.supportsInstancing`; Unity turns it off on some older GPUs,
+> such as the Adreno 3xx series) the feature logs an error and draws nothing.
+
 **Spot Lights**
 
 | Property               | Description                                                                                                                                      | Default              | Range                                                     | Runtime change                                                      |
@@ -74,6 +106,13 @@ Each option is its own shader variant; see [Scattering](../README.md#scattering)
 | Max Spot Lights        | Most spot lights drawn per camera, static and dynamic together. Visible lights past it are skipped, with a warning.                              | 65536                | ≥ 1                                                       | Immediate                                                           |
 | Spot Light Buffer Size | Initial capacity, in spot lights, of the store's GPU buffers; they grow when needed. The line under the field shows the GPU memory it allocates. | 256                  | ≥ 1 (allocates at least 64, rounded up to a power of two) | Inspector only; used when the store's GPU buffers are first created |
 | Spot Light Shader      | `Hidden/Fuluma/Analytical/SpotLight`, filled in by the Editor when empty so builds include it.                                                   | The package's shader | Shader                                                    | Recreates the pass                                                  |
+
+> [!NOTE]
+> **Max Spot Lights.** Visible lights past the limit are skipped, with a warning logged once.
+
+> [!WARNING]
+> **Shaders in builds.** Builds include only referenced shaders. The Editor fills in empty shader fields; a build
+> flow that clears them leaves the player without the shaders, and the lights don't draw.
 
 **Clip Boxes**
 
@@ -93,6 +132,18 @@ Each option is its own shader variant; see [Scattering](../README.md#scattering)
 | Light Buffer Timing     | When a downsampled buffer is shaded: Before Opaques (from URP's depth prepass), After Opaques, or Auto (before only when the renderer's settings already make URP render a depth prepass; in Compatibility Mode by URP's rules for that mode).                                       | Auto                 | Auto, After Opaques, Before Opaques | Immediate                                                                       |
 | Light Buffer Shader     | `Hidden/Fuluma/LightBuffer`, filled in by the Editor when empty so builds include it. Used only with a downsampled buffer.                                                                                                                                                           | The package's shader | Shader                              | Recreates the pass                                                              |
 
+> [!NOTE]
+> **No lights, no buffer.** A downsampled buffer's passes (depth downsample, clear, composite) are whole-screen work,
+> so a camera that sees no lights skips them. In Compatibility Mode the frame's own culling decides. With RenderGraph
+> the frame is recorded before culling ends, so the camera's previous frame decides: with Large Only, a frame after one
+> without large lights draws everything at full resolution; with All, the same happens only where full-resolution
+> drawing reads the depth input attachment (Unity 6.6 and newer), and elsewhere the buffer's passes always run. A light
+> appearing in such a frame is drawn at full resolution for that frame, never lost.
+
+> [!NOTE]
+> **Deferred paths.** With Light Buffer Timing on Auto, Deferred and Deferred+ never use a prepass, so the buffer is
+> shaded after the opaques there.
+
 ## Scripting
 
 | Member                                                                                                                           | Description                                                                                   |
@@ -109,6 +160,17 @@ Each option is its own shader variant; see [Scattering](../README.md#scattering)
 | `SpotLightBufferSize`, `ClipBoxBufferSize`, `DynamicBufferCount`                                                                 | Read-only: the capacities used when a store's GPU buffers are created.                        |
 | `GpuBufferType`, `ActiveGpuBufferType` | The GPU Buffer Type setting (setting it recreates the pass), and the type it resolved to on this device (`GpuBufferStorage`: None, Structured or Constant). |
 
+> [!WARNING]
+> **Shader variants in builds.** By default a build keeps only the shader variants its features' settings use
+> ([Shader Variant Stripping](../README.md#shader-variant-stripping)). Settings that switch a variant (the Scattering
+> options and most fidelity features) and are changed from scripts at runtime need those variants kept: list the
+> setups in a shader variant collection on Project Settings > Fuluma, or use Custom mode there. Light Buffer Scale is
+> safe to change at runtime.
+
+> [!TIP]
+> **Pass rebuilds.** Settings marked "Recreates the pass" rebuild the materials and proxy mesh, so change them on
+> events such as a settings menu, not every frame.
+
 Pointing the feature at another store, for example one per loaded level:
 
 ```C#
@@ -122,34 +184,6 @@ public static void DrawStore(UniversalRendererData rendererData, LightStore leve
         fuluma.OverrideStore = levelStore; // Recreates the pass; null draws LightStore.Default again.
 }
 ```
-
-## Notes
-
-- **The renderer must be the one in use.** The feature draws only on the renderers it is added to, so every quality
-  level's URP asset (and every renderer a camera may use) needs one. The inspector of every light and clip box warns
-  when no renderer draws its store, or when a quality level doesn't.
-- **Shaders in builds.** Builds include only referenced shaders. The Editor fills in empty shader fields; a build
-  flow that clears them leaves the player without the shaders, and the lights don't draw.
-- **Shader variants in builds.** By default a build keeps only the shader variants its features' settings use
-  ([Shader Variant Stripping](../README.md#shader-variant-stripping)). Settings that switch a variant (the Scattering
-  options and most fidelity features) and are changed from scripts at runtime need those variants kept: list the
-  setups in a shader variant collection on Project Settings > Fuluma, or use Custom mode there. Light Buffer Scale is
-  safe to change at runtime.
-- **Max Spot Lights.** Visible lights past the limit are skipped, with a warning logged once.
-- **Lights that emit nothing** (intensity 0, color alpha 0, or a black color) are skipped by culling at no extra
-  cost, so dimming a light to 0 removes its draw too. With **Light Intensity** at 0 the whole feature does nothing.
-- **Preview cameras** (inspector and asset previews) and cameras rendering into a depth-only texture never draw fake
-  lights.
-- **No lights, no buffer.** A downsampled buffer's passes (depth downsample, clear, composite) are whole-screen work,
-  so a camera that sees no lights skips them. In Compatibility Mode the frame's own culling decides. With RenderGraph
-  the frame is recorded before culling ends, so the camera's previous frame decides: with Large Only, a frame after one
-  without large lights draws everything at full resolution; with All, the same happens only where full-resolution
-  drawing reads the depth input attachment (Unity 6.6 and newer), and elsewhere the buffer's passes always run. A light
-  appearing in such a frame is drawn at full resolution for that frame, never lost.
-- **Deferred paths.** With Light Buffer Timing on Auto, Deferred and Deferred+ never use a prepass, so the buffer is
-  shaded after the opaques there.
-- **Pass rebuilds.** Settings marked "Recreates the pass" rebuild the materials and proxy mesh, so change them on
-  events such as a settings menu, not every frame.
 
 ## Render paths
 
