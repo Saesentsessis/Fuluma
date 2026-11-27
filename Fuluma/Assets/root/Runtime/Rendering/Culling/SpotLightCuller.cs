@@ -13,12 +13,18 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 	/// Per-camera CPU culling of one store's spot lights, and the GPU buffer of visible light indices the draws read.
 	/// </summary>
 	/// <remarks>
-	/// Index buffer layout, per pool (static, then dynamic): one region per bucket, each sized for the whole pool. Bucket
-	/// 0 holds the lights the camera may be inside of (inside pass, LOD0), bucket <c>1 + lod</c> the other lights drawn
-	/// with that LOD (outside pass). When the camera splits large lights off (for the downsampled light buffer), large
-	/// outside lights are in bucket <c>1 + LodCount + lod</c> instead. Only the filled parts are uploaded. The upload is a
-	/// plain <c>SetData</c> while the camera's graph executes: URP submits every camera before recording the next, so a
-	/// later camera's upload can't reach an earlier camera's draws.
+	/// Culling layout, per pool (static, then dynamic): one region per bucket, each sized for the whole pool, because the
+	/// parallel jobs append without knowing how many lights land in a bucket. Bucket 0 holds the lights the camera may be
+	/// inside of (inside pass, LOD0), bucket <c>1 + lod</c> the other lights drawn with that LOD (outside pass). When the
+	/// camera splits large lights off (for the downsampled light buffer), large outside lights are in bucket
+	/// <c>1 + LodCount + lod</c> instead.
+	/// <para>
+	/// Draw layout: the kept lights of every slot, back to back in slot order (<see cref="Complete"/> gives each slot its
+	/// compact start). The draw ranges are compact, and <see cref="Upload"/> copies the kept indices together and
+	/// uploads them with one <c>SetData</c> into a buffer sized for the visible lights. The upload happens while the
+	/// camera's graph executes: URP submits every camera before recording the next, so a later camera's upload can't
+	/// reach an earlier camera's draws.
+	/// </para>
 	/// </remarks>
 	internal sealed class SpotLightCuller : IDisposable
 	{
@@ -34,8 +40,14 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		private NativeArray<uint> _indices;
 		private NativeArray<int> _counters;
 
-		// Per slot (pool * SlotsPerPool + bucket): region start in the index buffer, and visible lights kept.
+		// The kept indices of every slot, back to back (the draw layout); filled on demand after Complete.
+		private NativeArray<uint> _compactIndices;
+		private bool _compacted;
+
+		// Per slot (pool * SlotsPerPool + bucket): region start in the culling layout, start in the draw layout, and
+		// visible lights kept.
 		private readonly int[] _regions = new int[SlotCount];
+		private readonly int[] _compactStarts = new int[SlotCount];
 		private readonly int[] _counts = new int[SlotCount];
 
 		// Clip class counts (SpotLightClipClassJob) per slot, as found and as kept; and per pool whether it had references
@@ -181,6 +193,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 
 				visible += found;
 				_counts[slot] = math.min(found, budget);
+				_compactStarts[slot] = kept;
 				budget -= _counts[slot];
 				kept += _counts[slot];
 				_classes[slot] = KeptClasses(pool, slot);
@@ -192,22 +205,20 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			Visible = kept;
 			Dropped = visible - kept;
 			LowResolutionLights = SplitsLargeLights ? lowResolution : 0;
+			_compacted = false;
 		}
 
 		/// <summary>
-		/// Uploads the visible indices of every region.
+		/// Uploads the kept indices of every slot, back to back, with one <c>SetData</c>.
 		/// </summary>
 		public void Upload()
 		{
-			var required = UsedIndexCount();
-			if (required == 0)
+			if (Visible == 0)
 				return;
 
-			EnsureBufferCapacity(required);
-
-			for (var slot = 0; slot < SlotCount; slot++)
-				if (_counts[slot] > 0)
-					_buffer.SetData(_indices, _regions[slot], _regions[slot], _counts[slot]);
+			Compact(force: true);
+			EnsureBufferCapacity(Visible);
+			_buffer.SetData(_compactIndices, 0, 0, Visible);
 		}
 
 		/// <summary>
@@ -260,6 +271,9 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			if (_indices.IsCreated)
 				_indices.Dispose();
 
+			if (_compactIndices.IsCreated)
+				_compactIndices.Dispose();
+
 			if (_counters.IsCreated)
 				_counters.Dispose();
 
@@ -274,9 +288,13 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		}
 
 		/// <summary>
-		/// Culled indices of one region after <see cref="Complete"/> (for tests).
+		/// Visible light indices of one draw range after <see cref="Complete"/> (for tests).
 		/// </summary>
-		internal NativeArray<uint> GetIndices(RangeInt drawRange) => _indices.GetSubArray(drawRange.start, drawRange.length);
+		internal NativeArray<uint> GetIndices(RangeInt drawRange)
+		{
+			Compact();
+			return _compactIndices.GetSubArray(drawRange.start, drawRange.length);
+		}
 
 		/// <summary>
 		/// A slot's lights per clip class, within what <see cref="Complete"/> kept (the beginning of the region). Zero when
@@ -300,7 +318,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 				return default;
 
 			var slot = Slot((int)pool, bucket);
-			return new RangeInt(_regions[slot], _counts[slot]);
+			return new RangeInt(_compactStarts[slot], _counts[slot]);
 		}
 
 		private RangeInt Draw(LightTransformMode pool, int bucket, out SpotLightClipClassCounts clipClasses)
@@ -364,16 +382,27 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		}
 
 		/// <summary>
-		/// End of the last region with visible lights: the part of the index buffer the draws read.
+		/// Copies the kept part of every region into the draw layout: always for an upload (once per
+		/// <see cref="Complete"/> in a frame), else once per <see cref="Complete"/>.
 		/// </summary>
-		private int UsedIndexCount()
+		private void Compact(bool force = false)
 		{
-			var used = 0;
+			if (_compacted && force == false)
+				return;
+
+			_compacted = true;
+			if (_compactIndices.IsCreated == false || _compactIndices.Length < Visible)
+			{
+				if (_compactIndices.IsCreated)
+					_compactIndices.Dispose();
+
+				_compactIndices = new NativeArray<uint>(math.ceilpow2(math.max(Visible, 256)), Allocator.Persistent,
+					NativeArrayOptions.UninitializedMemory);
+			}
+
 			for (var slot = 0; slot < SlotCount; slot++)
 				if (_counts[slot] > 0)
-					used = math.max(used, _regions[slot] + _counts[slot]);
-
-			return used;
+					NativeArray<uint>.Copy(_indices, _regions[slot], _compactIndices, _compactStarts[slot], _counts[slot]);
 		}
 
 		private void EnsureBufferCapacity(int required)
