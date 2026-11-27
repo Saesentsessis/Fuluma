@@ -4,7 +4,8 @@ Branch `dev/gles_3_x_support` (from `dev/main` at `38dd256`; it lacks `82ee1c6`,
 before starting). Status: **proposal**, nothing implemented. Background: `docs/dev/Backlog.md`, "OpenGL ES 3.x: light
 data through constant buffers".
 
-**Target: OpenGL ES 3.0** is the minimum. The floor device is the Galaxy S4 (`RV1DB5DTJ8V`): Adreno 320, Android 10,
+**Target: OpenGL ES 3.0** is the minimum, on devices where Unity supports instancing (spike results below). Originally
+planned as the floor device: the Galaxy S4 (`RV1DB5DTJ8V`): Adreno 320, Android 10,
 ARMv7, no storage buffers in any stage, no `textureGather`. S4 test players are built with **both** 2022.3.62f3
 (`Fuluma2022`) and 6000.0.85f2 (`Fuluma6000`): Unity 6000.6 dropped GLES 3.0, so the dev project (6000.7) can't target
 it.
@@ -26,7 +27,7 @@ it.
 | Large windows | **W1**: a keyword for 64 KB windows, chosen at runtime (section 5) |
 | Index upload | Compacted on the structured path too, sharing the layout code: branch `dev/compact_visible_indices` from `dev/main` → merged into `dev/main` → `dev/main` merged into this branch (section 6) |
 | Stripping | ShaderWorks gets per-platform rules (section 7) |
-| Minimum | GLES 3.0, verified on the S4 (SGH-M919, Adreno 320, OpenGL ES 3.0 V@127.0, Android 10, ARMv7) |
+| Minimum | GLES 3.0, **only on devices where Unity supports instancing** (user, 2026-11-27, after the spikes). The S4 (Adreno 320) is not one: Unity 2022.3 and 6000.0 report no instancing and no constant buffers there, so it is unsupported and no longer the floor device. No other GLES 3.0 device is available for now; the 15C (GLES 3.2) is the reference |
 | WebGL 2 | Checked in a browser, lowest priority |
 | Release | 0.3.0, after everything else (even after WebGL 2); CHANGELOG / README may be filled on the fly |
 | `Fuluma6000` | Keeps its embedded URP 17.0.4 experiment for the S4 builds |
@@ -258,7 +259,9 @@ markers, frame time on the phones.
   - Everything it uses exists in GLSL ES 3.00: integers, bit operations, `unpackHalf2x16`, `floatBitsToUint`, highp
     fragments, `gl_InstanceID`.
   - The general clip variant uses 13 of the 15 guaranteed fragment input rows.
-- **Instancing:** `supportsInstancing` false → an error, no pass.
+- **Instancing:** `supportsInstancing` false → an error, no pass. Unity reports false on some GLES 3.0 GPUs whose drivers
+  have instancing (the S4's Adreno 320), so GLES 3.0 support is limited to devices where Unity enables it; the error
+  message and the docs say so.
 - **ShaderWorks:** per-platform rules keyed by `ShaderCompilerData.shaderCompilerPlatform`, in `unity-shaderworks` (its
   own version and tests), then Fuluma's `FulumaShaderStrippingSource`:
   - an explicit `Constant` strips the structured variants;
@@ -277,6 +280,45 @@ markers, frame time on the phones.
 - **`Resolve`:** including `Auto`, with faked capabilities; and the instancing error.
 - **Compaction (section 6):** its own tests on its own branch: compact starts, one upload, unchanged pictures.
 - **Phones:** render and the feature matrix on the 15C (GLES 3.2) and the S4 (GLES 3.0) from both Unity versions.
+
+## Spike results (2026-11-27)
+
+The spike lives outside the repo, in `Assets/Spikes/ConstantBuffers/` of `Fuluma6000` and `Fuluma2022`. It is a
+standalone shader with the planned declarations and records, plus a renderer feature drawing three windowed instanced
+draws through `MaterialPropertyBlock.SetConstantBuffer`, with a screen readback check.
+
+1. **GLES compile: pass.**
+   - The constant variants compile to `#version 300 es`, with `layout(std140) uniform FulumaSpotLightRecords { vec4
+     _FulumaSpotLightRecords[1024]; }` (4096 for the large variant) and the box table likewise.
+   - The record row is indexed as `gl_InstanceID * 3 + _FulumaVisibleOffset`. `_FulumaVisibleOffset` stays a plain
+     uniform.
+   - Only the structured variant compiles to `#version 310 es` (std430 SSBOs), so the per-keyword `#pragma target 4.5`
+     works.
+   - Vulkan, D3D11 and Metal compile all three variants too.
+2. **Limits:**
+
+   | | 15C (Mali-G52, GLES 3.2) | S4 (Adreno 320, GLES 3.0 V@127.0) |
+   |---|---|---|
+   | `supportsSetConstantBuffer` | True | **False** |
+   | `maxConstantBufferSize` / alignment | 65536 / 16 | **0** / 16 |
+   | `supportsInstancing` | True | **False** |
+   | `maxComputeBufferInputsVertex` | 0 | 0 |
+   | Shader level | 50 | 35 |
+   | B10G11R11 / RGBA16F / R32F / R32_UInt render | y / y / y / y | y / y / y / y |
+
+   - Same values from Unity 2022.3.62f3 and 6000.0.85f2.
+   - The S4's driver lists `GL_EXT_color_buffer_float` / `_half_float`. Instancing and uniform buffer binding are core
+     GLES 3.0, so Unity disables them for this GPU or driver; that looks like a device workaround.
+   - Unity's API for overriding such workarounds per device (`UnityEditor.HardwareProfiles`) exists only in 6000.7,
+     which can't build for GLES 3.0.
+   - Both devices report `IsFormatSupported(B10G11R11, Sample)` false on GLES. To check before the light buffer work: the
+     light buffer samples it in the composite.
+3. **Windowed draws:**
+   - 15C: **pass** in RenderGraph (6000.0) and Compatibility Mode (2022.3), for 16 KB and 64 KB windows. That covers
+     non-zero aligned window offsets, an unaligned first row inside a window, a window ending at the buffer's padding,
+     and the box table bound at an offset.
+   - S4: not run. Without instancing, `DrawMeshInstancedProcedural` can't run, and the spike shader reports unsupported.
+4. **Vertex cost:** not run yet; it needs the real constant path.
 
 ## Spikes before the refactor
 
@@ -300,7 +342,8 @@ markers, frame time on the phones.
   - The instancing requirement and its error.
   - The light buffer's float render target requirement on GLES 3.0.
 - **Clip box docs:** the per-camera box limit on constant buffers, with advice to share room boxes between lights.
-- **README** Platform Support: OpenGL ES 3.0+ (and WebGL 2 once checked); Requirements (instancing).
+- **README** Platform Support: OpenGL ES 3.0+ "on devices with GPU instancing (`SystemInfo.supportsInstancing`); Unity
+  disables it on some older GPUs, e.g. Adreno 3xx", and WebGL 2 once checked; Requirements (instancing).
 - **CHANGELOG 0.3.0:** filled as each piece lands.
 
 ## Open questions
