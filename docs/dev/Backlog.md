@@ -4,6 +4,14 @@ Known issues and ideas not scheduled for a release yet. Newest first.
 
 ## Issues
 
+### Vulkan: one early frame draws without the visible light buffer
+
+- **Seen:** 2026-11-27, Xiaomi 15C (Vulkan), every run of the Android profiling player, with the old and the compact
+  index upload alike: once, early in the run, "Vulkan: Shader requires a compute buffer `_FulumaVisibleSpotLights`, but
+  none provided. Skipping draw calls to avoid crashing."
+- **Effect:** that frame's light draws are skipped (no crash). Likely a draw recorded before the culler's buffer
+  exists (it is created on the first upload with visible lights). Not investigated.
+
 ### Per-GPU targeting asset (device filter list) for `GpuBufferType.Auto`
 
 - **Asked:** 2026-11-27, by the user, while designing constant buffers (`docs/dev/GpuBufferTypes.md`).
