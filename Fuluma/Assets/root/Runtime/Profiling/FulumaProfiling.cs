@@ -132,6 +132,12 @@ namespace Saesentsessis.Fuluma.Profiling
 		public static long LastSpotLightTriangles { get; internal set; }
 
 		/// <summary>
+		/// Lights the last culled camera didn't draw because, through constant buffers, they needed more distinct clip
+		/// boxes than one table holds (341 or 1365).
+		/// </summary>
+		public static int LastSkippedClipBoxSpotLights { get; internal set; }
+
+		/// <summary>
 		/// Lights the last culled camera draws with each proxy LOD (index = LOD), inside-pass lights counted as LOD0.
 		/// Entries past the LOD count are 0.
 		/// </summary>
@@ -144,6 +150,7 @@ namespace Saesentsessis.Fuluma.Profiling
 		{
 			LastVisibleSpotLights = 0;
 			LastSpotLightTriangles = 0;
+			LastSkippedClipBoxSpotLights = 0;
 			Array.Clear(SpotLightsPerLod, 0, SpotLightsPerLod.Length);
 		}
 

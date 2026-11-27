@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   use on this device. Auto follows URP's rule for its own light data: constant buffers on OpenGL ES 3 and OpenGL Core,
   structured buffers elsewhere. The feature now also needs GPU instancing and at least 5 structured buffers in vertex
   shaders for the structured type, and logs which one the device lacks.
+- **OpenGL ES 3.0+ support** (on devices where Unity supports GPU instancing) through **constant buffers**: each camera
+  copies its visible lights' data into constant buffers, drawn in 16 or 64 KB windows; a camera's clip boxes go into one
+  table of 341 or 1,365 boxes, and lights past it are skipped with a warning
+  (`FulumaProfiling.LastSkippedClipBoxSpotLights`). Mali GPUs have no structured buffers in vertex shaders on OpenGL ES,
+  so Fuluma drew nothing there before.
 
 ### Changed
 

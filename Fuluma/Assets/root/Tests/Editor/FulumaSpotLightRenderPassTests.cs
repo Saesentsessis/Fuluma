@@ -1201,7 +1201,12 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				scene.AddLight(new Vector3(0f, -2.5f, 6f), Quaternion.LookRotation(Vector3.up), data, references);
 
 				var glow = scene.RenderLightContribution(() =>
-					Assert.AreEqual(dynamic, scene.Feature.SpotLightRenderPass.Mirror.ClipBoxesFromRing));
+				{
+					// Only a structured-buffer mirror has box buffers; the constant path builds a table per camera.
+					var mirror = scene.Feature.SpotLightRenderPass.Mirror;
+					if (mirror.ConstantBuffers == false)
+						Assert.AreEqual(dynamic, mirror.ClipBoxesFromRing);
+				});
 				Assert.AreEqual(0, glow.BadPixelCount);
 				return glow;
 			}
@@ -1233,7 +1238,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			{
 				var pass = scene.Feature.SpotLightRenderPass;
 				Assert.IsFalse(pass.LastRecordedClipBoxes, "No boxes: the plain variant.");
-				Assert.IsNotNull(pass.Mirror.ClipBoxes, "The box buffers exist with the mirror.");
+				if (pass.Mirror.ConstantBuffers == false)
+					Assert.IsNotNull(pass.Mirror.ClipBoxes, "The box buffers exist with the mirror.");
 			});
 
 			// Boxes exist, but the feature doesn't use them.

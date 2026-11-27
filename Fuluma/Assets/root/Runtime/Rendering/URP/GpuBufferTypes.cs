@@ -25,29 +25,16 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		public const int LargeConstantWindowBytes = 64 * 1024;
 
 		/// <summary>
-		/// Whether the constant buffer path exists yet. Until it does, constant buffers count as unsupported: Auto and
-		/// PreferStructured use structured buffers or nothing, and Constant draws nothing.
-		/// </summary>
-		internal const bool ConstantBuffersImplemented = false;
-
-		/// <summary>
 		/// The storage <paramref name="requested"/> resolves to on a device with <paramref name="capabilities"/>; None
 		/// without instancing or without any storage the setting allows.
 		/// </summary>
 		public static GpuBufferStorage Resolve(GpuBufferType requested, in GpuCapabilities capabilities)
-			=> Resolve(requested, capabilities, ConstantBuffersImplemented);
-
-		/// <summary>
-		/// <see cref="Resolve(GpuBufferType, in GpuCapabilities)"/>, with the constant buffer path present or not (tests
-		/// cover the whole rule before the path exists).
-		/// </summary>
-		internal static GpuBufferStorage Resolve(GpuBufferType requested, in GpuCapabilities capabilities, bool constantPathExists)
 		{
 			if (capabilities.SupportsInstancing == false)
 				return GpuBufferStorage.None;
 
 			var structured = SupportsStructured(capabilities);
-			var constant = constantPathExists && SupportsConstant(capabilities);
+			var constant = SupportsConstant(capabilities);
 
 			return requested switch
 			{
@@ -70,6 +57,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		public static bool SupportsConstant(in GpuCapabilities capabilities)
 			=> capabilities.SupportsSetConstantBuffer && capabilities.MaxConstantBufferSize >= ConstantWindowBytes
 			                                          && capabilities.ConstantBufferOffsetAlignment > 0;
+
+		/// <summary>
+		/// Whether constant-buffer draws can bind the 64 KB window.
+		/// </summary>
+		public static bool SupportsLargeConstantWindow(in GpuCapabilities capabilities)
+			=> capabilities.MaxConstantBufferSize >= LargeConstantWindowBytes;
 
 		/// <summary>
 		/// The APIs <see cref="GpuBufferType.Auto"/> gives constant buffers first, as URP does for its own light data

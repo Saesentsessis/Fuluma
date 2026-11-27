@@ -45,7 +45,19 @@ namespace Saesentsessis.Fuluma.Editor.Build
 				feature.ScatteringPhase == ScatteringPhase.HenyeyGreenstein ? 1 : 0);
 			pattern = schema.WithValue(pattern, FulumaShaderKeywords.DistanceFalloff, feature.DistanceFalloff == DistanceFalloff.Unity ? 1 : 0);
 			pattern = schema.WithValue(pattern, FulumaShaderKeywords.LampGlare, feature.LampGlare == LampGlare.Point ? 1 : 0);
+			pattern = schema.WithValues(pattern, FulumaShaderKeywords.GpuBufferType, GpuBufferTypes(feature));
 			return pattern;
+		}
+
+		/// <summary>
+		/// The GPU buffer types the setting can resolve to on some device: Constant only constant buffers (both window
+		/// sizes, picked at runtime); Auto and Prefer Structured all of them. Until stripping can tell graphics APIs apart,
+		/// every platform keeps them.
+		/// </summary>
+		private static ulong GpuBufferTypes(FulumaRenderFeature feature)
+		{
+			var constant = (1UL << FulumaShaderKeywords.ConstantBuffers) | (1UL << FulumaShaderKeywords.LargeConstantBuffers);
+			return feature.GpuBufferType == GpuBufferType.Constant ? constant : constant | (1UL << FulumaShaderKeywords.StructuredBuffers);
 		}
 
 		/// <summary>

@@ -31,7 +31,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		private static readonly GpuCapabilities DesktopGl = Device(GraphicsDeviceType.OpenGLCore);
 
 		private static GpuBufferStorage Resolve(GpuBufferType type, in GpuCapabilities device)
-			=> GpuBufferTypes.Resolve(type, device, constantPathExists: true);
+			=> GpuBufferTypes.Resolve(type, device);
 
 		// ---------- Tests ----------
 
@@ -71,14 +71,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 			var noOffsets = Device(vertexStructuredBuffers: 0, alignment: 0);
 			Assert.AreEqual(GpuBufferStorage.None, Resolve(GpuBufferType.Constant, noOffsets), "Windows need offset binding.");
-		}
-
-		[Test]
-		public void WithoutTheConstantPath_ConstantBuffersCountAsUnsupported()
-		{
-			Assert.AreEqual(GpuBufferStorage.Structured, GpuBufferTypes.Resolve(GpuBufferType.Auto, DesktopGl, constantPathExists: false));
-			Assert.AreEqual(GpuBufferStorage.None, GpuBufferTypes.Resolve(GpuBufferType.Auto, MaliGles, constantPathExists: false));
-			Assert.AreEqual(GpuBufferStorage.None, GpuBufferTypes.Resolve(GpuBufferType.Constant, Desktop, constantPathExists: false));
 		}
 
 		[Test]

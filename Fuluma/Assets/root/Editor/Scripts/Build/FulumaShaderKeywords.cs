@@ -34,6 +34,18 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			KeywordValue.Of("_DEPTH_NONE", "No scene depth")
 		});
 
+		public const int StructuredBuffers = 0;
+		public const int ConstantBuffers = 1;
+		public const int LargeConstantBuffers = 2;
+
+		// Every value is a keyword (multi_compile without "_"): a variant always has one of them.
+		public static readonly KeywordGroup GpuBufferType = new("gpuBufferType", "GPU Buffer Type", new[]
+		{
+			KeywordValue.Of("_FULUMA_STRUCTURED_BUFFERS", "Structured buffers"),
+			KeywordValue.Of("_FULUMA_CONSTANT_BUFFERS", "Constant buffers (16 KB windows)"),
+			KeywordValue.Of("_FULUMA_CONSTANT_BUFFERS_LARGE", "Constant buffers (64 KB windows)")
+		});
+
 		public static readonly KeywordGroup NearPlaneFade = OnOff("nearPlaneFade", "Near Plane Fade", "_FULUMA_NEAR_FADE");
 
 		public static readonly KeywordGroup ClipClass = new("clipClass", "Clip Boxes", new[]
@@ -83,7 +95,7 @@ namespace Saesentsessis.Fuluma.Editor.Build
 
 		public static readonly ShaderKeywordSchema SpotLight = new("spotLight", SpotLightShaderName, "Spot Light Shader", new[]
 		{
-			DepthSource, NearPlaneFade, ClipClass, WideConePrecision, ScatteringPhase, DistanceFalloff, LampGlare
+			DepthSource, NearPlaneFade, ClipClass, WideConePrecision, ScatteringPhase, DistanceFalloff, LampGlare, GpuBufferType
 		});
 
 		public static readonly ShaderKeywordSchema LightBuffer = new("lightBuffer", LightBufferShaderName, "Light Buffer Shader", new[]

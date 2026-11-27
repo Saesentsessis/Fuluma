@@ -156,6 +156,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private FulumaSpotLightRenderPass _spotLightRenderPass;
 
 		private bool _forceGeneralClipVariant;
+		private bool _forceSmallConstantWindow;
 
 		/// <summary>
 		/// True while <see cref="OnValidate"/> runs <see cref="Create"/>, where the replaced pass can't be destroyed at once.
@@ -602,6 +603,21 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
+		/// Constant-buffer path: binds 16 KB windows where the device binds 64 KB
+		/// (<see cref="FulumaSpotLightRenderPass.ForceSmallConstantWindow"/>), for tests; kept across pass rebuilds.
+		/// </summary>
+		internal bool ForceSmallConstantWindow
+		{
+			get => _forceSmallConstantWindow;
+			set
+			{
+				_forceSmallConstantWindow = value;
+				if (_spotLightRenderPass != null)
+					_spotLightRenderPass.ForceSmallConstantWindow = value;
+			}
+		}
+
+		/// <summary>
 		/// Draws every clipped light with the general clip box variant (<see cref="FulumaSpotLightRenderPass.ForceGeneralClipVariant"/>),
 		/// for tests; kept across pass rebuilds.
 		/// </summary>
@@ -746,6 +762,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			ApplyScattering();
 			_spotLightRenderPass.SetClipBoxes(IsUsing(FidelityFeatures.ClipBoxes), clipBoxPieceLimit);
 			_spotLightRenderPass.ForceGeneralClipVariant = _forceGeneralClipVariant;
+			_spotLightRenderPass.ForceSmallConstantWindow = _forceSmallConstantWindow;
 			_spotLightRenderPass.MaxVisibleLights = maxSpotLights;
 			_spotLightRenderPass.LightBufferTiming = lightBufferTiming;
 			_spotLightRenderPass.RendererData = FindRendererData();

@@ -49,8 +49,11 @@ Shader "Hidden/Fuluma/Analytical/SpotLight"
             Cull Front
 
             HLSLPROGRAM
-            // Structured buffers in the vertex stage.
-            #pragma target 4.5
+            // GPU buffer type, set per pass by FulumaSpotLightRenderPass (FulumaRenderFeature.GpuBufferType): structured
+            // buffers in the vertex stage (shader model 4.5), or constant buffers in 16 or 64 KB windows (OpenGL ES 3.0).
+            #pragma multi_compile_local _FULUMA_STRUCTURED_BUFFERS _FULUMA_CONSTANT_BUFFERS _FULUMA_CONSTANT_BUFFERS_LARGE
+            #pragma target 3.5
+            #pragma target 4.5 _FULUMA_STRUCTURED_BUFFERS
 
             #pragma vertex FulumaSpotLightVertex
             #pragma fragment FulumaSpotLightFragment
@@ -97,8 +100,11 @@ Shader "Hidden/Fuluma/Analytical/SpotLight"
             Cull Back
 
             HLSLPROGRAM
-            // Structured buffers in the vertex stage.
-            #pragma target 4.5
+            // GPU buffer type, set per pass by FulumaSpotLightRenderPass (FulumaRenderFeature.GpuBufferType): structured
+            // buffers in the vertex stage (shader model 4.5), or constant buffers in 16 or 64 KB windows (OpenGL ES 3.0).
+            #pragma multi_compile_local _FULUMA_STRUCTURED_BUFFERS _FULUMA_CONSTANT_BUFFERS _FULUMA_CONSTANT_BUFFERS_LARGE
+            #pragma target 3.5
+            #pragma target 4.5 _FULUMA_STRUCTURED_BUFFERS
 
             #pragma vertex FulumaSpotLightVertex
             #pragma fragment FulumaSpotLightFragment
