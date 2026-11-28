@@ -817,6 +817,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		internal GpuBufferStorage BufferStorage { get; }
 
 		/// <summary>
+		/// The downsampled light buffer; null at full resolution (tests).
+		/// </summary>
+		internal DownsampledLightBuffer LightBuffer => _lightBuffer;
+
+		/// <summary>
 		/// Constant-buffer path: bytes of the window each draw binds (16 or 64 KB); 0 with structured buffers.
 		/// </summary>
 		internal int ConstantWindowBytes => _constantWindowRows * SpotLightRecords.RowBytes;

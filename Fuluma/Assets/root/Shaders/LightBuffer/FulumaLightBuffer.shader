@@ -2,8 +2,8 @@
 // is below 1 (Blitter's fullscreen triangle; _BlitTexture is the pass's source). Any scale works: every pass maps pixels
 // through the actual size ratio, which needn't be a whole number.
 //   0  FulumaDownsampleDepth        camera depth -> low-resolution depth: a depth buffer (raw depth, for early-Z) and an
-//                                   R32F copy holding linear eye depth (what the light shader and the depth-aware composite
-//                                   use, so neither converts it). Farthest depth of each block, or, with
+//                                   R32_UInt copy holding linear eye depth's bits (what the light shader and the depth-aware
+//                                   composite use, so neither converts it; FulumaLowResDepth.hlsl). Farthest depth of each block, or, with
 //                                   _FULUMA_CHECKERBOARD, farthest and nearest alternating like a checkerboard (for the
 //                                   depth-aware composite).
 //   1  FulumaComposite              low-resolution light buffer -> camera color, bilinear, additive

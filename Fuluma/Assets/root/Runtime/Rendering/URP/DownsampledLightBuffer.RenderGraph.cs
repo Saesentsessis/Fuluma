@@ -156,7 +156,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private TextureDesc LightDesc(int width, int height, in TextureDesc camera)
 		{
 			var desc = LowResDesc(camera, width, height, "_FulumaLightBuffer");
-			desc.colorFormat = _lightFormat;
+			desc.colorFormat = LightFormat(camera.colorFormat);
 			desc.filterMode = FilterMode.Bilinear;
 			desc.clearBuffer = true;
 			desc.clearColor = Color.clear;
@@ -166,7 +166,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private TextureDesc RawDepthDesc(int width, int height, in TextureDesc camera)
 		{
 			var desc = LowResDesc(camera, width, height, "_FulumaLowResDepth");
-			desc.colorFormat = _rawDepthFormat;
+			desc.colorFormat = RawDepthFormat;
 			desc.filterMode = FilterMode.Point;
 			return desc;
 		}

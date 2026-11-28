@@ -9,6 +9,7 @@
 // clamped to the texture like the gathers' clamp sampler and returned in the gathers' order.
 
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+#include "FulumaLowResDepth.hlsl"
 
 #if SHADER_TARGET >= 45
 #define FULUMA_GATHER
@@ -27,6 +28,17 @@
     FULUMA_LOAD_CLAMPED(textureName, corner, size, int2(1, 1)), \
     FULUMA_LOAD_CLAMPED(textureName, corner, size, int2(1, 0)), \
     FULUMA_LOAD_CLAMPED(textureName, corner, size, int2(0, 0)))
+#endif
+
+// FULUMA_GATHER_RED of the low-resolution depth (FulumaLowResDepth.hlsl): its texels' bits as floats.
+#if defined(FULUMA_GATHER)
+#define FULUMA_GATHER_LOW_RES_DEPTH(textureName, corner, size) asfloat(FULUMA_GATHER_RED(textureName, corner, size))
+#else
+#define FULUMA_GATHER_LOW_RES_DEPTH(textureName, corner, size) asfloat(uint4( \
+    FULUMA_LOAD_CLAMPED(textureName, corner, size, int2(0, 1)), \
+    FULUMA_LOAD_CLAMPED(textureName, corner, size, int2(1, 1)), \
+    FULUMA_LOAD_CLAMPED(textureName, corner, size, int2(1, 0)), \
+    FULUMA_LOAD_CLAMPED(textureName, corner, size, int2(0, 0))))
 #endif
 
 // Eye depth of a raw depth: perspective through _ZBufferParams; orthographic depth is linear between the clip planes.
@@ -69,7 +81,7 @@ float4 _FulumaDownsampleSizes;
 
 struct DownsampleOutput
 {
-    float eyeDepth : SV_Target0;
+    uint eyeDepthBits : SV_Target0;   // FulumaLowResDepth.hlsl
     float depth : SV_Depth;
 };
 
@@ -148,7 +160,7 @@ DownsampleOutput DownsampleDepthFragment(Varyings input)
 #endif
 
     DownsampleOutput output;
-    output.eyeDepth = FulumaEyeDepth(rawDepthOut);
+    output.eyeDepthBits = FulumaEncodeLowResDepth(FulumaEyeDepth(rawDepthOut));
     output.depth = rawDepthOut;
     return output;
 }
@@ -175,8 +187,8 @@ half4 CompositeFragment(Varyings input) : SV_Target
 
 #include "Packages/com.unity.render-pipelines.core/Runtime/Utilities/Blit.hlsl"
 
-// Linear eye depth per low-resolution texel (written by the downsample).
-TEXTURE2D_X_FLOAT(_FulumaLowResDepth);
+// Linear eye depth per low-resolution texel (written by the downsample, as bits: FulumaLowResDepth.hlsl).
+FULUMA_LOW_RES_DEPTH_TEXTURE(_FulumaLowResDepth);
 
 // The full-resolution depth the downsample read.
 #if defined(_FULUMA_CAMERA_DEPTH_TEXTURE)
@@ -216,7 +228,7 @@ half4 DepthAwareCompositeFragment(Varyings input) : SV_Target
 
     // Order: x (0, 1), y (1, 1), z (1, 0), w (0, 0) in texel offsets from `base`, clamped at the borders like the loads
     // below.
-    float4 texelDepths = FULUMA_GATHER_RED(_FulumaLowResDepth, base, _FulumaLowResSize.xy);
+    float4 texelDepths = FULUMA_GATHER_LOW_RES_DEPTH(_FulumaLowResDepth, base, _FulumaLowResSize.xy);
 
     // Depths and their difference in full precision; the weights and colours after that in `real` (half on mobile):
     // relative differences, weights in [0, 1] and light values all fit it.

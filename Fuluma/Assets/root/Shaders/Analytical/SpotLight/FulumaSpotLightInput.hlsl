@@ -132,13 +132,14 @@ FulumaSpotLight FulumaDecodeSpotLight(FulumaPackedTransformData transform, Fulum
 // (not raw depth).
 
 #if defined(_DEPTH_LOW_RES)
-TEXTURE2D_X_FLOAT(_FulumaLowResDepth);
+#include "../../LightBuffer/FulumaLowResDepth.hlsl"
+FULUMA_LOW_RES_DEPTH_TEXTURE(_FulumaLowResDepth);
 #endif
 
 float LoadFulumaSceneDepth(float2 fragCoord)
 {
 #if defined(_DEPTH_LOW_RES)
-    return LOAD_TEXTURE2D_X(_FulumaLowResDepth, uint2(fragCoord)).r;
+    return FULUMA_LOAD_LOW_RES_DEPTH(_FulumaLowResDepth, uint2(fragCoord));
 #elif defined(_DEPTH_AS_INPUT_ATTACHMENT) && UNITY_VERSION >= 60060000
     // URP declares FetchSceneDepth from Unity 6000.6 (UNITY_VERSION is 60060000 there: 6000.3.0 is 60030000, measured).
     // Fuluma never enables the input attachment variants before that (no API to bind it), so older versions

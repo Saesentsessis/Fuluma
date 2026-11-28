@@ -824,6 +824,24 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.LessOrEqual(worst, 1e-4f, $"Loads should read what gathers read ({scale}, {upsample}).");
 		}
 
+		/// <summary>
+		/// The glow in the camera color's format (what a device without float render targets gets) instead of the packed
+		/// float format: the same picture, give or take the format's precision.
+		/// </summary>
+		[Test]
+		public void Render_LightBufferInTheCameraFormat_MatchesTheFloatBuffer(
+			[Values(LightBufferUpsample.DepthAware, LightBufferUpsample.Bilinear)] LightBufferUpsample upsample)
+		{
+			using var scene = CreateTimingScene(0.5f, upsample, LightBufferLights.All);
+			var floatBuffer = RenderWithTiming(scene, LightBufferTiming.AfterOpaques, false);
+
+			scene.Feature.SpotLightRenderPass.LightBuffer.UseCameraFormat = true;
+			var cameraFormat = RenderWithTiming(scene, LightBufferTiming.AfterOpaques, false);
+			Assert.IsTrue(scene.Feature.SpotLightRenderPass.LightBuffer.UseCameraFormat, "The same pass drew both.");
+
+			AssertSamePicture(floatBuffer, cameraFormat, $"CAMERA FORMAT {upsample}");
+		}
+
 		[TestCase(true, CopyDepthMode.ForcePrepass, DepthPrimingMode.Disabled, TestName = "Render_LightBufferTimingAuto_UsesTheForcedPrepass")]
 		[TestCase(false, CopyDepthMode.AfterTransparents, DepthPrimingMode.Forced, TestName = "Render_LightBufferTimingAuto_UsesThePrimedDepth")]
 		[TestCase(true, CopyDepthMode.ForcePrepass, DepthPrimingMode.Forced, TestName = "Render_LightBufferTimingAuto_UsesThePrimedDepth_WithForcedPrepass")]

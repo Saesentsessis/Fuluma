@@ -255,8 +255,13 @@ markers, frame time on the phones.
     - **Linear depth:** R32F → **R32_UInt** holding the float's bits (`asuint` on write, `asfloat` on read). It's
       core-renderable on GLES 3.0, exact, the same 4 bytes, and only ever point-loaded or gathered, never filtered.
       R16F goes, since it needs the same extension family and loses depth precision.
-    - R32_UInt **everywhere**: one shader path, no new variant. Measure it against today's R32F on desktop (RTX 3060)
-      and both phones (light buffer passes' GPU time / cycles). If it costs, bring the numbers to the user.
+    - R32_UInt **everywhere**: one shader path, no new variant. Done 2026-11-28 (`FulumaLowResDepth.hlsl`; declared as
+      plain `Texture2D<uint>` since core 14 has no `TYPED_TEXTURE2D`). Measured against R32F, GLES players, feature
+      matrix base scene (433 lights drawn), GPU cycles, 3 rounds each: 15C 18.21 -> 18.27 M (+0.3 %) at scale 0.5,
+      12.06 -> 12.07 M (+0.1 %) at 0.25; 11T 4.86 -> 4.87 M (+0.2 %) and 3.54 -> 3.55 M (+0.2 %); desktop
+      (`Benchmark_ManyOverlappingLights`, RTX 3060) within its noise. No cost.
+    - The glow falls back to the camera color's format when neither B10G11R11 nor RGBA16F can be blended into (done
+      2026-11-28; test with the fallback forced on desktop).
 - **Scene depth:** no depth input attachment or framebuffer fetch, so URP's depth texture copy is used
   (`NeedsCameraDepthTexture`).
 - **Spot light shader:**

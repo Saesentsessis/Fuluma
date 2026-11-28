@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so Fuluma drew nothing there before.
 - The downsampled light buffer's shader has a second SubShader for OpenGL ES 3.0 (no texture gathers): the same
   texels through loads, picked automatically where shader model 4.5 isn't available.
+- The light buffer works without float render targets (OpenGL ES 3.0 devices without `EXT_color_buffer_float`): its
+  low-resolution depth is an R32_UInt target holding the float's bits (no measurable cost on Mali-G52 and G77), and the
+  glow falls back to the camera color's format when neither B10G11R11 nor RGBA16F can be blended into.
 
 ### Changed
 

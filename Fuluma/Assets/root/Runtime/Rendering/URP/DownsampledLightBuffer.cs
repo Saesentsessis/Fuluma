@@ -57,10 +57,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		// Unity 2022.3 names the format usages FormatUsage; Unity 6 GraphicsFormatUsage.
 #if UNITY_6000_0_OR_NEWER
 		private const GraphicsFormatUsage BlendUsage = GraphicsFormatUsage.Blend;
-		private const GraphicsFormatUsage RenderUsage = GraphicsFormatUsage.Render;
 #else
 		private const FormatUsage BlendUsage = FormatUsage.Blend;
-		private const FormatUsage RenderUsage = FormatUsage.Render;
 #endif
 
 		/// <summary>
@@ -70,23 +68,38 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		internal static int ScaledSize(int size, float scale) => math.max(1, (int)math.ceil(size * scale - 1e-3f));
 
 		/// <summary>
-		/// Packed 11:11:10 float when it can be blended into (half the bandwidth; no alpha needed), else RGBA half.
+		/// The low-resolution linear eye depth: the float's bits in an integer target (shaders:
+		/// <c>Shaders/LightBuffer/FulumaLowResDepth.hlsl</c>). It renders on every OpenGL ES 3.0 device, where R32F needs
+		/// <c>EXT_color_buffer_float</c>, and keeps all 32 bits; it is only loaded or gathered, never filtered.
 		/// </summary>
-		private static GraphicsFormat PickLightFormat()
-			=> SystemInfo.IsFormatSupported(GraphicsFormat.B10G11R11_UFloatPack32, BlendUsage)
-				? GraphicsFormat.B10G11R11_UFloatPack32
-				: GraphicsFormat.R16G16B16A16_SFloat;
+		private const GraphicsFormat RawDepthFormat = GraphicsFormat.R32_UInt;
 
 		/// <summary>
-		/// Eye depth in 32-bit float; 16-bit is a last resort (~0.1% relative steps).
+		/// Packed 11:11:10 float when it can be blended into (half the bandwidth; no alpha needed), else RGBA half, else
+		/// <see cref="GraphicsFormat.None"/>: the camera color's own format, which on a device without float render targets
+		/// is what URP itself fell back to (8-bit; the glow then clamps at 1, as it does when drawn onto that camera).
 		/// </summary>
-		private static GraphicsFormat PickRawDepthFormat()
-			=> SystemInfo.IsFormatSupported(GraphicsFormat.R32_SFloat, RenderUsage)
-				? GraphicsFormat.R32_SFloat
-				: GraphicsFormat.R16_SFloat;
+		private static GraphicsFormat PickLightFormat()
+		{
+			if (SystemInfo.IsFormatSupported(GraphicsFormat.B10G11R11_UFloatPack32, BlendUsage))
+				return GraphicsFormat.B10G11R11_UFloatPack32;
 
+			return SystemInfo.IsFormatSupported(GraphicsFormat.R16G16B16A16_SFloat, BlendUsage)
+				? GraphicsFormat.R16G16B16A16_SFloat
+				: GraphicsFormat.None;
+		}
+
+		/// <summary>
+		/// The glow's format for a camera whose color target has <paramref name="cameraFormat"/>.
+		/// </summary>
+		private GraphicsFormat LightFormat(GraphicsFormat cameraFormat)
+			=> _lightFormat != GraphicsFormat.None && UseCameraFormat == false ? _lightFormat : cameraFormat;
+
+		/// <summary>
+		/// Float formats the light buffer prefers, or <see cref="GraphicsFormat.None"/> for the camera's (see
+		/// <see cref="PickLightFormat"/>).
+		/// </summary>
 		private readonly GraphicsFormat _lightFormat;
-		private readonly GraphicsFormat _rawDepthFormat;
 		private Material _material;
 
 		private float _scale;
@@ -102,7 +115,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_material = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
 			_material.SetKeyword(new LocalKeyword(shader, CheckerboardKeywordName), upsample == LightBufferUpsample.DepthAware);
 			_lightFormat = PickLightFormat();
-			_rawDepthFormat = PickRawDepthFormat();
 			OnCreated();
 		}
 
@@ -117,6 +129,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		public LightBufferUpsample Upsample { get; }
+
+		/// <summary>
+		/// Takes the camera color's format for the glow even where a float format renders: what a device without float
+		/// render targets gets (tests).
+		/// </summary>
+		internal bool UseCameraFormat { get; set; }
 
 		/// <summary>
 		/// Shader pass of the composite <see cref="Upsample"/> picks.
