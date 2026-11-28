@@ -8,8 +8,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 	{
 		/// <summary>
 		/// The faster type the device supports, by graphics API (URP's own rule for its light data): constant buffers on
-		/// OpenGL ES 3 and OpenGL Core, where they are usually faster even when structured buffers exist; structured
-		/// buffers everywhere else. Each falls back to the other when the device doesn't support it.
+		/// OpenGL ES 3, OpenGL Core and Switch, where they are usually faster even when structured buffers exist;
+		/// structured buffers everywhere else. Each falls back to the other when the device doesn't support it.
 		/// </summary>
 		Auto = 0,
 

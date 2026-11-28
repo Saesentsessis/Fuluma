@@ -69,7 +69,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// (<c>RenderingUtils.useStructuredBuffer</c>).
 		/// </summary>
 		public static bool PrefersConstant(GraphicsDeviceType deviceType)
-			=> deviceType == GraphicsDeviceType.OpenGLES3 || deviceType == GraphicsDeviceType.OpenGLCore;
+			=> deviceType == GraphicsDeviceType.OpenGLES3 || deviceType == GraphicsDeviceType.OpenGLCore
+			                                               || deviceType == GraphicsDeviceType.Switch;
 
 		private static GpuBufferStorage Prefer(bool structured, bool constant, GpuBufferStorage first)
 		{

@@ -8,7 +8,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 	/// <summary>
 	/// Constant-buffer path: copies every kept visible light's packed transform, light data and (for lights drawn with
 	/// clip boxes) box references into its record rows (<see cref="SpotLightRecords"/>), batch by batch over the compact
-	/// draw layout.
+	/// draw layout. Rows are raw bits (<c>uint4</c>): colors, halves and references would be NaNs as floats.
 	/// </summary>
 	[BurstCompile(FloatMode = FloatMode.Fast, CompileSynchronously = true)]
 	internal struct SpotLightRecordGatherJob : IJobParallelForBatch
@@ -30,14 +30,14 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		/// </summary>
 		public int SlotsPerPool;
 
-		[ReadOnly] public NativeArray<float4> StaticTransforms;
-		[ReadOnly] public NativeArray<float4> StaticLights;
+		[ReadOnly] public NativeArray<uint4> StaticTransforms;
+		[ReadOnly] public NativeArray<uint4> StaticLights;
 		[ReadOnly] public NativeArray<uint2> StaticReferences;
-		[ReadOnly] public NativeArray<float4> DynamicTransforms;
-		[ReadOnly] public NativeArray<float4> DynamicLights;
+		[ReadOnly] public NativeArray<uint4> DynamicTransforms;
+		[ReadOnly] public NativeArray<uint4> DynamicLights;
 		[ReadOnly] public NativeArray<uint2> DynamicReferences;
 
-		[NativeDisableParallelForRestriction] public NativeArray<float4> Records;
+		[NativeDisableParallelForRestriction] public NativeArray<uint4> Records;
 
 		public void Execute(int startIndex, int count)
 		{
@@ -61,7 +61,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 
 				var references = dynamic ? DynamicReferences : StaticReferences;
 				var packed = index < references.Length ? references[index] : new uint2(uint.MaxValue, uint.MaxValue);
-				Records[row + 2] = new float4(math.asfloat(packed), 0f, 0f);
+				Records[row + 2] = new uint4(packed, 0u, 0u);
 			}
 		}
 	}

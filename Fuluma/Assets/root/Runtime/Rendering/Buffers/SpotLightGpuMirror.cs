@@ -263,6 +263,12 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 		private JobHandle _syncs;
 		private bool _syncsPending;
 
+		/// <summary>
+		/// Constant-buffer mirrors: the structured mirror of the same store, when one exists this frame. It syncs (and
+		/// copies) the dynamic lights and boxes anyway, so this mirror waits for it instead of syncing them a second time.
+		/// </summary>
+		private SpotLightGpuMirror _structuredSibling;
+
 		private int _refCount;
 
 		private GraphicsBuffer _staticTransforms;
@@ -377,6 +383,12 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 		/// </summary>
 		public void CompleteUploads()
 		{
+			if (_structuredSibling != null)
+			{
+				_structuredSibling.CompleteUploads();
+				_structuredSibling = null;
+			}
+
 			if (_syncsPending)
 			{
 				using var syncScope = FulumaProfiling.MirrorComplete.Auto();
@@ -479,15 +491,23 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 		}
 
 		/// <summary>
-		/// Constant-buffer mirrors: counts, and the dynamic lights' and boxes' syncs once per frame (the passes' record
-		/// gathers read the store after <see cref="CompleteUploads"/>). The dirty ranges are left to a structured mirror of
-		/// the same store, if any: nothing here needs them.
+		/// Constant-buffer mirrors: counts, and the dynamic lights' and boxes' syncs once per frame unless a structured
+		/// mirror of the same store does them (the passes' record gathers read the store after
+		/// <see cref="CompleteUploads"/>). The dirty ranges are left to a structured mirror, if any: nothing here needs
+		/// them.
 		/// </summary>
 		private void SyncForConstantBuffers(LightStore store)
 		{
 			StaticCount = store.StaticSpotLightCount;
 			DynamicCount = store.DynamicSpotLightCount;
 			ClipBoxesActive = store.ClipBoxCount > 0;
+
+			// A structured mirror of the same store (another renderer with structured buffers) syncs them this frame.
+			if (Mirrors.TryGetValue(new MirrorKey(store, false), out var sibling))
+			{
+				_structuredSibling = sibling;
+				return;
+			}
 
 			var frame = Time.frameCount;
 			if (DynamicCount > 0 && frame != _lastTransformFrame)

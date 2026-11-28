@@ -101,7 +101,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		[SerializeField, Range(SpotLightGpuMirror.MinimumRingLength, SpotLightGpuMirror.MaximumRingLength)]
 		private int dynamicBufferCount = SpotLightGpuMirror.DefaultRingLength;
 
-		[Tooltip("How the light data reaches the shader. Auto: constant buffers on OpenGL ES 3 and OpenGL Core, structured buffers elsewhere, each falling back to the other. Prefer Structured: structured buffers wherever the device has them in vertex shaders, else constant buffers. Constant: constant buffers only. The type in use is ActiveGpuBufferType.")]
+		[Tooltip("How the light data reaches the shader. Auto: constant buffers on OpenGL ES 3, OpenGL Core and Switch, structured buffers elsewhere, each falling back to the other. Prefer Structured: structured buffers wherever the device has them in vertex shaders, else constant buffers. Constant: constant buffers only. The type in use is ActiveGpuBufferType.")]
 		[SerializeField] private GpuBufferType gpuBufferType = GpuBufferType.Auto;
 
 		[Header("Spot Lights")]
@@ -854,9 +854,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				lampGlare = LampGlare.None;
 			nearPlaneFadeDistance = ClampFinite(nearPlaneFadeDistance, MinNearPlaneFadeDistance, float.MaxValue, DefaultNearPlaneFadeDistance);
 			dynamicBufferCount = math.clamp(dynamicBufferCount, SpotLightGpuMirror.MinimumRingLength, SpotLightGpuMirror.MaximumRingLength);
-
-			if ((uint)gpuBufferType > (uint)GpuBufferType.Constant)
-				gpuBufferType = GpuBufferType.Auto;
 			maxSpotLights = math.max(1, maxSpotLights);
 			spotLightBufferSize = math.max(1, spotLightBufferSize);
 			clipBoxPieceLimit = math.clamp(clipBoxPieceLimit, FulumaSpotLightRenderPass.MinClipBoxPieces, FulumaSpotLightRenderPass.MaxClipBoxPieces);
@@ -873,6 +870,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			if ((uint)lightBufferTiming > (uint)LightBufferTiming.BeforeOpaques)
 				lightBufferTiming = LightBufferTiming.Auto;
+
+			if ((uint)gpuBufferType > (uint)GpuBufferType.Constant)
+				gpuBufferType = GpuBufferType.Auto;
 		}
 
 		/// <summary>

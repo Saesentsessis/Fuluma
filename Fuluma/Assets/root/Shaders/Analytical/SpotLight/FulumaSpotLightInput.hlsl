@@ -106,7 +106,6 @@ float4 FulumaDecodeRGBA8(uint packed)
 // Decodes a light loaded with FulumaLoadDrawLight (FulumaSpotLightStorage.hlsl).
 FulumaSpotLight FulumaDecodeSpotLight(FulumaPackedTransformData transform, FulumaPackedSpotLightData data)
 {
-
     float4 color = FulumaDecodeRGBA8(data.packedColor);
     float intensity = f16tof32(data.packedHalves >> 16);
 

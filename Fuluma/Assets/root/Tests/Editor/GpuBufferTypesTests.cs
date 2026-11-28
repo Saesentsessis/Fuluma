@@ -42,6 +42,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.AreEqual(GpuBufferStorage.Structured, Resolve(GpuBufferType.Auto, MaliVulkan));
 			Assert.AreEqual(GpuBufferStorage.Constant, Resolve(GpuBufferType.Auto, DesktopGl), "OpenGL Core prefers constant buffers.");
 			Assert.AreEqual(GpuBufferStorage.Constant, Resolve(GpuBufferType.Auto, MaliGles));
+			Assert.AreEqual(GpuBufferStorage.Constant, Resolve(GpuBufferType.Auto, Device(GraphicsDeviceType.Switch)), "As URP on Switch.");
 		}
 
 		[Test]

@@ -1,7 +1,8 @@
 # GPU buffer types: structured buffers, constant buffers (data textures later)
 
-Branch `dev/gles_3_x_support` (from `dev/main` at `38dd256`; it lacks `82ee1c6`, the proxy fit fix: merge `dev/main`
-before starting). Status: **proposal**, nothing implemented. Background: `docs/dev/Backlog.md`, "OpenGL ES 3.x: light
+Branch `dev/gles_3_x_support` (from `dev/main` at `38dd256`, with `dev/main` merged in at `0827860`). Status:
+**implemented** except the steps listed as remaining (per-platform stripping, L3 packing, the Vulkan comparison); the
+sections below started as the proposal and now describe the code. Background: `docs/dev/Backlog.md`, "OpenGL ES 3.x: light
 data through constant buffers".
 
 **Target: OpenGL ES 3.0** is the minimum, on devices where Unity supports instancing (spike results below). Originally
@@ -103,11 +104,12 @@ it.
 - **`SpotLightRecordGatherJob`** (Burst) writes each kept visible light's packed transform, data and (clip classes only)
   references into one `NativeArray<float4>`.
   - It writes in draw order (slot, then clip class), using the compact layout of section 6.
-  - The culler schedules it in `BeginCulling`, after the clip-class partition, inside the handle `FinishCulling`
-    completes. `BeginCulling` then needs `maxLights` too.
+  - `SpotLightCuller.UploadRecords` runs it from `FinishCulling`, after culling completes and the mirror's
+    `CompleteUploads`, together with the clip box table job; at most `SpotLightRecordGatherJob.BatchSize` (256)
+    visible lights run inline on the main thread, more are scheduled and completed at once.
   - It reads dynamic transforms after `PackDynamicTransformsJob`, which culling already depends on.
 - **Upload:** a per-culler `GraphicsBuffer(Target.Constant, rows + window rows, 16)` with one `SetData` in
-  `SpotLightCuller.Upload()`. The extra window of rows means every bound window is fully backed (GL leaves an
+  `SpotLightCuller.UploadRecords()`. The extra window of rows means every bound window is fully backed (GL leaves an
   under-sized UBO binding undefined).
 - **Windows:** a draw of `count` lights from row `r` binds:
   - offset `o = alignDown(r × 16, constantBufferOffsetAlignment)`;
@@ -121,8 +123,10 @@ it.
   - then `SetInteger`, then draw.
 - **Mirror on this path:**
   - No light or transform structured buffers and no transform ring.
-  - It still raises `BeforeUpload`, consumes dirty ranges and runs the dynamic syncs, because the gathers read the
-    store's packed arrays.
+  - It still raises `BeforeUpload` and runs the dynamic syncs, because the gathers read the store's packed arrays;
+    it consumes no dirty ranges (nothing to upload them to). When a structured mirror of the same store exists (two
+    renderers with different types), the constant mirror skips its syncs and completes through that sibling, so a
+    store syncs once per frame.
   - `Acquire` keys mirrors by (store, buffer type).
 
 ## 4. Packing
@@ -185,7 +189,7 @@ Options when it does happen:
 **Decision (user, 2026-11-27):** O1. The user expects mostly shared room boxes.
 - When a camera's table overflows, the lights whose boxes didn't fit are skipped. Fill the table in draw order, so the
   skipped lights are the last ones gathered.
-- A warning, once per store and table size, names the limit (341 or 1365 visible boxes per camera), the boxes needed
+- A warning, once per pass instance, names the limit (341 or 1365 visible boxes per camera), the boxes needed
   and the lights skipped.
 - Profiling stats count the skipped lights next to `Dropped`.
 - The limit is documented for users (section 9).
@@ -232,8 +236,8 @@ markers, frame time on the phones.
   - Done (2026-11-28): a second SubShader at target 3.5 with per-texel loads (4 `LOAD`s per gather), LOD 100 under
     the gather SubShader's 200; both compile `FulumaLightBuffer.hlsl`. GLES dumps: `#version 300 es` without
     `textureGather` vs `#version 310 es` with it; on desktop the forced load SubShader draws the same pictures.
-    Was: a second SubShader at target 3.5 with per-texel loads (4 `LOAD`s per gather). Unity picks the first
-    SubShader the device supports, so GLES 3.0 devices get the loads with no keyword and no runtime choice.
+    Unity picks the first SubShader the device supports, so GLES 3.0 devices get the loads with no keyword and no
+    runtime choice.
   - **Render target formats (researched 2026-11-27):**
     - GLES 3.0 core renders to no float format: R11F_G11F_B10F, RGBA16F and R32F need `EXT_color_buffer_float` /
       `_half_float`.
@@ -271,7 +275,8 @@ markers, frame time on the phones.
 - **Instancing:** `supportsInstancing` false → an error, no pass. Unity reports false on some GLES 3.0 GPUs whose drivers
   have instancing (the S4's Adreno 320), so GLES 3.0 support is limited to devices where Unity enables it; the error
   message and the docs say so.
-- **ShaderWorks:** per-platform rules keyed by `ShaderCompilerData.shaderCompilerPlatform`, in `unity-shaderworks` (its
+- **ShaderWorks (not implemented yet; today the stripping keeps every buffer type the feature can resolve to on any
+  platform; proposal in `docs/dev/PerPlatformStripping.md`):** per-platform rules keyed by `ShaderCompilerData.shaderCompilerPlatform`, in `unity-shaderworks` (its
   own version and tests), then Fuluma's `FulumaShaderStrippingSource`:
   - an explicit `Constant` strips the structured variants;
   - `PreferStructured` / `Auto` keep the constant variants only for GLES3x, OpenGLCore and WebGL;

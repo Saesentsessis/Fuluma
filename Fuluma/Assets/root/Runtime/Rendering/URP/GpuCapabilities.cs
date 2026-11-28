@@ -9,6 +9,10 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 	/// </summary>
 	internal readonly struct GpuCapabilities
 	{
+		public static GpuCapabilities Current => new(SystemInfo.graphicsDeviceType, SystemInfo.supportsInstancing,
+			SystemInfo.supportsComputeShaders, SystemInfo.maxComputeBufferInputsVertex, SystemInfo.supportsSetConstantBuffer,
+			SystemInfo.maxConstantBufferSize, SystemInfo.constantBufferOffsetAlignment);
+
 		public readonly GraphicsDeviceType DeviceType;
 		public readonly bool SupportsInstancing;
 		public readonly bool SupportsComputeShaders;
@@ -29,9 +33,5 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			MaxConstantBufferSize = maxConstantBufferSize;
 			ConstantBufferOffsetAlignment = constantBufferOffsetAlignment;
 		}
-
-		public static GpuCapabilities Current => new(SystemInfo.graphicsDeviceType, SystemInfo.supportsInstancing,
-			SystemInfo.supportsComputeShaders, SystemInfo.maxComputeBufferInputsVertex, SystemInfo.supportsSetConstantBuffer,
-			SystemInfo.maxConstantBufferSize, SystemInfo.constantBufferOffsetAlignment);
 	}
 }

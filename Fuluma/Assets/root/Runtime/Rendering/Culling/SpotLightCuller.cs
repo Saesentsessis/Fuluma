@@ -38,6 +38,35 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		private static int ClampToCreated(int count, NativeArray<float4> spheres)
 			=> math.min(count, spheres.IsCreated ? spheres.Length : 0);
 
+		private static void DisposeIfCreated<T>(ref NativeArray<T> array) where T : struct
+		{
+			if (array.IsCreated)
+				array.Dispose();
+
+			array = default;
+		}
+
+		private static void EnsureRows<T>(ref NativeArray<T> array, int required) where T : struct
+		{
+			if (array.IsCreated && array.Length >= required)
+				return;
+
+			if (array.IsCreated)
+				array.Dispose();
+
+			array = new NativeArray<T>(math.ceilpow2(math.max(required, 256)), Allocator.Persistent,
+				NativeArrayOptions.UninitializedMemory);
+		}
+
+		private static void EnsureConstantBuffer(ref GraphicsBuffer buffer, int rows)
+		{
+			if (buffer != null && buffer.count >= rows)
+				return;
+
+			buffer?.Release();
+			buffer = new GraphicsBuffer(GraphicsBuffer.Target.Constant, math.ceilpow2(rows), SpotLightRecords.RowBytes);
+		}
+
 		private NativeArray<uint> _indices;
 		private NativeArray<int> _counters;
 
@@ -61,20 +90,20 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		private GraphicsBuffer _buffer;
 		private JobHandle _handle;
 
-		// Constant-buffer path (UploadRecords): per slot its compact start, kept count, first record row and plain
-		// lights; the records and the camera's clip box table, on the CPU and on the GPU.
+		// Constant-buffer path: per slot its compact start, kept count, first record row and plain lights (LayOutRecords);
+		// the records and the camera's clip box table (UploadRecords), on the CPU as raw bits and on the GPU.
 		private NativeArray<int4> _slotLayout;
 		private readonly int[] _rowStarts = new int[SlotCount];
 		private readonly int[] _plainCounts = new int[SlotCount];
-		private NativeArray<float4> _records;
-		private NativeArray<float4> _boxTable;
+		private NativeArray<uint4> _records;
+		private NativeArray<uint4> _boxTable;
 		private NativeArray<int> _boxRemap;
 		private NativeArray<int> _boxStats;
 		private GraphicsBuffer _recordBuffer;
 		private GraphicsBuffer _boxTableBuffer;
 
 		// Stand-ins for a pool without lights or references (jobs can't take unassigned arrays).
-		private NativeArray<float4> _noRows;
+		private NativeArray<uint4> _noRows;
 		private NativeArray<uint2> _noReferences;
 
 		public SpotLightCuller()
@@ -242,6 +271,8 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			Visible = kept;
 			Dropped = visible - kept;
 			LowResolutionLights = SplitsLargeLights ? lowResolution : 0;
+			SkippedClipBoxLights = 0;
+			NeededClipBoxes = 0;
 			_compacted = false;
 		}
 
@@ -253,7 +284,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			if (Visible == 0)
 				return;
 
-			Compact(force: true);
+			Compact();
 			EnsureBufferCapacity(Visible);
 			_buffer.SetData(_compactIndices, 0, 0, Visible);
 		}
@@ -269,16 +300,14 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		/// <param name="windowRows">Rows the shader declares per window (1024 or 4096).</param>
 		public void UploadRecords(LightStore store, bool clipBoxes, int windowRows)
 		{
-			SkippedClipBoxLights = 0;
-			NeededClipBoxes = 0;
 			if (Visible == 0 || store == null || store.IsAllocated == false)
 				return;
 
-			Compact(force: true);
+			Compact();
 			var rows = LayOutRecords(clipBoxes);
 			EnsureRows(ref _records, rows);
 
-			var handle = new SpotLightRecordGatherJob
+			var gather = new SpotLightRecordGatherJob
 			{
 				Indices = _compactIndices,
 				Slots = _slotLayout,
@@ -290,13 +319,26 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 				DynamicLights = Rows(store.GetSpotLights(LightTransformMode.Dynamic)),
 				DynamicReferences = References(store, LightTransformMode.Dynamic, clipBoxes),
 				Records = _records
-			}.ScheduleBatch(Visible, SpotLightRecordGatherJob.BatchSize);
+			};
 
 			var boxCapacity = SpotLightRecords.BoxCapacity(windowRows);
-			if (clipBoxes)
-				handle = ScheduleBoxTable(store, boxCapacity, handle);
+			var boxTable = clipBoxes ? CreateBoxTableJob(store, boxCapacity) : default;
 
-			handle.Complete();
+			// Up to one batch, the work is shorter than scheduling it and waiting for a worker: run it here (Burst).
+			if (Visible <= SpotLightRecordGatherJob.BatchSize)
+			{
+				gather.RunBatch(Visible);
+				if (clipBoxes)
+					boxTable.Run();
+			}
+			else
+			{
+				var handle = gather.ScheduleBatch(Visible, SpotLightRecordGatherJob.BatchSize);
+				if (clipBoxes)
+					handle = boxTable.Schedule(handle);
+
+				handle.Complete();
+			}
 
 			EnsureConstantBuffer(ref _recordBuffer, rows + windowRows);
 			_recordBuffer.SetData(_records, 0, 0, rows);
@@ -506,35 +548,6 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			}.Schedule(BucketCount, 1, culling);
 		}
 
-		private static void DisposeIfCreated<T>(ref NativeArray<T> array) where T : struct
-		{
-			if (array.IsCreated)
-				array.Dispose();
-
-			array = default;
-		}
-
-		private static void EnsureRows<T>(ref NativeArray<T> array, int required) where T : struct
-		{
-			if (array.IsCreated && array.Length >= required)
-				return;
-
-			if (array.IsCreated)
-				array.Dispose();
-
-			array = new NativeArray<T>(math.ceilpow2(math.max(required, 256)), Allocator.Persistent,
-				NativeArrayOptions.UninitializedMemory);
-		}
-
-		private static void EnsureConstantBuffer(ref GraphicsBuffer buffer, int rows)
-		{
-			if (buffer != null && buffer.count >= rows)
-				return;
-
-			buffer?.Release();
-			buffer = new GraphicsBuffer(GraphicsBuffer.Target.Constant, math.ceilpow2(rows), SpotLightRecords.RowBytes);
-		}
-
 		/// <summary>
 		/// Each slot's first record row and plain lights (those drawn without clip boxes: the region's NoBoxes class when
 		/// drawing by clip class, else every light), and the rows they need in all.
@@ -559,15 +572,15 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		}
 
 		/// <summary>
-		/// <paramref name="source"/> (16 B elements) as rows, or a stand-in when it doesn't exist.
+		/// <paramref name="source"/> (16 B elements) as rows of raw bits, or a stand-in when it doesn't exist.
 		/// </summary>
-		private NativeArray<float4> Rows<T>(NativeArray<T> source) where T : struct
+		private NativeArray<uint4> Rows<T>(NativeArray<T> source) where T : struct
 		{
 			if (source.IsCreated)
-				return source.Reinterpret<float4>(UnsafeUtility.SizeOf<T>());
+				return source.Reinterpret<uint4>(UnsafeUtility.SizeOf<T>());
 
 			if (_noRows.IsCreated == false)
-				_noRows = new NativeArray<float4>(1, Allocator.Persistent);
+				_noRows = new NativeArray<uint4>(1, Allocator.Persistent);
 
 			return _noRows;
 		}
@@ -584,7 +597,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			return _noReferences;
 		}
 
-		private JobHandle ScheduleBoxTable(LightStore store, int capacity, JobHandle gather)
+		private SpotLightClipBoxTableJob CreateBoxTableJob(LightStore store, int capacity)
 		{
 			var storeBoxes = store.GetClipBoxes();
 			var boxCount = storeBoxes.IsCreated ? storeBoxes.Length : 0;
@@ -597,22 +610,21 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			return new SpotLightClipBoxTableJob
 			{
 				Slots = _slotLayout,
-				StoreBoxes = boxCount > 0 ? Rows(storeBoxes) : Rows(default(NativeArray<float4>)),
+				StoreBoxes = boxCount > 0 ? Rows(storeBoxes) : Rows(default(NativeArray<uint4>)),
 				Capacity = capacity,
 				Records = _records,
 				Remap = _boxRemap.GetSubArray(0, math.max(boxCount, 1)),
 				Table = _boxTable,
 				Stats = _boxStats
-			}.Schedule(gather);
+			};
 		}
 
 		/// <summary>
-		/// Copies the kept part of every region into the draw layout: always for an upload (once per
-		/// <see cref="Complete"/> in a frame), else once per <see cref="Complete"/>.
+		/// Copies the kept part of every region into the draw layout, once per <see cref="Complete"/>.
 		/// </summary>
-		private void Compact(bool force = false)
+		private void Compact()
 		{
-			if (_compacted && force == false)
+			if (_compacted)
 				return;
 
 			_compacted = true;

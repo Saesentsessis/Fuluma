@@ -1,3 +1,4 @@
+using Saesentsessis.Fuluma.Data;
 using Unity.Burst;
 using Unity.Collections;
 using Unity.Jobs;
@@ -17,9 +18,9 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		public const int UsedBoxesStat = 1;
 		public const int NeededBoxesStat = 2;
 
-		private const uint NoReference = 0xFFFFu;
-		private const uint IndexMask = 0x7FFFu;
-		private const uint SubtractBit = 0x8000u;
+		private const uint NoReference = PackedClipBoxReferences.None;
+		private const uint IndexMask = PackedClipBoxReferences.IndexMask;
+		private const uint SubtractBit = PackedClipBoxReferences.SubtractBit;
 
 		/// <summary>
 		/// Per slot: compact start, kept count, first record row, plain lights (see <see cref="SpotLightRecordGatherJob"/>).
@@ -29,21 +30,21 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		/// <summary>
 		/// The store's packed boxes as rows, by box index (<see cref="SpotLightRecords.BoxRows"/> per box).
 		/// </summary>
-		[ReadOnly] public NativeArray<float4> StoreBoxes;
+		[ReadOnly] public NativeArray<uint4> StoreBoxes;
 
 		/// <summary>
 		/// Boxes the table holds.
 		/// </summary>
 		public int Capacity;
 
-		public NativeArray<float4> Records;
+		public NativeArray<uint4> Records;
 
 		/// <summary>
 		/// Scratch, one entry per store box index: its table index, or -1.
 		/// </summary>
 		public NativeArray<int> Remap;
 
-		public NativeArray<float4> Table;
+		public NativeArray<uint4> Table;
 
 		/// <summary>
 		/// Skipped lights, boxes in the table, distinct boxes the gathered lights reference.
@@ -66,7 +67,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 				for (var local = layout.w; local < layout.y; local++)
 				{
 					var row = layout.z + SpotLightRecords.RowInSlot(local, layout.w);
-					var references = math.asuint(Records[row + 2].xy);
+					var references = Records[row + 2].xy;
 					var fits = true;
 
 					references.x = Remap16(references.x, storeBoxCount, ref used, ref needed, ref fits);
@@ -74,15 +75,15 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 
 					if (fits)
 					{
-						Records[row + 2] = new float4(math.asfloat(references), 0f, 0f);
+						Records[row + 2] = new uint4(references, 0u, 0u);
 						continue;
 					}
 
-					// Range 0: the proxy collapses onto the light's position and draws nothing.
+					// Range 0 (the float's bits are 0 too): the proxy collapses onto the light's position and draws nothing.
 					var data = Records[row + 1];
-					data.y = 0f;
+					data.y = 0u;
 					Records[row + 1] = data;
-					Records[row + 2] = new float4(math.asfloat(new uint2(uint.MaxValue, uint.MaxValue)), 0f, 0f);
+					Records[row + 2] = new uint4(uint.MaxValue, uint.MaxValue, 0u, 0u);
 					skipped++;
 				}
 			}

@@ -48,6 +48,13 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 		private const string CheckerboardKeywordName = "_FULUMA_CHECKERBOARD";
 
+		/// <summary>
+		/// The low-resolution linear eye depth: the float's bits in an integer target (shaders:
+		/// <c>Shaders/LightBuffer/FulumaLowResDepth.hlsl</c>). It renders on every OpenGL ES 3.0 device, where R32F needs
+		/// <c>EXT_color_buffer_float</c>, and keeps all 32 bits; it is only loaded or gathered, never filtered.
+		/// </summary>
+		private const GraphicsFormat RawDepthFormat = GraphicsFormat.R32_UInt;
+
 		private static readonly int DownsampleSizesId = Shader.PropertyToID("_FulumaDownsampleSizes");
 		private static readonly int LowResSizeId = Shader.PropertyToID("_FulumaLowResSize");
 		private static readonly int LowResDepthId = Shader.PropertyToID("_FulumaLowResDepth");
@@ -68,13 +75,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		internal static int ScaledSize(int size, float scale) => math.max(1, (int)math.ceil(size * scale - 1e-3f));
 
 		/// <summary>
-		/// The low-resolution linear eye depth: the float's bits in an integer target (shaders:
-		/// <c>Shaders/LightBuffer/FulumaLowResDepth.hlsl</c>). It renders on every OpenGL ES 3.0 device, where R32F needs
-		/// <c>EXT_color_buffer_float</c>, and keeps all 32 bits; it is only loaded or gathered, never filtered.
-		/// </summary>
-		private const GraphicsFormat RawDepthFormat = GraphicsFormat.R32_UInt;
-
-		/// <summary>
 		/// Packed 11:11:10 float when it can be blended into (half the bandwidth; no alpha needed), else RGBA half, else
 		/// <see cref="GraphicsFormat.None"/>: the camera color's own format, which on a device without float render targets
 		/// is what URP itself fell back to (8-bit; the glow then clamps at 1, as it does when drawn onto that camera).
@@ -88,12 +88,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				? GraphicsFormat.R16G16B16A16_SFloat
 				: GraphicsFormat.None;
 		}
-
-		/// <summary>
-		/// The glow's format for a camera whose color target has <paramref name="cameraFormat"/>.
-		/// </summary>
-		private GraphicsFormat LightFormat(GraphicsFormat cameraFormat)
-			=> _lightFormat != GraphicsFormat.None && UseCameraFormat == false ? _lightFormat : cameraFormat;
 
 		/// <summary>
 		/// Float formats the light buffer prefers, or <see cref="GraphicsFormat.None"/> for the camera's (see
@@ -173,6 +167,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		private static void SetCompositeSize(Material material, Vector2Int size)
 			=> material.SetVector(LowResSizeId, new Vector4(size.x, size.y, 0f, 0f));
+
+		/// <summary>
+		/// The glow's format for a camera whose color target has <paramref name="cameraFormat"/>.
+		/// </summary>
+		private GraphicsFormat LightFormat(GraphicsFormat cameraFormat)
+			=> _lightFormat != GraphicsFormat.None && UseCameraFormat == false ? _lightFormat : cameraFormat;
 
 		/// <summary>
 		/// The textures a blit reads besides its source, set only when given (the material is this buffer's own).

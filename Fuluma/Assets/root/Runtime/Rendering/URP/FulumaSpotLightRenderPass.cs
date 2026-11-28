@@ -216,6 +216,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			if (culler == null)
 				return;
 
+			data.Culler = culler;
+
 			// Per pool, each draw reads its own list of visible lights (offset into the index buffer). Culling decided per
 			// light: camera near or inside its proxy: InsidePass, back faces without depth test, LOD0; otherwise OutsidePass,
 			// depth-tested front faces, LOD by screen size. The property block is copied when a draw is recorded, so the
@@ -233,8 +235,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			if (lowResDepth != null)
 				properties.SetTexture(LowResDepthId, lowResDepth);
 
-			DrawPool(cmd, data, culler, LightTransformMode.Static, properties);
-			DrawPool(cmd, data, culler, LightTransformMode.Dynamic, properties);
+			DrawPool(cmd, data, LightTransformMode.Static);
+			DrawPool(cmd, data, LightTransformMode.Dynamic);
 		}
 
 		/// <summary>
@@ -242,9 +244,10 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// the downsampled buffer); or the inside and large outside ones (the downsampled buffer). Without a large-light
 		/// split, <see cref="SpotLightCuller.LargeDraw"/> is empty and the small outside draws hold every outside light.
 		/// </summary>
-		private static void DrawPool<TCommands>(TCommands cmd, DrawPassData data, SpotLightCuller culler, LightTransformMode pool,
-			MaterialPropertyBlock properties) where TCommands : struct, IDrawCommands
+		private static void DrawPool<TCommands>(TCommands cmd, DrawPassData data, LightTransformMode pool)
+			where TCommands : struct, IDrawCommands
 		{
+			var culler = data.Culler;
 			var small = data.DrawSet != DrawSet.Large;
 			var large = data.DrawSet != DrawSet.Small;
 			var lodCount = math.min(culler.LodCount, data.LodShapes.Length);
@@ -258,15 +261,15 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				var material = materials[clipClass];
 
 				if (large)
-					Draw(cmd, data, culler, material, clipClass, InsidePass, 0, properties, culler.InsideDraw(pool, out var clipClasses), clipClasses);
+					Draw(cmd, data, material, clipClass, InsidePass, 0, culler.InsideDraw(pool, out var clipClasses), clipClasses);
 
 				for (var lod = 0; lod < lodCount; lod++)
 				{
 					if (small)
-						Draw(cmd, data, culler, material, clipClass, OutsidePass, lod, properties, culler.OutsideDraw(pool, lod, out var clipClasses), clipClasses);
+						Draw(cmd, data, material, clipClass, OutsidePass, lod, culler.OutsideDraw(pool, lod, out var clipClasses), clipClasses);
 
 					if (large)
-						Draw(cmd, data, culler, material, clipClass, OutsidePass, lod, properties, culler.LargeDraw(pool, lod, out var clipClasses), clipClasses);
+						Draw(cmd, data, material, clipClass, OutsidePass, lod, culler.LargeDraw(pool, lod, out var clipClasses), clipClasses);
 				}
 			}
 		}
@@ -276,9 +279,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// they use, and the general variant's registers don't slow the others. Without clip boxes the whole region is
 		/// class 0. A region lists its classes in order (<paramref name="clipClasses"/>; the rest of the region is general).
 		/// </summary>
-		private static void Draw<TCommands>(TCommands cmd, DrawPassData data, SpotLightCuller culler, Material material,
-			int clipClass, int shaderPass, int lod, MaterialPropertyBlock properties, RangeInt lightsRange,
-			SpotLightClipClassCounts clipClasses)
+		private static void Draw<TCommands>(TCommands cmd, DrawPassData data, Material material, int clipClass,
+			int shaderPass, int lod, RangeInt lightsRange, SpotLightClipClassCounts clipClasses)
 			where TCommands : struct, IDrawCommands
 		{
 			if (lightsRange.length == 0 || material == null)
@@ -303,28 +305,28 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			if (count <= 0)
 				return;
 
-			properties.SetVector(ProxyShapeId, data.LodShapes[lod]);
+			data.Properties.SetVector(ProxyShapeId, data.LodShapes[lod]);
 			if (data.Mirror.ConstantBuffers)
 			{
 				var rows = data.ClipClasses && clipClass != SpotLightClipClassJob.NoBoxes
 					? SpotLightRecords.ClipRows
 					: SpotLightRecords.PlainRows;
-				DrawLightWindows(cmd, data, culler, material, shaderPass, lod, properties, start, count, rows);
+				DrawLightWindows(cmd, data, material, shaderPass, lod, start, count, rows);
 				return;
 			}
 
-			DrawLights(cmd, data, material, shaderPass, lod, properties, start, count);
+			DrawLights(cmd, data, material, shaderPass, lod, start, count);
 		}
 
 		private static void DrawLights<TCommands>(TCommands cmd, DrawPassData data, Material material, int shaderPass,
-			int lod, MaterialPropertyBlock properties, int start, int count) where TCommands : struct, IDrawCommands
+			int lod, int start, int count) where TCommands : struct, IDrawCommands
 		{
 			if (count <= 0)
 				return;
 
 			// The property block is copied when the draw is recorded.
-			properties.SetInteger(VisibleOffsetId, start);
-			cmd.DrawMeshInstancedProcedural(data.Mesh, lod, material, shaderPass, count, properties);
+			data.Properties.SetInteger(VisibleOffsetId, start);
+			cmd.DrawMeshInstancedProcedural(data.Mesh, lod, material, shaderPass, count, data.Properties);
 		}
 
 		/// <summary>
@@ -333,10 +335,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// light's row rounded down to the device's offset alignment; the shader starts reading at the remaining rows
 		/// (_FulumaVisibleOffset) and the draw takes as many lights as fit before the window ends.
 		/// </summary>
-		private static void DrawLightWindows<TCommands>(TCommands cmd, DrawPassData data, SpotLightCuller culler,
-			Material material, int shaderPass, int lod, MaterialPropertyBlock properties, int start, int count,
-			int rowsPerLight) where TCommands : struct, IDrawCommands
+		private static void DrawLightWindows<TCommands>(TCommands cmd, DrawPassData data, Material material, int shaderPass,
+			int lod, int start, int count, int rowsPerLight) where TCommands : struct, IDrawCommands
 		{
+			var culler = data.Culler;
+			var properties = data.Properties;
 			var windowRows = data.ConstantWindowRows;
 			var alignmentRows = data.ConstantAlignment / SpotLightRecords.RowBytes;
 
@@ -346,6 +349,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				var windowStart = row / alignmentRows * alignmentRows;
 				var local = row - windowStart;
 				var lights = math.min(count, (windowRows - local) / rowsPerLight);
+
+				// Only an offset alignment close to the window's size could leave no room for a light; stop rather than
+				// loop (no device reports one).
+				if (lights <= 0)
+					return;
 
 				// The property block is copied when the draw is recorded.
 				properties.SetConstantBuffer(RecordsId, culler.Records, windowStart * SpotLightRecords.RowBytes,
@@ -1207,7 +1215,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_culler.Schedule(_mirror.Store, cullingCamera, _mirror.StaticCount, _mirror.DynamicCount, partitionByClipClass);
 			_cullingCamera = camera;
 			_cullingFinished = false;
-			
+
 			JobHandle.ScheduleBatchedJobs();
 		}
 
@@ -1282,7 +1290,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				var material = MaterialFor(holder, materials, syncedVersions, clipClass, dynamic);
 				if (_mirror.ConstantBuffers)
 				{
-					// Records and the box table are bound per draw (ExecuteDraws, DrawLights).
+					// Records and the box table are bound per draw (ExecuteDraws, DrawLightWindows).
 					material.SetInteger(MsaaSampleCountId, msaaSamples);
 					continue;
 				}
@@ -1471,9 +1479,15 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			public int ConstantAlignment;
 
 			/// <summary>
-			/// The per-draw block (visible-index buffer, offset, proxy shape; low-resolution depth for the buffer's pass).
+			/// The per-draw block: the proxy shape and the first light; structured buffers: the visible-index buffer;
+			/// constant buffers: the record window and the clip box table; the buffer's pass: the low-resolution depth.
 			/// </summary>
 			public MaterialPropertyBlock Properties;
+
+			/// <summary>
+			/// The camera's culler, set when the pass executes (after <see cref="FinishCulling"/>).
+			/// </summary>
+			public SpotLightCuller Culler;
 		}
 	}
 }
