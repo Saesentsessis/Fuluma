@@ -81,7 +81,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			try
 			{
 				var schema = FulumaShaderKeywords.SpotLight;
-				var pattern = FulumaShaderStrippingSource.SpotLightPattern(feature);
+				var pattern = FulumaShaderStrippingSource.SpotLightPattern(feature, null);
 
 				var expectedDepth = (1UL << FulumaShaderKeywords.DepthTexture) | (1UL << FulumaShaderKeywords.DepthLowResolution);
 #if UNITY_6000_6_OR_NEWER
@@ -108,7 +108,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				feature.ScatteringPhase = ScatteringPhase.HenyeyGreenstein;
 				feature.DistanceFalloff = DistanceFalloff.Unity;
 				feature.LampGlare = LampGlare.Point;
-				pattern = FulumaShaderStrippingSource.SpotLightPattern(feature);
+				pattern = FulumaShaderStrippingSource.SpotLightPattern(feature, null);
 
 				Assert.AreEqual(1UL << FulumaShaderKeywords.DepthNone, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.DepthSource)));
 				Assert.AreEqual(0b01UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.ClipClass)));

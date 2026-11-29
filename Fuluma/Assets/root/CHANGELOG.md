@@ -29,6 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The visible light indices of a camera are uploaded with one `SetData`, packed back to back, into a GPU buffer sized
   for the visible lights. Before, each LOD and pass bucket made its own upload (4 to 14 per camera, up to 34) into a
   buffer sized for every bucket holding the whole store (up to 2 MB with 65,536 lights).
+- Shader variant stripping keeps, per graphics API, only the GPU buffer types its devices can pick for each feature's
+  GPU Buffer Type. With Auto: structured buffers on Direct3D 12 and Metal, structured and 64 KB constant buffers on
+  Direct3D 11, constant buffers on WebGL and OpenGL Core, all three on Vulkan, OpenGL ES and consoles. Before, every API
+  kept all three.
+- Player builds in Custom stripping mode warn when the selection strips a GPU buffer type that a feature can pick on one
+  of the build's graphics APIs, naming the buffer type, the API and the feature.
 - Requires `com.saesentsessis.unity-shaderworks` **0.2.0**. Fuluma now uses its shared GPU buffer types (locked
   buffer writes, buffer rings, dirty ranges, constant buffer windows) and its GPU capability checks instead of its own
   copies; nothing changes for users.

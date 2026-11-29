@@ -1,7 +1,7 @@
 # GPU buffer types: structured buffers, constant buffers (data textures later)
 
 Branch `dev/gles_3_x_support` (from `dev/main` at `38dd256`, with `dev/main` merged in at `0827860`). Status:
-**implemented** except the steps listed as remaining (per-platform stripping, L3 packing, the Vulkan comparison); the
+**implemented** except the steps listed as remaining (L3 packing, the Vulkan comparison); the
 sections below started as the proposal and now describe the code. Background: `docs/dev/Backlog.md`, "OpenGL ES 3.x: light
 data through constant buffers".
 
@@ -275,9 +275,10 @@ markers, frame time on the phones.
 - **Instancing:** `supportsInstancing` false → an error, no pass. Unity reports false on some GLES 3.0 GPUs whose drivers
   have instancing (the S4's Adreno 320), so GLES 3.0 support is limited to devices where Unity enables it; the error
   message and the docs say so.
-- **ShaderWorks (not implemented yet; today the stripping keeps every buffer type the feature can resolve to on any
-  platform; proposal in `docs/dev/PerPlatformStripping.md`):** per-platform rules keyed by `ShaderCompilerData.shaderCompilerPlatform`, in `unity-shaderworks` (its
-  own version and tests), then Fuluma's `FulumaShaderStrippingSource`:
+- **Per-platform stripping (done 2026-11-29, with ShaderWorks 0.2.0; design in ShaderWorks' repository,
+  `docs/dev/PerPlatformStripping.md`):** `FulumaShaderStrippingSource` keeps per compiler platform what
+  `GpuBufferTypes.Reachable` gives on its graphics APIs (table `GpuBufferApiSupport`), and `FulumaBufferTypeBuildCheck`
+  warns when a Custom selection strips a reachable type. The plan was:
   - an explicit `Constant` strips the structured variants;
   - `PreferStructured` / `Auto` keep the constant variants only for GLES3x, OpenGLCore and WebGL;
   - each platform keeps only the window sizes it can use.

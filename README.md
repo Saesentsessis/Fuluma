@@ -367,7 +367,7 @@ and, for Wide Cone Precision, on a desktop GPU; values on other hardware and in 
 
 ### Shader Variant Stripping
 
-Fuluma's shaders have many keyword variants (1440 for the spot light shader). Player builds include only the ones you
+Fuluma's shaders have many keyword variants (4320 for the spot light shader). Player builds include only the ones you
 need, chosen on **Project Settings > Fuluma**:
 
 - **Mode**
@@ -383,9 +383,16 @@ need, chosen on **Project Settings > Fuluma**:
   Console gets one summary line per shader and `Logs/ShaderStripping/com.saesentsessis.fuluma.json` a full report.
 
 A feature that reads scene depth keeps both depth paths (full resolution and the downsampled buffer), so changing
-**Light Buffer Scale** at runtime still works in builds. If a build draws with a stripped variant, Unity falls back to
-another one (and logs an error in development builds). After changing these settings, rebuild asset bundles cleanly:
-the change doesn't alter their hashes.
+**Light Buffer Scale** at runtime still works in builds. Each graphics API keeps only the GPU buffer types its devices
+can pick for the feature's **GPU Buffer Type**. With Auto: structured buffers on Direct3D 12 and Metal, structured and
+64 KB constant buffers on Direct3D 11, constant buffers on WebGL and OpenGL Core, and all three on Vulkan, OpenGL ES and
+consoles, where devices differ. If a build draws with a stripped variant, Unity falls back to another one (and logs an
+error in development builds). After changing these settings, rebuild asset bundles cleanly: the change doesn't alter
+their hashes.
+
+> [!WARNING]
+> A Custom selection can strip a GPU buffer type that some device picks, which then draws wrong or no glow. Player builds
+> log a warning for each such buffer type, graphics API and feature.
 
 ![Project Settings > Fuluma in Automatic mode, with the preview of the kept variants](https://raw.githubusercontent.com/Saesentsessis/Fuluma/main/resources/images/FulumaProjectSettings.png)
 
