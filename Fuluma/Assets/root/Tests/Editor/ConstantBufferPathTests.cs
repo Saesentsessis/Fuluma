@@ -6,6 +6,7 @@ using Saesentsessis.Fuluma.Data;
 using Saesentsessis.Fuluma.Profiling;
 using Saesentsessis.Fuluma.Rendering.URP;
 using Saesentsessis.Fuluma.Tests.Editor.Utils;
+using Saesentsessis.Rendering.Capabilities;
 using UnityEngine;
 using UnityEngine.TestTools;
 
@@ -100,7 +101,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var constant = Render(GpuBufferType.Constant, smallWindow, Build, scene =>
 			{
 				var pass = scene.Feature.SpotLightRenderPass;
-				Assert.AreEqual(smallWindow ? GpuBufferTypes.ConstantWindowBytes : GpuBufferTypes.LargeConstantWindowBytes,
+				Assert.AreEqual(smallWindow ? GpuCapabilities.MinimumConstantWindowBytes : GpuCapabilities.LargeConstantWindowBytes,
 					pass.ConstantWindowBytes);
 				Assert.Greater(FulumaProfiling.LastVisibleSpotLights, pass.ConstantWindowBytes / 32, "One region should need several windows.");
 			});
@@ -159,7 +160,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			RequireBothBufferTypes();
 
 			const int lights = 400;
-			var capacity = GpuBufferTypes.ConstantWindowBytes / 16 / 3;
+			var capacity = GpuCapabilities.MinimumConstantWindowBytes / 16 / 3;
 
 			LogAssert.Expect(LogType.Warning, new Regex($"{lights - capacity} fake spot lights were not drawn.*{capacity} distinct clip boxes"));
 			var glow = Render(GpuBufferType.Constant, true, scene =>

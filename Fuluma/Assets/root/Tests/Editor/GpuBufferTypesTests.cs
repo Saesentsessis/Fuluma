@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using NUnit.Framework;
 using Saesentsessis.Fuluma.Rendering.URP;
 using Saesentsessis.Fuluma.Tests.Editor.Utils;
+using Saesentsessis.Rendering.Capabilities;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.TestTools;
@@ -19,7 +20,10 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 		private static GpuCapabilities Device(GraphicsDeviceType api = GraphicsDeviceType.Direct3D12, bool instancing = true,
 			int vertexStructuredBuffers = 8, bool constant = true, int maxConstantBufferSize = 65536, int alignment = 256)
-			=> new(api, instancing, vertexStructuredBuffers > 0, vertexStructuredBuffers, constant, maxConstantBufferSize, alignment);
+			=> new(api, (instancing ? GpuCapabilityFlags.Instancing : GpuCapabilityFlags.None)
+			            | (vertexStructuredBuffers > 0 ? GpuCapabilityFlags.ComputeShaders : GpuCapabilityFlags.None)
+			            | (constant ? GpuCapabilityFlags.SetConstantBuffer : GpuCapabilityFlags.None),
+				vertexStructuredBuffers, maxConstantBufferSize, alignment);
 
 		// The 15C on OpenGL ES (Mali-G52: no vertex structured buffers) and on Vulkan, the S4 (Adreno 320: no instancing,
 		// no constant buffers), a desktop on D3D12 and on OpenGL Core.
@@ -67,7 +71,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var fewStructured = Device(vertexStructuredBuffers: GpuBufferTypes.StructuredBuffersNeeded - 1, constant: false);
 			Assert.AreEqual(GpuBufferStorage.None, Resolve(GpuBufferType.PreferStructured, fewStructured));
 
-			var smallConstant = Device(vertexStructuredBuffers: 0, maxConstantBufferSize: GpuBufferTypes.ConstantWindowBytes - 16);
+			var smallConstant = Device(vertexStructuredBuffers: 0, maxConstantBufferSize: GpuCapabilities.MinimumConstantWindowBytes - 16);
 			Assert.AreEqual(GpuBufferStorage.None, Resolve(GpuBufferType.Constant, smallConstant));
 
 			var noOffsets = Device(vertexStructuredBuffers: 0, alignment: 0);

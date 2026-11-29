@@ -1,4 +1,5 @@
 using Saesentsessis.Fuluma.Data;
+using Saesentsessis.Rendering.Buffers;
 using Unity.Collections;
 using Unity.Jobs;
 using Unity.Mathematics;

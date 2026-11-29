@@ -1,4 +1,4 @@
-using UnityEngine.Rendering;
+using Saesentsessis.Rendering.Capabilities;
 
 namespace Saesentsessis.Fuluma.Rendering.URP
 {
@@ -13,16 +13,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// references, clip boxes.
 		/// </summary>
 		public const int StructuredBuffersNeeded = 5;
-
-		/// <summary>
-		/// The constant buffer window every device must bind (the OpenGL ES 3.0 minimum uniform block size).
-		/// </summary>
-		public const int ConstantWindowBytes = 16 * 1024;
-
-		/// <summary>
-		/// The large window, used where the device binds that much.
-		/// </summary>
-		public const int LargeConstantWindowBytes = 64 * 1024;
 
 		/// <summary>
 		/// The storage <paramref name="requested"/> resolves to on a device with <paramref name="capabilities"/>; None
@@ -41,7 +31,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				GpuBufferType.Constant => constant ? GpuBufferStorage.Constant : GpuBufferStorage.None,
 				GpuBufferType.PreferStructured => Prefer(structured, constant, GpuBufferStorage.Structured),
 				_ => Prefer(structured, constant,
-					PrefersConstant(capabilities.DeviceType) ? GpuBufferStorage.Constant : GpuBufferStorage.Structured)
+					GpuCapabilities.UrpPrefersConstantBuffers(capabilities.DeviceType)
+						? GpuBufferStorage.Constant
+						: GpuBufferStorage.Structured)
 			};
 		}
 
@@ -49,28 +41,19 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// Structured buffers in vertex shaders, as many as the spot light shader reads.
 		/// </summary>
 		public static bool SupportsStructured(in GpuCapabilities capabilities)
-			=> capabilities.SupportsComputeShaders && capabilities.MaxComputeBufferInputsVertex >= StructuredBuffersNeeded;
+			=> capabilities.SupportsStructuredBuffers(StructuredBuffersNeeded);
 
 		/// <summary>
 		/// Constant buffers bound at an offset, with at least the 16 KB window.
 		/// </summary>
 		public static bool SupportsConstant(in GpuCapabilities capabilities)
-			=> capabilities.SupportsSetConstantBuffer && capabilities.MaxConstantBufferSize >= ConstantWindowBytes
-			                                          && capabilities.ConstantBufferOffsetAlignment > 0;
+			=> capabilities.SupportsConstantBufferWindow(GpuCapabilities.MinimumConstantWindowBytes);
 
 		/// <summary>
 		/// Whether constant-buffer draws can bind the 64 KB window.
 		/// </summary>
 		public static bool SupportsLargeConstantWindow(in GpuCapabilities capabilities)
-			=> capabilities.MaxConstantBufferSize >= LargeConstantWindowBytes;
-
-		/// <summary>
-		/// The APIs <see cref="GpuBufferType.Auto"/> gives constant buffers first, as URP does for its own light data
-		/// (<c>RenderingUtils.useStructuredBuffer</c>).
-		/// </summary>
-		public static bool PrefersConstant(GraphicsDeviceType deviceType)
-			=> deviceType == GraphicsDeviceType.OpenGLES3 || deviceType == GraphicsDeviceType.OpenGLCore
-			                                               || deviceType == GraphicsDeviceType.Switch;
+			=> capabilities.SupportsConstantBufferWindow(GpuCapabilities.LargeConstantWindowBytes);
 
 		private static GpuBufferStorage Prefer(bool structured, bool constant, GpuBufferStorage first)
 		{

@@ -29,6 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The visible light indices of a camera are uploaded with one `SetData`, packed back to back, into a GPU buffer sized
   for the visible lights. Before, each LOD and pass bucket made its own upload (4 to 14 per camera, up to 34) into a
   buffer sized for every bucket holding the whole store (up to 2 MB with 65,536 lights).
+- Requires `com.saesentsessis.unity-shaderworks` **0.2.0**. Fuluma now uses its shared GPU buffer types (locked
+  buffer writes, buffer rings, dirty ranges, constant buffer windows) and its GPU capability checks instead of its own
+  copies; nothing changes for users.
 
 ## [0.2.0] - 2026-11-26
 

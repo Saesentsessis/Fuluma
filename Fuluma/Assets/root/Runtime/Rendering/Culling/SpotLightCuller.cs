@@ -2,6 +2,7 @@ using System;
 using Saesentsessis.Fuluma.Core;
 using Saesentsessis.Fuluma.Data;
 using Saesentsessis.Fuluma.Profiling;
+using Saesentsessis.Rendering.Buffers;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
 using Unity.Jobs;
@@ -297,8 +298,8 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		/// <param name="clipBoxes">Whether this camera draws by clip class: then every slot's lights without boxes come first
 		/// at <see cref="SpotLightRecords.PlainRows"/>, the rest at <see cref="SpotLightRecords.ClipRows"/>; otherwise every
 		/// light is plain.</param>
-		/// <param name="windowRows">Rows the shader declares per window (1024 or 4096).</param>
-		public void UploadRecords(LightStore store, bool clipBoxes, int windowRows)
+		/// <param name="windows">The windows the draws bind (1024 or 4096 rows each, as the shader declares).</param>
+		public void UploadRecords(LightStore store, bool clipBoxes, in ConstantBufferWindowLayout windows)
 		{
 			if (Visible == 0 || store == null || store.IsAllocated == false)
 				return;
@@ -321,7 +322,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 				Records = _records
 			};
 
-			var boxCapacity = SpotLightRecords.BoxCapacity(windowRows);
+			var boxCapacity = SpotLightRecords.BoxCapacity(windows.WindowRows);
 			var boxTable = clipBoxes ? CreateBoxTableJob(store, boxCapacity) : default;
 
 			// Up to one batch, the work is shorter than scheduling it and waiting for a worker: run it here (Burst).
@@ -340,7 +341,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 				handle.Complete();
 			}
 
-			EnsureConstantBuffer(ref _recordBuffer, rows + windowRows);
+			EnsureConstantBuffer(ref _recordBuffer, windows.BackingRows(rows));
 			_recordBuffer.SetData(_records, 0, 0, rows);
 
 			if (clipBoxes == false)

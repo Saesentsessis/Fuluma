@@ -5,6 +5,8 @@ using Saesentsessis.Fuluma.Rendering.Buffers;
 using Saesentsessis.Fuluma.Rendering.Culling;
 using Saesentsessis.Fuluma.Rendering.Proxy;
 using Saesentsessis.Fuluma.Utils;
+using Saesentsessis.Rendering.Buffers;
+using Saesentsessis.Rendering.Capabilities;
 using Unity.Jobs;
 using Unity.Mathematics;
 using UnityEngine;
@@ -203,6 +205,17 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
+		/// The constant-buffer path's windows: 64 KB when <paramref name="large"/>, else 16 KB, bound at multiples of
+		/// <paramref name="alignmentBytes"/> (the device's constant buffer offset alignment).
+		/// </summary>
+		private static ConstantBufferWindowLayout ConstantWindows(bool large, int alignmentBytes)
+		{
+			var windowBytes = large ? GpuCapabilities.LargeConstantWindowBytes : GpuCapabilities.MinimumConstantWindowBytes;
+			return new ConstantBufferWindowLayout(windowBytes / ConstantBufferWindowLayout.RowBytes,
+				alignmentBytes / ConstantBufferWindowLayout.RowBytes);
+		}
+
+		/// <summary>
 		/// One light pass's draws, when it executes, through whichever command buffer URP gives it.
 		/// </summary>
 		/// <param name="lowResDepth">Downsampled buffer only: the low-resolution depth the shader reads; else null.</param>
@@ -340,15 +353,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		{
 			var culler = data.Culler;
 			var properties = data.Properties;
-			var windowRows = data.ConstantWindowRows;
-			var alignmentRows = data.ConstantAlignment / SpotLightRecords.RowBytes;
 
 			while (count > 0)
 			{
-				var row = culler.RecordRow(start);
-				var windowStart = row / alignmentRows * alignmentRows;
-				var local = row - windowStart;
-				var lights = math.min(count, (windowRows - local) / rowsPerLight);
+				var window = data.ConstantWindows.Window(culler.RecordRow(start), rowsPerLight);
+				var lights = math.min(count, window.ItemCount);
 
 				// Only an offset alignment close to the window's size could leave no room for a light; stop rather than
 				// loop (no device reports one).
@@ -356,9 +365,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					return;
 
 				// The property block is copied when the draw is recorded.
-				properties.SetConstantBuffer(RecordsId, culler.Records, windowStart * SpotLightRecords.RowBytes,
-					windowRows * SpotLightRecords.RowBytes);
-				properties.SetInteger(VisibleOffsetId, local);
+				properties.SetConstantBuffer(RecordsId, culler.Records, window.ByteOffset, window.ByteSize);
+				properties.SetInteger(VisibleOffsetId, window.LocalRow);
 				cmd.DrawMeshInstancedProcedural(data.Mesh, lod, material, shaderPass, lights, properties);
 
 				start += lights;
@@ -518,11 +526,10 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private bool _forceSmallConstantWindow;
 
 		/// <summary>
-		/// Constant-buffer path (<see cref="BufferStorage"/> Constant): rows per window the shader declares (1024 or 4096)
-		/// and the device's offset alignment for binding them.
+		/// Constant-buffer path (<see cref="BufferStorage"/> Constant): the window the shader declares (1024 or 4096 rows)
+		/// and the device's offset alignment for binding it.
 		/// </summary>
-		private int _constantWindowRows;
-		private int _constantAlignment;
+		private ConstantBufferWindowLayout _constantWindows;
 
 		/// <summary>
 		/// <see cref="LightBufferTiming"/>'s early pass (null with <see cref="URP.LightBufferTiming.AfterOpaques"/> or no
@@ -611,10 +618,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			if (BufferStorage == GpuBufferStorage.Constant)
 			{
-				_constantWindowRows = (GpuBufferTypes.SupportsLargeConstantWindow(capabilities)
-					? GpuBufferTypes.LargeConstantWindowBytes
-					: GpuBufferTypes.ConstantWindowBytes) / SpotLightRecords.RowBytes;
-				_constantAlignment = math.max(SpotLightRecords.RowBytes, capabilities.ConstantBufferOffsetAlignment);
+				_constantWindows = ConstantWindows(GpuBufferTypes.SupportsLargeConstantWindow(capabilities),
+					capabilities.ConstantBufferOffsetAlignment);
 			}
 
 			CreateMaterialAndProxy(shader, proxyDescriptor, useLods);
@@ -802,9 +807,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				if (BufferStorage != GpuBufferStorage.Constant || IsCreated == false)
 					return;
 
-				var large = value == false && GpuBufferTypes.SupportsLargeConstantWindow(GpuCapabilities.Current);
-				_constantWindowRows = (large ? GpuBufferTypes.LargeConstantWindowBytes : GpuBufferTypes.ConstantWindowBytes)
-				                      / SpotLightRecords.RowBytes;
+				var capabilities = GpuCapabilities.Current;
+				var large = value == false && GpuBufferTypes.SupportsLargeConstantWindow(capabilities);
+				_constantWindows = ConstantWindows(large, capabilities.ConstantBufferOffsetAlignment);
 				SetBufferTypeKeyword(_material);
 				if (_lowResolutionMaterial != null)
 					SetBufferTypeKeyword(_lowResolutionMaterial);
@@ -832,7 +837,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// <summary>
 		/// Constant-buffer path: bytes of the window each draw binds (16 or 64 KB); 0 with structured buffers.
 		/// </summary>
-		internal int ConstantWindowBytes => _constantWindowRows * SpotLightRecords.RowBytes;
+		internal int ConstantWindowBytes => _constantWindows.WindowBytes;
 
 		/// <summary>
 		/// Fades the inside pass's glow to 0 where its proxy meets the near plane, over <paramref name="distance"/> (eye
@@ -1096,8 +1101,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private void FillPassData(DrawPassData data, bool lowResolution, Camera camera, DrawSet drawSet)
 		{
 			data.Mirror = _mirror;
-			data.ConstantWindowRows = _constantWindowRows;
-			data.ConstantAlignment = _constantAlignment;
+			data.ConstantWindows = _constantWindows;
 			data.Mesh = _proxyMesh;
 			data.LodShapes = _lodShapes;
 			data.StaticMaterials = lowResolution ? _staticLowResolutionMaterials : _staticMaterials;
@@ -1175,7 +1179,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private void SetBufferTypeKeyword(Material material)
 		{
 			var shader = material.shader;
-			var large = _constantWindowRows * SpotLightRecords.RowBytes == GpuBufferTypes.LargeConstantWindowBytes;
+			var large = _constantWindows.WindowBytes == GpuCapabilities.LargeConstantWindowBytes;
 			var constant = BufferStorage == GpuBufferStorage.Constant;
 			material.SetKeyword(new LocalKeyword(shader, StructuredBuffersKeywordName), constant == false);
 			material.SetKeyword(new LocalKeyword(shader, ConstantBuffersKeywordName), constant && large == false);
@@ -1364,7 +1368,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					using (FulumaProfiling.CullingUpload.Auto())
 					{
 						if (_mirror.ConstantBuffers)
-							_culler.UploadRecords(_mirror.Store, _clipBoxesActive, _constantWindowRows);
+							_culler.UploadRecords(_mirror.Store, _clipBoxesActive, _constantWindows);
 						else
 							_culler.Upload();
 					}
@@ -1408,7 +1412,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				return;
 
 			Debug.LogWarning(StringUtils.PrependFulumaPrefix(string.Format(SkippedClipBoxLightsMessage,
-				_culler.SkippedClipBoxLights, SpotLightRecords.BoxCapacity(_constantWindowRows), _culler.NeededClipBoxes)));
+				_culler.SkippedClipBoxLights, SpotLightRecords.BoxCapacity(_constantWindows.WindowRows), _culler.NeededClipBoxes)));
 			_warnedSkippedClipBoxLights = true;
 		}
 
@@ -1473,10 +1477,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			public bool ClipClasses;
 
 			/// <summary>
-			/// Constant-buffer path: rows per window and the binding offset alignment in bytes.
+			/// Constant-buffer path: the windows the draws bind.
 			/// </summary>
-			public int ConstantWindowRows;
-			public int ConstantAlignment;
+			public ConstantBufferWindowLayout ConstantWindows;
 
 			/// <summary>
 			/// The per-draw block: the proxy shape and the first light; structured buffers: the visible-index buffer;

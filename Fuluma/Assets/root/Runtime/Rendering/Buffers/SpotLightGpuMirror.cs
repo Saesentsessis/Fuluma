@@ -7,6 +7,7 @@ using System.Runtime.CompilerServices;
 using Saesentsessis.Fuluma.Core;
 using Saesentsessis.Fuluma.Data;
 using Saesentsessis.Fuluma.Profiling;
+using Saesentsessis.Rendering.Buffers;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
 using Unity.Jobs;
@@ -404,7 +405,7 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 
 			if (_transformsLocked)
 			{
-				_dynamicTransforms.CompleteAll<PackedTransformData>();
+				_dynamicTransforms.CompleteAll();
 				_transformsLocked = false;
 			}
 
@@ -528,7 +529,8 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 		}
 
 		private GraphicsBufferRing CreateRing(int capacity, int stride)
-			=> new(_ringLength, GraphicsBuffer.Target.Structured, GraphicsBuffer.UsageFlags.LockBufferForWrite, capacity, stride);
+			=> new(_ringLength,
+				new GraphicsBufferDescriptor(GraphicsBuffer.Target.Structured, GraphicsBuffer.UsageFlags.LockBufferForWrite, capacity, stride));
 
 		/// <summary>
 		/// A store (by reference: Unity's == treats destroyed objects as null) and the kind of mirror.
