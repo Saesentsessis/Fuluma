@@ -101,6 +101,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		[SerializeField, Range(SpotLightGpuMirror.MinimumRingLength, SpotLightGpuMirror.MaximumRingLength)]
 		private int dynamicBufferCount = SpotLightGpuMirror.DefaultRingLength;
 
+		[Tooltip("How the light data reaches the shader. Auto: constant buffers on OpenGL ES 3, OpenGL Core and Switch, structured buffers elsewhere, each falling back to the other. Prefer Structured: structured buffers wherever the device has them in vertex shaders, else constant buffers. Constant: constant buffers only. The type in use is ActiveGpuBufferType.")]
+		[SerializeField] private GpuBufferType gpuBufferType = GpuBufferType.Auto;
+
 		[Header("Spot Lights")]
 		[Tooltip("Proxy mesh LODs for spot lights, picked per light by its size on screen. The built-in set is used when left empty.")]
 		[SerializeField] private SpotLightProxyArrayDescriptor spotLightDescriptor;
@@ -153,6 +156,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private FulumaSpotLightRenderPass _spotLightRenderPass;
 
 		private bool _forceGeneralClipVariant;
+		private bool _forceSmallConstantWindow;
 
 		/// <summary>
 		/// True while <see cref="OnValidate"/> runs <see cref="Create"/>, where the replaced pass can't be destroyed at once.
@@ -538,6 +542,28 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		public int DynamicBufferCount => dynamicBufferCount;
 
 		/// <summary>
+		/// How the light data reaches the shader (structured or constant buffers). Changing it recreates the pass.
+		/// </summary>
+		public GpuBufferType GpuBufferType
+		{
+			get => gpuBufferType;
+			set
+			{
+				if (value == gpuBufferType)
+					return;
+
+				gpuBufferType = value;
+				Create();
+			}
+		}
+
+		/// <summary>
+		/// The GPU buffer type in use on this device, from <see cref="GpuBufferType"/>; None when the pass couldn't be
+		/// created (it logs why).
+		/// </summary>
+		public GpuBufferStorage ActiveGpuBufferType => _spotLightRenderPass?.BufferStorage ?? GpuBufferStorage.None;
+
+		/// <summary>
 		/// Shader of the downsampled light buffer; null means the default (<c>Hidden/Fuluma/LightBuffer</c>). Changing it
 		/// recreates the pass.
 		/// </summary>
@@ -573,6 +599,21 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				
 				cullingBackend = value;
 				Create();
+			}
+		}
+
+		/// <summary>
+		/// Constant-buffer path: binds 16 KB windows where the device binds 64 KB
+		/// (<see cref="FulumaSpotLightRenderPass.ForceSmallConstantWindow"/>), for tests; kept across pass rebuilds.
+		/// </summary>
+		internal bool ForceSmallConstantWindow
+		{
+			get => _forceSmallConstantWindow;
+			set
+			{
+				_forceSmallConstantWindow = value;
+				if (_spotLightRenderPass != null)
+					_spotLightRenderPass.ForceSmallConstantWindow = value;
 			}
 		}
 
@@ -710,7 +751,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			_spotLightRenderPass = new FulumaSpotLightRenderPass(Store, shader, spotLightBufferSize, spotLightDescriptor,
 				IsUsing(FidelityFeatures.SpotLightLods), lightBufferScale, lightBufferShader, lightBufferUpsample, lightBufferLights,
-				largeLightScreenSize, IsUsing(FidelityFeatures.SceneDepth), clipBoxBufferSize, dynamicBufferCount)
+				largeLightScreenSize, IsUsing(FidelityFeatures.SceneDepth), clipBoxBufferSize, dynamicBufferCount, gpuBufferType)
 			{
 				renderPassEvent = @event
 			};
@@ -721,6 +762,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			ApplyScattering();
 			_spotLightRenderPass.SetClipBoxes(IsUsing(FidelityFeatures.ClipBoxes), clipBoxPieceLimit);
 			_spotLightRenderPass.ForceGeneralClipVariant = _forceGeneralClipVariant;
+			_spotLightRenderPass.ForceSmallConstantWindow = _forceSmallConstantWindow;
 			_spotLightRenderPass.MaxVisibleLights = maxSpotLights;
 			_spotLightRenderPass.LightBufferTiming = lightBufferTiming;
 			_spotLightRenderPass.RendererData = FindRendererData();
@@ -828,6 +870,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			if ((uint)lightBufferTiming > (uint)LightBufferTiming.BeforeOpaques)
 				lightBufferTiming = LightBufferTiming.Auto;
+
+			if ((uint)gpuBufferType > (uint)GpuBufferType.Constant)
+				gpuBufferType = GpuBufferType.Auto;
 		}
 
 		/// <summary>

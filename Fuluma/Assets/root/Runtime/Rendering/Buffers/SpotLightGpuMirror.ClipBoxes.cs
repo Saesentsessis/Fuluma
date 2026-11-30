@@ -1,5 +1,6 @@
 using Saesentsessis.Fuluma.Core;
 using Saesentsessis.Fuluma.Data;
+using Saesentsessis.Rendering.Buffers;
 using Unity.Collections.LowLevel.Unsafe;
 using Unity.Mathematics;
 using UnityEngine;
@@ -164,7 +165,7 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 			if (_clipBoxesLocked == false)
 				return;
 
-			_clipBoxRing.CompleteAll<PackedClipBoxData>();
+			_clipBoxRing.CompleteAll();
 			_clipBoxesLocked = false;
 		}
 

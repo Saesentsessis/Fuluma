@@ -8,7 +8,9 @@
         "Unity.Collections",
         "Unity.Mathematics",
         "Unity.Burst",
-        "Saesentsessis.MeshGeneration.Runtime"
+        "Saesentsessis.MeshGeneration.Runtime",
+        "Saesentsessis.Rendering.Buffers",
+        "Saesentsessis.Rendering.Capabilities"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],

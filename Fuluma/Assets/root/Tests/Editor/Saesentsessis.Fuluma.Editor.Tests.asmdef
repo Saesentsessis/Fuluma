@@ -13,7 +13,9 @@
         "Unity.RenderPipelines.Core.Runtime",
         "Unity.RenderPipelines.Universal.Runtime",
         "Saesentsessis.Shaders.Stripping.Editor",
-        "Unity.Burst"
+        "Unity.Burst",
+        "Saesentsessis.Rendering.Buffers",
+        "Saesentsessis.Rendering.Capabilities"
     ],
     "includePlatforms": [
         "Editor"

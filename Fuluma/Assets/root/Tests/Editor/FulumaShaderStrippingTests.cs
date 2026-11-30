@@ -47,11 +47,13 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		}
 
 		// Custom mode keeping everything counts every variant of every pass: the near fade group only exists in the inside
-		// pass (960 + 480 for the spot light shader, not 2 x 960), the checkerboard only in the downsample pass and the
-		// camera depth texture in the downsample and depth-aware composite passes (2 x 2 + 1 + 2). Keeping one value per
+		// pass (960 + 480 per GPU buffer type for the spot light shader, not 2 x 960; 3 types), the checkerboard only in
+		// the downsample pass and the
+		// camera depth texture in the downsample and depth-aware composite passes (2 x 2 + 1 + 2, in each of the light
+		// buffer's two SubShaders: gathers and loads). Keeping one value per
 		// group keeps exactly one variant per pass.
-		[TestCase("spotLight", 1440, 2)]
-		[TestCase("lightBuffer", 7, 3)]
+		[TestCase("spotLight", 4320, 2)]
+		[TestCase("lightBuffer", 14, 6)]
 		public void Preview_CountsEveryPassWithItsOwnGroups(string schemaId, long variants, long oneValueEach)
 		{
 			var schema = schemaId == "spotLight" ? FulumaShaderKeywords.SpotLight : FulumaShaderKeywords.LightBuffer;
@@ -79,7 +81,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			try
 			{
 				var schema = FulumaShaderKeywords.SpotLight;
-				var pattern = FulumaShaderStrippingSource.SpotLightPattern(feature);
+				var pattern = FulumaShaderStrippingSource.SpotLightPattern(feature, null);
 
 				var expectedDepth = (1UL << FulumaShaderKeywords.DepthTexture) | (1UL << FulumaShaderKeywords.DepthLowResolution);
 #if UNITY_6000_6_OR_NEWER
@@ -106,7 +108,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				feature.ScatteringPhase = ScatteringPhase.HenyeyGreenstein;
 				feature.DistanceFalloff = DistanceFalloff.Unity;
 				feature.LampGlare = LampGlare.Point;
-				pattern = FulumaShaderStrippingSource.SpotLightPattern(feature);
+				pattern = FulumaShaderStrippingSource.SpotLightPattern(feature, null);
 
 				Assert.AreEqual(1UL << FulumaShaderKeywords.DepthNone, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.DepthSource)));
 				Assert.AreEqual(0b01UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.ClipClass)));

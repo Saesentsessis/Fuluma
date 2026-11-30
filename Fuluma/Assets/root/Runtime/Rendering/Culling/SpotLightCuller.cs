@@ -2,7 +2,9 @@ using System;
 using Saesentsessis.Fuluma.Core;
 using Saesentsessis.Fuluma.Data;
 using Saesentsessis.Fuluma.Profiling;
+using Saesentsessis.Rendering.Buffers;
 using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
 using Unity.Jobs;
 using Unity.Mathematics;
 using UnityEngine;
@@ -13,12 +15,18 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 	/// Per-camera CPU culling of one store's spot lights, and the GPU buffer of visible light indices the draws read.
 	/// </summary>
 	/// <remarks>
-	/// Index buffer layout, per pool (static, then dynamic): one region per bucket, each sized for the whole pool. Bucket
-	/// 0 holds the lights the camera may be inside of (inside pass, LOD0), bucket <c>1 + lod</c> the other lights drawn
-	/// with that LOD (outside pass). When the camera splits large lights off (for the downsampled light buffer), large
-	/// outside lights are in bucket <c>1 + LodCount + lod</c> instead. Only the filled parts are uploaded. The upload is a
-	/// plain <c>SetData</c> while the camera's graph executes: URP submits every camera before recording the next, so a
-	/// later camera's upload can't reach an earlier camera's draws.
+	/// Culling layout, per pool (static, then dynamic): one region per bucket, each sized for the whole pool, because the
+	/// parallel jobs append without knowing how many lights land in a bucket. Bucket 0 holds the lights the camera may be
+	/// inside of (inside pass, LOD0), bucket <c>1 + lod</c> the other lights drawn with that LOD (outside pass). When the
+	/// camera splits large lights off (for the downsampled light buffer), large outside lights are in bucket
+	/// <c>1 + LodCount + lod</c> instead.
+	/// <para>
+	/// Draw layout: the kept lights of every slot, back to back in slot order (<see cref="Complete"/> gives each slot its
+	/// compact start). The draw ranges are compact, and <see cref="Upload"/> copies the kept indices together and
+	/// uploads them with one <c>SetData</c> into a buffer sized for the visible lights. The upload happens while the
+	/// camera's graph executes: URP submits every camera before recording the next, so a later camera's upload can't
+	/// reach an earlier camera's draws.
+	/// </para>
 	/// </remarks>
 	internal sealed class SpotLightCuller : IDisposable
 	{
@@ -31,11 +39,46 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		private static int ClampToCreated(int count, NativeArray<float4> spheres)
 			=> math.min(count, spheres.IsCreated ? spheres.Length : 0);
 
+		private static void DisposeIfCreated<T>(ref NativeArray<T> array) where T : struct
+		{
+			if (array.IsCreated)
+				array.Dispose();
+
+			array = default;
+		}
+
+		private static void EnsureRows<T>(ref NativeArray<T> array, int required) where T : struct
+		{
+			if (array.IsCreated && array.Length >= required)
+				return;
+
+			if (array.IsCreated)
+				array.Dispose();
+
+			array = new NativeArray<T>(math.ceilpow2(math.max(required, 256)), Allocator.Persistent,
+				NativeArrayOptions.UninitializedMemory);
+		}
+
+		private static void EnsureConstantBuffer(ref GraphicsBuffer buffer, int rows)
+		{
+			if (buffer != null && buffer.count >= rows)
+				return;
+
+			buffer?.Release();
+			buffer = new GraphicsBuffer(GraphicsBuffer.Target.Constant, math.ceilpow2(rows), SpotLightRecords.RowBytes);
+		}
+
 		private NativeArray<uint> _indices;
 		private NativeArray<int> _counters;
 
-		// Per slot (pool * SlotsPerPool + bucket): region start in the index buffer, and visible lights kept.
+		// The kept indices of every slot, back to back (the draw layout); filled on demand after Complete.
+		private NativeArray<uint> _compactIndices;
+		private bool _compacted;
+
+		// Per slot (pool * SlotsPerPool + bucket): region start in the culling layout, start in the draw layout, and
+		// visible lights kept.
 		private readonly int[] _regions = new int[SlotCount];
+		private readonly int[] _compactStarts = new int[SlotCount];
 		private readonly int[] _counts = new int[SlotCount];
 
 		// Clip class counts (SpotLightClipClassJob) per slot, as found and as kept; and per pool whether it had references
@@ -48,12 +91,48 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		private GraphicsBuffer _buffer;
 		private JobHandle _handle;
 
+		// Constant-buffer path: per slot its compact start, kept count, first record row and plain lights (LayOutRecords);
+		// the records and the camera's clip box table (UploadRecords), on the CPU as raw bits and on the GPU.
+		private NativeArray<int4> _slotLayout;
+		private readonly int[] _rowStarts = new int[SlotCount];
+		private readonly int[] _plainCounts = new int[SlotCount];
+		private NativeArray<uint4> _records;
+		private NativeArray<uint4> _boxTable;
+		private NativeArray<int> _boxRemap;
+		private NativeArray<int> _boxStats;
+		private GraphicsBuffer _recordBuffer;
+		private GraphicsBuffer _boxTableBuffer;
+
+		// Stand-ins for a pool without lights or references (jobs can't take unassigned arrays).
+		private NativeArray<uint4> _noRows;
+		private NativeArray<uint2> _noReferences;
+
 		public SpotLightCuller()
 		{
 			_counters = new NativeArray<int>(SlotCount, Allocator.Persistent);
 			_regionStarts = new NativeArray<int>(SlotCount, Allocator.Persistent);
 			_foundClasses = new NativeArray<SpotLightClipClassCounts>(SlotCount, Allocator.Persistent);
 		}
+
+		/// <summary>
+		/// Constant-buffer path: the records of the last <see cref="UploadRecords"/> (<see cref="SpotLightRecords"/>), with
+		/// at least a window of rows past the last record, so every window bound from a record is fully backed.
+		/// </summary>
+		public GraphicsBuffer Records => _recordBuffer;
+
+		/// <summary>
+		/// Constant-buffer path: the camera's clip box table (a whole window); null until clip boxes were gathered.
+		/// </summary>
+		public GraphicsBuffer BoxTable => _boxTableBuffer;
+
+		/// <summary>
+		/// Constant-buffer path: lights the last <see cref="UploadRecords"/> skipped because the camera's clip box table
+		/// was full, and the distinct boxes its lights referenced.
+		/// </summary>
+		public int SkippedClipBoxLights { get; private set; }
+
+		/// <inheritdoc cref="SkippedClipBoxLights"/>
+		public int NeededClipBoxes { get; private set; }
 
 		/// <summary>
 		/// Visible light indices; bind before drawing (valid after <see cref="Complete"/>).
@@ -181,6 +260,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 
 				visible += found;
 				_counts[slot] = math.min(found, budget);
+				_compactStarts[slot] = kept;
 				budget -= _counts[slot];
 				kept += _counts[slot];
 				_classes[slot] = KeptClasses(pool, slot);
@@ -192,22 +272,109 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			Visible = kept;
 			Dropped = visible - kept;
 			LowResolutionLights = SplitsLargeLights ? lowResolution : 0;
+			SkippedClipBoxLights = 0;
+			NeededClipBoxes = 0;
+			_compacted = false;
 		}
 
 		/// <summary>
-		/// Uploads the visible indices of every region.
+		/// Uploads the kept indices of every slot, back to back, with one <c>SetData</c>.
 		/// </summary>
 		public void Upload()
 		{
-			var required = UsedIndexCount();
-			if (required == 0)
+			if (Visible == 0)
 				return;
 
-			EnsureBufferCapacity(required);
+			Compact();
+			EnsureBufferCapacity(Visible);
+			_buffer.SetData(_compactIndices, 0, 0, Visible);
+		}
 
+		/// <summary>
+		/// Constant-buffer path: gathers the kept lights' records in the draw layout (<see cref="SpotLightRecords"/>),
+		/// builds the clip box table when <paramref name="clipBoxes"/>, and uploads both with one <c>SetData</c> each. Call
+		/// after <see cref="Complete"/>, once the store's dynamic lights and boxes are synced for this frame.
+		/// </summary>
+		/// <param name="clipBoxes">Whether this camera draws by clip class: then every slot's lights without boxes come first
+		/// at <see cref="SpotLightRecords.PlainRows"/>, the rest at <see cref="SpotLightRecords.ClipRows"/>; otherwise every
+		/// light is plain.</param>
+		/// <param name="windows">The windows the draws bind (1024 or 4096 rows each, as the shader declares).</param>
+		public void UploadRecords(LightStore store, bool clipBoxes, in ConstantBufferWindowLayout windows)
+		{
+			if (Visible == 0 || store == null || store.IsAllocated == false)
+				return;
+
+			Compact();
+			var rows = LayOutRecords(clipBoxes);
+			EnsureRows(ref _records, rows);
+
+			var gather = new SpotLightRecordGatherJob
+			{
+				Indices = _compactIndices,
+				Slots = _slotLayout,
+				SlotsPerPool = SlotsPerPool,
+				StaticTransforms = Rows(store.GetSpotLightTransforms(LightTransformMode.Static)),
+				StaticLights = Rows(store.GetSpotLights(LightTransformMode.Static)),
+				StaticReferences = References(store, LightTransformMode.Static, clipBoxes),
+				DynamicTransforms = Rows(store.GetSpotLightTransforms(LightTransformMode.Dynamic)),
+				DynamicLights = Rows(store.GetSpotLights(LightTransformMode.Dynamic)),
+				DynamicReferences = References(store, LightTransformMode.Dynamic, clipBoxes),
+				Records = _records
+			};
+
+			var boxCapacity = SpotLightRecords.BoxCapacity(windows.WindowRows);
+			var boxTable = clipBoxes ? CreateBoxTableJob(store, boxCapacity) : default;
+
+			// Up to one batch, the work is shorter than scheduling it and waiting for a worker: run it here (Burst).
+			if (Visible <= SpotLightRecordGatherJob.BatchSize)
+			{
+				gather.RunBatch(Visible);
+				if (clipBoxes)
+					boxTable.Run();
+			}
+			else
+			{
+				var handle = gather.ScheduleBatch(Visible, SpotLightRecordGatherJob.BatchSize);
+				if (clipBoxes)
+					handle = boxTable.Schedule(handle);
+
+				handle.Complete();
+			}
+
+			EnsureConstantBuffer(ref _recordBuffer, windows.BackingRows(rows));
+			_recordBuffer.SetData(_records, 0, 0, rows);
+
+			if (clipBoxes == false)
+				return;
+
+			SkippedClipBoxLights = _boxStats[SpotLightClipBoxTableJob.SkippedLightsStat];
+			NeededClipBoxes = _boxStats[SpotLightClipBoxTableJob.NeededBoxesStat];
+			var tableRows = boxCapacity * SpotLightRecords.BoxRows;
+			if (_boxTableBuffer == null || _boxTableBuffer.count != tableRows)
+			{
+				_boxTableBuffer?.Release();
+				_boxTableBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Constant, tableRows, SpotLightRecords.RowBytes);
+			}
+
+			var usedRows = _boxStats[SpotLightClipBoxTableJob.UsedBoxesStat] * SpotLightRecords.BoxRows;
+			if (usedRows > 0)
+				_boxTableBuffer.SetData(_boxTable, 0, 0, usedRows);
+		}
+
+		/// <summary>
+		/// Constant-buffer path: the first record row of the light at <paramref name="compactIndex"/> in the draw layout
+		/// (a draw range's start, plus the lights before its clip class).
+		/// </summary>
+		public int RecordRow(int compactIndex)
+		{
 			for (var slot = 0; slot < SlotCount; slot++)
-				if (_counts[slot] > 0)
-					_buffer.SetData(_indices, _regions[slot], _regions[slot], _counts[slot]);
+			{
+				var local = compactIndex - _compactStarts[slot];
+				if (local >= 0 && local < _counts[slot])
+					return _rowStarts[slot] + SpotLightRecords.RowInSlot(local, _plainCounts[slot]);
+			}
+
+			return 0;
 		}
 
 		/// <summary>
@@ -260,6 +427,21 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			if (_indices.IsCreated)
 				_indices.Dispose();
 
+			if (_compactIndices.IsCreated)
+				_compactIndices.Dispose();
+
+			DisposeIfCreated(ref _slotLayout);
+			DisposeIfCreated(ref _records);
+			DisposeIfCreated(ref _boxTable);
+			DisposeIfCreated(ref _boxRemap);
+			DisposeIfCreated(ref _boxStats);
+			DisposeIfCreated(ref _noRows);
+			DisposeIfCreated(ref _noReferences);
+			_recordBuffer?.Release();
+			_recordBuffer = null;
+			_boxTableBuffer?.Release();
+			_boxTableBuffer = null;
+
 			if (_counters.IsCreated)
 				_counters.Dispose();
 
@@ -274,9 +456,13 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		}
 
 		/// <summary>
-		/// Culled indices of one region after <see cref="Complete"/> (for tests).
+		/// Visible light indices of one draw range after <see cref="Complete"/> (for tests).
 		/// </summary>
-		internal NativeArray<uint> GetIndices(RangeInt drawRange) => _indices.GetSubArray(drawRange.start, drawRange.length);
+		internal NativeArray<uint> GetIndices(RangeInt drawRange)
+		{
+			Compact();
+			return _compactIndices.GetSubArray(drawRange.start, drawRange.length);
+		}
 
 		/// <summary>
 		/// A slot's lights per clip class, within what <see cref="Complete"/> kept (the beginning of the region). Zero when
@@ -300,7 +486,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 				return default;
 
 			var slot = Slot((int)pool, bucket);
-			return new RangeInt(_regions[slot], _counts[slot]);
+			return new RangeInt(_compactStarts[slot], _counts[slot]);
 		}
 
 		private RangeInt Draw(LightTransformMode pool, int bucket, out SpotLightClipClassCounts clipClasses)
@@ -364,16 +550,97 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		}
 
 		/// <summary>
-		/// End of the last region with visible lights: the part of the index buffer the draws read.
+		/// Each slot's first record row and plain lights (those drawn without clip boxes: the region's NoBoxes class when
+		/// drawing by clip class, else every light), and the rows they need in all.
 		/// </summary>
-		private int UsedIndexCount()
+		private int LayOutRecords(bool clipBoxes)
 		{
-			var used = 0;
+			if (_slotLayout.IsCreated == false)
+				_slotLayout = new NativeArray<int4>(SlotCount, Allocator.Persistent);
+
+			var rows = 0;
+			for (var slot = 0; slot < SlotCount; slot++)
+			{
+				var count = _counts[slot];
+				var plain = clipBoxes ? math.min(_classes[slot].NoBoxes, count) : count;
+				_rowStarts[slot] = rows;
+				_plainCounts[slot] = plain;
+				_slotLayout[slot] = new int4(_compactStarts[slot], count, rows, plain);
+				rows += plain * SpotLightRecords.PlainRows + (count - plain) * SpotLightRecords.ClipRows;
+			}
+
+			return rows;
+		}
+
+		/// <summary>
+		/// <paramref name="source"/> (16 B elements) as rows of raw bits, or a stand-in when it doesn't exist.
+		/// </summary>
+		private NativeArray<uint4> Rows<T>(NativeArray<T> source) where T : struct
+		{
+			if (source.IsCreated)
+				return source.Reinterpret<uint4>(UnsafeUtility.SizeOf<T>());
+
+			if (_noRows.IsCreated == false)
+				_noRows = new NativeArray<uint4>(1, Allocator.Persistent);
+
+			return _noRows;
+		}
+
+		private NativeArray<uint2> References(LightStore store, LightTransformMode pool, bool clipBoxes)
+		{
+			var references = clipBoxes ? store.GetSpotLightClipBoxReferences(pool) : default;
+			if (references.IsCreated)
+				return references.Reinterpret<uint2>(UnsafeUtility.SizeOf<PackedClipBoxReferences>());
+
+			if (_noReferences.IsCreated == false)
+				_noReferences = new NativeArray<uint2>(0, Allocator.Persistent);
+
+			return _noReferences;
+		}
+
+		private SpotLightClipBoxTableJob CreateBoxTableJob(LightStore store, int capacity)
+		{
+			var storeBoxes = store.GetClipBoxes();
+			var boxCount = storeBoxes.IsCreated ? storeBoxes.Length : 0;
+
+			EnsureRows(ref _boxRemap, math.max(boxCount, 1));
+			EnsureRows(ref _boxTable, capacity * SpotLightRecords.BoxRows);
+			if (_boxStats.IsCreated == false)
+				_boxStats = new NativeArray<int>(3, Allocator.Persistent);
+
+			return new SpotLightClipBoxTableJob
+			{
+				Slots = _slotLayout,
+				StoreBoxes = boxCount > 0 ? Rows(storeBoxes) : Rows(default(NativeArray<uint4>)),
+				Capacity = capacity,
+				Records = _records,
+				Remap = _boxRemap.GetSubArray(0, math.max(boxCount, 1)),
+				Table = _boxTable,
+				Stats = _boxStats
+			};
+		}
+
+		/// <summary>
+		/// Copies the kept part of every region into the draw layout, once per <see cref="Complete"/>.
+		/// </summary>
+		private void Compact()
+		{
+			if (_compacted)
+				return;
+
+			_compacted = true;
+			if (_compactIndices.IsCreated == false || _compactIndices.Length < Visible)
+			{
+				if (_compactIndices.IsCreated)
+					_compactIndices.Dispose();
+
+				_compactIndices = new NativeArray<uint>(math.ceilpow2(math.max(Visible, 256)), Allocator.Persistent,
+					NativeArrayOptions.UninitializedMemory);
+			}
+
 			for (var slot = 0; slot < SlotCount; slot++)
 				if (_counts[slot] > 0)
-					used = math.max(used, _regions[slot] + _counts[slot]);
-
-			return used;
+					NativeArray<uint>.Copy(_indices, _regions[slot], _compactIndices, _compactStarts[slot], _counts[slot]);
 		}
 
 		private void EnsureBufferCapacity(int required)

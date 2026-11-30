@@ -3,6 +3,7 @@ using NUnit.Framework;
 using Saesentsessis.Fuluma.Core;
 using Saesentsessis.Fuluma.Data;
 using Saesentsessis.Fuluma.Tests.Editor.Utils;
+using Saesentsessis.Rendering.Buffers;
 using UnityEngine;
 
 namespace Saesentsessis.Fuluma.Tests.Editor

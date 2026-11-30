@@ -3,6 +3,7 @@ using Saesentsessis.Fuluma.Editor.Core;
 using Saesentsessis.Fuluma.Rendering.URP;
 using Saesentsessis.Shaders.Stripping;
 using UnityEditor;
+using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
 #if UNITY_6000_5_OR_NEWER
 using Unity.Scripting.LifecycleManagement;
@@ -28,9 +29,10 @@ namespace Saesentsessis.Fuluma.Editor.Build
 		private static readonly ShaderKeywordSchema[] SchemaList = { FulumaShaderKeywords.SpotLight, FulumaShaderKeywords.LightBuffer };
 
 		/// <summary>
-		/// The spot light variants <paramref name="feature"/> can draw with.
+		/// The spot light variants <paramref name="feature"/> can draw with on <paramref name="context"/>'s platform (every
+		/// platform when it has none).
 		/// </summary>
-		internal static VariantBits SpotLightPattern(FulumaRenderFeature feature)
+		internal static VariantBits SpotLightPattern(FulumaRenderFeature feature, StrippingContext context)
 		{
 			var schema = FulumaShaderKeywords.SpotLight;
 			var pattern = schema.AllValues;
@@ -45,7 +47,99 @@ namespace Saesentsessis.Fuluma.Editor.Build
 				feature.ScatteringPhase == ScatteringPhase.HenyeyGreenstein ? 1 : 0);
 			pattern = schema.WithValue(pattern, FulumaShaderKeywords.DistanceFalloff, feature.DistanceFalloff == DistanceFalloff.Unity ? 1 : 0);
 			pattern = schema.WithValue(pattern, FulumaShaderKeywords.LampGlare, feature.LampGlare == LampGlare.Point ? 1 : 0);
+			pattern = schema.WithValues(pattern, FulumaShaderKeywords.GpuBufferType,
+				KeywordValues(ReachableVariants(feature, context)));
 			return pattern;
+		}
+
+		/// <summary>
+		/// The GPU buffer type variants <paramref name="feature"/>'s setting can pick on some device of
+		/// <paramref name="context"/>'s graphics APIs
+		/// (<see cref="GpuBufferTypes.Reachable(GpuBufferType, GraphicsDeviceType, bool)"/>; their union where APIs share
+		/// a compiler platform). Without APIs (the whole build target, or a platform the build's APIs don't map to): what
+		/// it can pick on any device.
+		/// </summary>
+		internal static GpuBufferVariants ReachableVariants(FulumaRenderFeature feature, StrippingContext context)
+		{
+			var requested = feature.GpuBufferType;
+			var apis = context?.GraphicsApis;
+			if (apis == null || apis.Count == 0)
+				return GpuBufferTypes.Reachable(requested, GraphicsDeviceType.Null, GpuBufferApiSupport.Unknown);
+
+			var webGL = context.Target == BuildTarget.WebGL;
+			var reachable = GpuBufferVariants.None;
+			foreach (var api in apis)
+				reachable |= GpuBufferTypes.Reachable(requested, api, webGL);
+
+			// No variant at all can't happen with today's table (every API may have constant buffers); keep everything
+			// rather than strip the shader if a later entry says otherwise (fail open).
+			return reachable == GpuBufferVariants.None
+				? GpuBufferTypes.Reachable(requested, GraphicsDeviceType.Null, GpuBufferApiSupport.Unknown)
+				: reachable;
+		}
+
+		/// <summary>
+		/// The <see cref="FulumaShaderKeywords.GpuBufferType"/> values of <paramref name="variants"/>.
+		/// </summary>
+		internal static ulong KeywordValues(GpuBufferVariants variants)
+		{
+			var values = 0UL;
+			if ((variants & GpuBufferVariants.Structured) != 0)
+				values |= 1UL << FulumaShaderKeywords.StructuredBuffers;
+
+			if ((variants & GpuBufferVariants.Constant) != 0)
+				values |= 1UL << FulumaShaderKeywords.ConstantBuffers;
+
+			if ((variants & GpuBufferVariants.LargeConstant) != 0)
+				values |= 1UL << FulumaShaderKeywords.LargeConstantBuffers;
+
+			return values;
+		}
+
+		/// <summary>
+		/// The variants of the <see cref="FulumaShaderKeywords.GpuBufferType"/> values in <paramref name="values"/>.
+		/// </summary>
+		internal static GpuBufferVariants VariantsOf(ulong values)
+		{
+			var variants = GpuBufferVariants.None;
+			if ((values & (1UL << FulumaShaderKeywords.StructuredBuffers)) != 0)
+				variants |= GpuBufferVariants.Structured;
+
+			if ((values & (1UL << FulumaShaderKeywords.ConstantBuffers)) != 0)
+				variants |= GpuBufferVariants.Constant;
+
+			if ((values & (1UL << FulumaShaderKeywords.LargeConstantBuffers)) != 0)
+				variants |= GpuBufferVariants.LargeConstant;
+
+			return variants;
+		}
+
+		/// <summary>
+		/// Every <see cref="FulumaRenderFeature"/> on a renderer of <paramref name="context"/>'s URP assets (inactive ones
+		/// only if the context counts them), each once, in asset order.
+		/// </summary>
+		internal static void CollectFeatures(StrippingContext context, List<UsedFeature> features)
+		{
+			foreach (var asset in context.PipelineAssets)
+			{
+				if (asset is not UniversalRenderPipelineAsset universal)
+					continue;
+
+				foreach (var renderer in UrpRendererDataList.Of(universal))
+				{
+					if (renderer == null)
+						continue;
+
+					foreach (var feature in renderer.rendererFeatures)
+					{
+						if (feature is not FulumaRenderFeature fuluma || (fuluma.isActive == false && context.CountInactiveSources == false))
+							continue;
+
+						if (Contains(features, fuluma) == false)
+							features.Add(new UsedFeature(fuluma, $"{AssetDatabase.GetAssetPath(renderer)} > {fuluma.name}"));
+					}
+				}
+			}
 		}
 
 		/// <summary>
@@ -83,6 +177,17 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			return sources;
 		}
 
+		private static bool Contains(List<UsedFeature> features, FulumaRenderFeature feature)
+		{
+			foreach (var used in features)
+			{
+				if (used.Feature == feature)
+					return true;
+			}
+
+			return false;
+		}
+
 		public string Id => "com.saesentsessis.fuluma";
 
 		public string DisplayName => "Fuluma";
@@ -98,30 +203,16 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			if (spotLight == false && schema != FulumaShaderKeywords.LightBuffer)
 				return;
 
-			foreach (var asset in context.PipelineAssets)
+			var features = new List<UsedFeature>();
+			CollectFeatures(context, features);
+			foreach (var used in features)
 			{
-				if (asset is not UniversalRenderPipelineAsset universal)
-					continue;
+				var pattern = spotLight ? SpotLightPattern(used.Feature, context) : LightBufferPattern(used.Feature);
+				if (patterns.Contains(pattern) == false)
+					patterns.Add(pattern);
 
-				foreach (var renderer in UrpRendererDataList.Of(universal))
-				{
-					if (renderer == null)
-						continue;
-
-					foreach (var feature in renderer.rendererFeatures)
-					{
-						if (feature is not FulumaRenderFeature fuluma || (fuluma.isActive == false && context.CountInactiveSources == false))
-							continue;
-
-						var pattern = spotLight ? SpotLightPattern(fuluma) : LightBufferPattern(fuluma);
-						if (patterns.Contains(pattern) == false)
-							patterns.Add(pattern);
-
-						var name = $"{AssetDatabase.GetAssetPath(renderer)} > {fuluma.name}";
-						if (sourceNames.Contains(name) == false)
-							sourceNames.Add(name);
-					}
-				}
+				if (sourceNames.Contains(used.Name) == false)
+					sourceNames.Add(used.Name);
 			}
 		}
 	}

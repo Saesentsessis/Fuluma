@@ -17,8 +17,17 @@ The component reads the `Light` on its GameObject and keeps a matching fake spot
   brightly the Light lights surfaces.
 - **Range**, **spot angle** and **inner spot angle** from the Light.
 
+> [!NOTE]
+> **Scale is ignored**, as for every light: position and rotation only.
+
 The fake light exists only while the `Light` component is enabled and of type Spot: switching the Light off, or to
 another type, removes it, and switching it back adds it again.
+
+> [!NOTE]
+> **Spot lights only, and only while the Light is on.** Point, directional and area Lights have no fake light yet.
+
+> [!NOTE]
+> **Prefab assets** don't register; their instances do, once enabled in a scene.
 
 The Unity Light keeps lighting surfaces, and costing, as usual. For glow without surface lighting, use
 [Fake Spot Light](FakeSpotLight.md) instead.
@@ -32,6 +41,13 @@ The Unity Light keeps lighting surfaces, and costing, as usual. For glow without
 | Override Store       | Light store to register the light in. Empty: the default store (`LightStore.Default`).                                                                                                                                                                                                                                                | None        | Any Light Store          | Re-registers the light            |
 | Sync Transform       | On: the light follows its Transform every frame (dynamic). Off: it is static and moves only when `ApplyTransform()` is called.                                                                                                                                                                                                        | Off         |                          | Re-registers the light (new pool) |
 | Clip Boxes           | Four slots, each a clip box and its role (Keep or Subtract), as on [Fake Spot Light](FakeSpotLight.md).                                                                                                                                                                                                                               | All unused  | 4 slots                  | Immediate                         |
+
+> [!IMPORTANT]
+> **Editor Only and runtime changes.** In play mode and in players, an Editor Only light ignores changes to its
+> Light, including switching it on or off, until `Refresh()` is called.
+
+> [!IMPORTANT]
+> **Static by default.** With Sync Transform off, moving the GameObject from code needs `ApplyTransform()`.
 
 ## Scripting
 
@@ -55,12 +71,3 @@ public static void SetLampColor(LinkedFakeLight linked, Color color)
     linked.Refresh(); // Editor Only doesn't poll in play mode; Every Frame would pick this up by itself.
 }
 ```
-
-## Notes
-
-- **Spot lights only, and only while the Light is on.** Point, directional and area Lights have no fake light yet.
-- **Editor Only and runtime changes.** In play mode and in players, an Editor Only light ignores changes to its
-  Light, including switching it on or off, until `Refresh()` is called.
-- **Static by default.** With Sync Transform off, moving the GameObject from code needs `ApplyTransform()`.
-- **Scale is ignored**, as for every light: position and rotation only.
-- **Prefab assets** don't register; their instances do, once enabled in a scene.

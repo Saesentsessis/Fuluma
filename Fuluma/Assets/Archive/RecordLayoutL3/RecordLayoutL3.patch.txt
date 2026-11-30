@@ -1,0 +1,648 @@
+diff --git a/Fuluma/Assets/root/Runtime/Rendering/Culling/SpotLightClipBoxTableJob.cs b/Fuluma/Assets/root/Runtime/Rendering/Culling/SpotLightClipBoxTableJob.cs
+index 9faceaa..6352116 100644
+--- a/Fuluma/Assets/root/Runtime/Rendering/Culling/SpotLightClipBoxTableJob.cs
++++ b/Fuluma/Assets/root/Runtime/Rendering/Culling/SpotLightClipBoxTableJob.cs
+@@ -23,9 +23,10 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
+ 		private const uint SubtractBit = PackedClipBoxReferences.SubtractBit;
+ 
+ 		/// <summary>
+-		/// Per slot: compact start, kept count, first record row, plain lights (see <see cref="SpotLightRecordGatherJob"/>).
++		/// Per slot and clip class, in draw order: compact start, kept count, first record row, clip class (see
++		/// <see cref="SpotLightRecordGatherJob"/>).
+ 		/// </summary>
+-		[ReadOnly] public NativeArray<int4> Slots;
++		[ReadOnly] public NativeArray<int4> Classes;
+ 
+ 		/// <summary>
+ 		/// The store's packed boxes as rows, by box index (<see cref="SpotLightRecords.BoxRows"/> per box).
+@@ -61,30 +62,24 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
+ 			var skipped = 0;
+ 			var storeBoxCount = StoreBoxes.Length / SpotLightRecords.BoxRows;
+ 
+-			for (var slot = 0; slot < Slots.Length; slot++)
++			for (var segment = 0; segment < Classes.Length; segment++)
+ 			{
+-				var layout = Slots[slot];
+-				for (var local = layout.w; local < layout.y; local++)
++				var layout = Classes[segment];
++				var clipClass = layout.w;
++				if (SpotLightRecords.ReferenceBits(clipClass) == 0)
++					continue;
++
++				var perBlock = SpotLightRecords.LightsPerBlock(clipClass);
++				for (var first = 0; first < layout.y; first += perBlock)
+ 				{
+-					var row = layout.z + SpotLightRecords.RowInSlot(local, layout.w);
+-					var references = Records[row + 2].xy;
+-					var fits = true;
+-
+-					references.x = Remap16(references.x, storeBoxCount, ref used, ref needed, ref fits);
+-					references.y = Remap16(references.y, storeBoxCount, ref used, ref needed, ref fits);
+-
+-					if (fits)
+-					{
+-						Records[row + 2] = new uint4(references, 0u, 0u);
+-						continue;
+-					}
+-
+-					// Range 0 (the float's bits are 0 too): the proxy collapses onto the light's position and draws nothing.
+-					var data = Records[row + 1];
+-					data.y = 0u;
+-					Records[row + 1] = data;
+-					Records[row + 2] = new uint4(uint.MaxValue, uint.MaxValue, 0u, 0u);
+-					skipped++;
++					var blockRow = layout.z + SpotLightRecords.BlockRow(clipClass, first);
++					var references = Records[blockRow];
++					var inBlock = math.min(perBlock, layout.y - first);
++					for (var k = 0; k < inBlock; k++)
++						references = RemapLight(clipClass, references, k, layout.z + SpotLightRecords.LightRow(clipClass, first + k),
++							storeBoxCount, ref used, ref needed, ref skipped);
++
++					Records[blockRow] = references;
+ 				}
+ 			}
+ 
+@@ -93,6 +88,28 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
+ 			Stats[NeededBoxesStat] = needed;
+ 		}
+ 
++		/// <summary>
++		/// The <paramref name="k"/>-th light's references in its block's references row rewritten to table indices. A light
++		/// whose boxes don't all fit gets range 0 (the float's bits are 0 too: its proxy collapses onto the light's position
++		/// and draws nothing) and no references.
++		/// </summary>
++		private uint4 RemapLight(int clipClass, uint4 block, int k, int lightRow, int storeBoxCount, ref int used,
++			ref int needed, ref int skipped)
++		{
++			var references = SpotLightRecords.ReferencesAt(clipClass, block, k);
++			var fits = true;
++			references.x = Remap16(references.x, storeBoxCount, ref used, ref needed, ref fits);
++			references.y = Remap16(references.y, storeBoxCount, ref used, ref needed, ref fits);
++			if (fits)
++				return SpotLightRecords.WithReferences(clipClass, block, k, references);
++
++			var data = Records[lightRow + 1];
++			data.y = 0u;
++			Records[lightRow + 1] = data;
++			skipped++;
++			return SpotLightRecords.WithReferences(clipClass, block, k, new uint2(uint.MaxValue, uint.MaxValue));
++		}
++
+ 		/// <summary>
+ 		/// Both 16-bit references of <paramref name="pair"/> rewritten to table indices (Subtract bit kept).
+ 		/// </summary>
+diff --git a/Fuluma/Assets/root/Runtime/Rendering/Culling/SpotLightCuller.cs b/Fuluma/Assets/root/Runtime/Rendering/Culling/SpotLightCuller.cs
+index 5adbf74..0dcbb85 100644
+--- a/Fuluma/Assets/root/Runtime/Rendering/Culling/SpotLightCuller.cs
++++ b/Fuluma/Assets/root/Runtime/Rendering/Culling/SpotLightCuller.cs
+@@ -33,6 +33,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
+ 		private const int PoolCount = 2;
+ 		private const int SlotsPerPool = SpotLightCullingJob.MaxBucketCount;
+ 		private const int SlotCount = PoolCount * SlotsPerPool;
++		private const int ClassesPerSlot = SpotLightClipClassJob.ClassCount;
+ 
+ 		private static int Slot(int pool, int bucket) => pool * SlotsPerPool + bucket;
+ 
+@@ -91,11 +92,9 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
+ 		private GraphicsBuffer _buffer;
+ 		private JobHandle _handle;
+ 
+-		// Constant-buffer path: per slot its compact start, kept count, first record row and plain lights (LayOutRecords);
+-		// the records and the camera's clip box table (UploadRecords), on the CPU as raw bits and on the GPU.
+-		private NativeArray<int4> _slotLayout;
+-		private readonly int[] _rowStarts = new int[SlotCount];
+-		private readonly int[] _plainCounts = new int[SlotCount];
++		// Constant-buffer path: per slot and clip class its compact start, kept count, first record row and clip class
++		// (LayOutRecords); the records and the camera's clip box table (UploadRecords), on the CPU as raw bits and on the GPU.
++		private NativeArray<int4> _classLayout;
+ 		private NativeArray<uint4> _records;
+ 		private NativeArray<uint4> _boxTable;
+ 		private NativeArray<int> _boxRemap;
+@@ -295,9 +294,8 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
+ 		/// builds the clip box table when <paramref name="clipBoxes"/>, and uploads both with one <c>SetData</c> each. Call
+ 		/// after <see cref="Complete"/>, once the store's dynamic lights and boxes are synced for this frame.
+ 		/// </summary>
+-		/// <param name="clipBoxes">Whether this camera draws by clip class: then every slot's lights without boxes come first
+-		/// at <see cref="SpotLightRecords.PlainRows"/>, the rest at <see cref="SpotLightRecords.ClipRows"/>; otherwise every
+-		/// light is plain.</param>
++		/// <param name="clipBoxes">Whether this camera draws by clip class: then every slot's classes follow each other, each
++		/// with the references its variant reads; otherwise every light is in the class without boxes.</param>
+ 		/// <param name="windows">The windows the draws bind (1024 or 4096 rows each, as the shader declares).</param>
+ 		public void UploadRecords(LightStore store, bool clipBoxes, in ConstantBufferWindowLayout windows)
+ 		{
+@@ -311,7 +309,8 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
+ 			var gather = new SpotLightRecordGatherJob
+ 			{
+ 				Indices = _compactIndices,
+-				Slots = _slotLayout,
++				Classes = _classLayout,
++				ClassesPerSlot = ClassesPerSlot,
+ 				SlotsPerPool = SlotsPerPool,
+ 				StaticTransforms = Rows(store.GetSpotLightTransforms(LightTransformMode.Static)),
+ 				StaticLights = Rows(store.GetSpotLights(LightTransformMode.Static)),
+@@ -362,16 +361,17 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
+ 		}
+ 
+ 		/// <summary>
+-		/// Constant-buffer path: the first record row of the light at <paramref name="compactIndex"/> in the draw layout
+-		/// (a draw range's start, plus the lights before its clip class).
++		/// Constant-buffer path: the first record row of the block holding the light at <paramref name="compactIndex"/> in
++		/// the draw layout (a draw's first light; draws start at a block, <see cref="SpotLightRecords"/>).
+ 		/// </summary>
+ 		public int RecordRow(int compactIndex)
+ 		{
+-			for (var slot = 0; slot < SlotCount; slot++)
++			for (var segment = 0; segment < _classLayout.Length; segment++)
+ 			{
+-				var local = compactIndex - _compactStarts[slot];
+-				if (local >= 0 && local < _counts[slot])
+-					return _rowStarts[slot] + SpotLightRecords.RowInSlot(local, _plainCounts[slot]);
++				var layout = _classLayout[segment];
++				var local = compactIndex - layout.x;
++				if (local >= 0 && local < layout.y)
++					return layout.z + SpotLightRecords.BlockRow(layout.w, local);
+ 			}
+ 
+ 			return 0;
+@@ -430,7 +430,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
+ 			if (_compactIndices.IsCreated)
+ 				_compactIndices.Dispose();
+ 
+-			DisposeIfCreated(ref _slotLayout);
++			DisposeIfCreated(ref _classLayout);
+ 			DisposeIfCreated(ref _records);
+ 			DisposeIfCreated(ref _boxTable);
+ 			DisposeIfCreated(ref _boxRemap);
+@@ -550,28 +550,44 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
+ 		}
+ 
+ 		/// <summary>
+-		/// Each slot's first record row and plain lights (those drawn without clip boxes: the region's NoBoxes class when
+-		/// drawing by clip class, else every light), and the rows they need in all.
++		/// Each slot's clip classes, in draw order: their compact start, count, first record row and class (drawing by clip
++		/// class, the region's classes; otherwise every light in the class without boxes), and the rows they need in all.
+ 		/// </summary>
+ 		private int LayOutRecords(bool clipBoxes)
+ 		{
+-			if (_slotLayout.IsCreated == false)
+-				_slotLayout = new NativeArray<int4>(SlotCount, Allocator.Persistent);
++			if (_classLayout.IsCreated == false)
++				_classLayout = new NativeArray<int4>(SlotCount * ClassesPerSlot, Allocator.Persistent);
+ 
+ 			var rows = 0;
+ 			for (var slot = 0; slot < SlotCount; slot++)
+ 			{
+ 				var count = _counts[slot];
+-				var plain = clipBoxes ? math.min(_classes[slot].NoBoxes, count) : count;
+-				_rowStarts[slot] = rows;
+-				_plainCounts[slot] = plain;
+-				_slotLayout[slot] = new int4(_compactStarts[slot], count, rows, plain);
+-				rows += plain * SpotLightRecords.PlainRows + (count - plain) * SpotLightRecords.ClipRows;
++				var start = _compactStarts[slot];
++				var stored = clipBoxes ? math.min(_classes[slot].Stored, count) : count;
++				for (var clipClass = 0; clipClass < ClassesPerSlot; clipClass++)
++				{
++					var classCount = ClassCount(slot, clipClass, clipBoxes, count, stored);
++					_classLayout[slot * ClassesPerSlot + clipClass] = new int4(start, classCount, rows, clipClass);
++					start += classCount;
++					rows += SpotLightRecords.ClassRows(clipClass, classCount);
++				}
+ 			}
+ 
+ 			return rows;
+ 		}
+ 
++		/// <summary>
++		/// Lights of <paramref name="clipClass"/> in <paramref name="slot"/>: its kept count by clip class (the general
++		/// class is the rest), or every light in the class without boxes when the camera doesn't draw by class.
++		/// </summary>
++		private int ClassCount(int slot, int clipClass, bool clipBoxes, int count, int stored)
++		{
++			if (clipBoxes == false)
++				return clipClass == SpotLightClipClassJob.NoBoxes ? count : 0;
++
++			return clipClass == SpotLightClipClassJob.General ? count - stored : _classes[slot][clipClass];
++		}
++
+ 		/// <summary>
+ 		/// <paramref name="source"/> (16 B elements) as rows of raw bits, or a stand-in when it doesn't exist.
+ 		/// </summary>
+@@ -610,7 +626,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
+ 
+ 			return new SpotLightClipBoxTableJob
+ 			{
+-				Slots = _slotLayout,
++				Classes = _classLayout,
+ 				StoreBoxes = boxCount > 0 ? Rows(storeBoxes) : Rows(default(NativeArray<uint4>)),
+ 				Capacity = capacity,
+ 				Records = _records,
+diff --git a/Fuluma/Assets/root/Runtime/Rendering/Culling/SpotLightRecordGatherJob.cs b/Fuluma/Assets/root/Runtime/Rendering/Culling/SpotLightRecordGatherJob.cs
+index fb9851b..4a01927 100644
+--- a/Fuluma/Assets/root/Runtime/Rendering/Culling/SpotLightRecordGatherJob.cs
++++ b/Fuluma/Assets/root/Runtime/Rendering/Culling/SpotLightRecordGatherJob.cs
+@@ -6,10 +6,15 @@ using Unity.Mathematics;
+ namespace Saesentsessis.Fuluma.Rendering.Culling
+ {
+ 	/// <summary>
+-	/// Constant-buffer path: copies every kept visible light's packed transform, light data and (for lights drawn with
+-	/// clip boxes) box references into its record rows (<see cref="SpotLightRecords"/>), batch by batch over the compact
+-	/// draw layout. Rows are raw bits (<c>uint4</c>): colors, halves and references would be NaNs as floats.
++	/// Constant-buffer path: copies every kept visible light's packed transform and light data into its record rows, and
++	/// the box references of each block into the block's references row (<see cref="SpotLightRecords"/>), batch by batch
++	/// over the compact draw layout. Rows are raw bits (<c>uint4</c>): colors, halves and references would be NaNs as
++	/// floats.
+ 	/// </summary>
++	/// <remarks>
++	/// A block's lights can fall into two batches, so only the batch holding a block's first light writes its references
++	/// row, reading the whole block's references itself.
++	/// </remarks>
+ 	[BurstCompile(FloatMode = FloatMode.Fast, CompileSynchronously = true)]
+ 	internal struct SpotLightRecordGatherJob : IJobParallelForBatch
+ 	{
+@@ -21,9 +26,14 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
+ 		[ReadOnly] public NativeArray<uint> Indices;
+ 
+ 		/// <summary>
+-		/// Per slot: compact start, kept count, first record row, plain lights (drawn without clip boxes, first).
++		/// Per slot and clip class, in draw order: compact start, kept count, first record row, clip class.
+ 		/// </summary>
+-		[ReadOnly] public NativeArray<int4> Slots;
++		[ReadOnly] public NativeArray<int4> Classes;
++
++		/// <summary>
++		/// Entries of <see cref="Classes"/> per slot.
++		/// </summary>
++		public int ClassesPerSlot;
+ 
+ 		/// <summary>
+ 		/// Slots per pool: slots below it are static lights, the rest dynamic.
+@@ -41,28 +51,46 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
+ 
+ 		public void Execute(int startIndex, int count)
+ 		{
+-			var slot = 0;
++			var segment = 0;
+ 			for (var i = startIndex; i < startIndex + count; i++)
+ 			{
+-				while (i >= Slots[slot].x + Slots[slot].y)
+-					slot++;
++				while (i >= Classes[segment].x + Classes[segment].y)
++					segment++;
+ 
+-				var layout = Slots[slot];
++				var layout = Classes[segment];
+ 				var local = i - layout.x;
+-				var row = layout.z + SpotLightRecords.RowInSlot(local, layout.w);
++				var clipClass = layout.w;
++				var dynamic = segment / ClassesPerSlot >= SlotsPerPool;
+ 				var index = (int)Indices[i];
+-				var dynamic = slot >= SlotsPerPool;
++				var row = layout.z + SpotLightRecords.LightRow(clipClass, local);
+ 
+ 				Records[row] = dynamic ? DynamicTransforms[index] : StaticTransforms[index];
+ 				Records[row + 1] = dynamic ? DynamicLights[index] : StaticLights[index];
+ 
+-				if (local < layout.w)
++				var perBlock = SpotLightRecords.LightsPerBlock(clipClass);
++				if (SpotLightRecords.ReferenceBits(clipClass) == 0 || local % perBlock != 0)
+ 					continue;
+ 
+-				var references = dynamic ? DynamicReferences : StaticReferences;
++				var inBlock = math.min(perBlock, layout.y - local);
++				Records[layout.z + SpotLightRecords.BlockRow(clipClass, local)] = BlockReferences(clipClass, i, inBlock, dynamic);
++			}
++		}
++
++		/// <summary>
++		/// The references row of the block whose first light is at <paramref name="first"/> in the draw layout.
++		/// </summary>
++		private uint4 BlockReferences(int clipClass, int first, int inBlock, bool dynamic)
++		{
++			var references = dynamic ? DynamicReferences : StaticReferences;
++			var row = SpotLightRecords.NoReferences;
++			for (var k = 0; k < inBlock; k++)
++			{
++				var index = (int)Indices[first + k];
+ 				var packed = index < references.Length ? references[index] : new uint2(uint.MaxValue, uint.MaxValue);
+-				Records[row + 2] = new uint4(packed, 0u, 0u);
++				row = SpotLightRecords.WithReferences(clipClass, row, k, packed);
+ 			}
++
++			return row;
+ 		}
+ 	}
+ }
+diff --git a/Fuluma/Assets/root/Runtime/Rendering/Culling/SpotLightRecords.cs b/Fuluma/Assets/root/Runtime/Rendering/Culling/SpotLightRecords.cs
+index d50daaa..02fcd80 100644
+--- a/Fuluma/Assets/root/Runtime/Rendering/Culling/SpotLightRecords.cs
++++ b/Fuluma/Assets/root/Runtime/Rendering/Culling/SpotLightRecords.cs
+@@ -1,3 +1,5 @@
++using Unity.Mathematics;
++
+ namespace Saesentsessis.Fuluma.Rendering.Culling
+ {
+ 	/// <summary>
+@@ -5,21 +7,19 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
+ 	/// <c>Shaders/Analytical/SpotLight/FulumaSpotLightStorage.hlsl</c>). A row is a <c>float4</c> (16 B).
+ 	/// </summary>
+ 	/// <remarks>
+-	/// Records follow the culler's compact draw layout, slot by slot. In a slot, the lights drawn without clip boxes come
+-	/// first at <see cref="PlainRows"/> each (transform, light data), the rest at <see cref="ClipRows"/> each (plus the box
+-	/// references and 8 B of padding): the same stride the shader variant drawing them reads.
++	/// <b>L3</b> (<c>docs/dev/GpuBufferTypes.md</c>, section 4a): records follow the culler's compact draw layout, slot by
++	/// slot, and inside a slot clip class by clip class (each class is its own draw and shader variant). A light takes two
++	/// rows (transform, light data). Its box references take only the bits its class needs (none, 16, 32 or 64), shared
++	/// by a block of <see cref="LightsPerBlock"/> lights: one references row, then the block's lights. A draw always
++	/// starts at a block, so the shader finds a light's rows from its instance index alone. A class's last block may be
++	/// partial: its references row is followed by fewer lights.
+ 	/// </remarks>
+ 	internal static class SpotLightRecords
+ 	{
+ 		/// <summary>
+-		/// Rows per light drawn by the plain variant: transform, light data.
++		/// Rows per light: transform, light data.
+ 		/// </summary>
+-		public const int PlainRows = 2;
+-
+-		/// <summary>
+-		/// Rows per light drawn by a clip box variant: transform, light data, box references.
+-		/// </summary>
+-		public const int ClipRows = 3;
++		public const int LightRows = 2;
+ 
+ 		/// <summary>
+ 		/// Rows per clip box in the table: the world-to-box matrix's three rows.
+@@ -28,16 +28,128 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
+ 
+ 		public const int RowBytes = 16;
+ 
++		/// <summary>
++		/// Bits of one references row.
++		/// </summary>
++		public const int ReferenceRowBits = RowBytes * 8;
++
++		/// <summary>
++		/// A references row with every reference unused.
++		/// </summary>
++		public static uint4 NoReferences => new(uint.MaxValue);
++
+ 		/// <summary>
+ 		/// Boxes one table window holds (341 for 16 KB, 1365 for 64 KB): the shader declares this many rows' worth.
+ 		/// </summary>
+ 		public static int BoxCapacity(int windowRows) => windowRows / BoxRows;
+ 
+ 		/// <summary>
+-		/// Row of a slot's <paramref name="local"/>-th light, its first <paramref name="plainCount"/> lights taking
+-		/// <see cref="PlainRows"/> rows and the rest <see cref="ClipRows"/>.
++		/// The four 16-bit references (<c>x</c>: slots 0-1, <c>y</c>: slots 2-3) of the <paramref name="local"/>-th light
++		/// of its block in a references row of <paramref name="clipClass"/>; the slots its class doesn't store are unused.
++		/// </summary>
++		public static uint2 ReferencesAt(int clipClass, uint4 row, int local)
++		{
++			switch (ReferenceBits(clipClass))
++			{
++				case 16:
++					var word = row[local >> 1] >> ((local & 1) * 16);
++					return new uint2((word & 0xFFFFu) | 0xFFFF0000u, uint.MaxValue);
++				case 32:
++					return new uint2(row[local], uint.MaxValue);
++				case 64:
++					return new uint2(row[local * 2], row[local * 2 + 1]);
++				default:
++					return new uint2(uint.MaxValue, uint.MaxValue);
++			}
++		}
++
++		/// <summary>
++		/// <paramref name="row"/> with the <paramref name="local"/>-th light's references set to the ones its class stores
++		/// of <paramref name="references"/> (packed from slot 0).
++		/// </summary>
++		public static uint4 WithReferences(int clipClass, uint4 row, int local, uint2 references)
++		{
++			switch (ReferenceBits(clipClass))
++			{
++				case 16:
++					var shift = (local & 1) * 16;
++					var index = local >> 1;
++					row[index] = (row[index] & ~(0xFFFFu << shift)) | ((references.x & 0xFFFFu) << shift);
++					break;
++				case 32:
++					row[local] = references.x;
++					break;
++				case 64:
++					row[local * 2] = references.x;
++					row[local * 2 + 1] = references.y;
++					break;
++			}
++
++			return row;
++		}
++
++		/// <summary>
++		/// Bits of box references a light of <paramref name="clipClass"/> needs: none without boxes, one 16-bit reference
++		/// for one box, two for the two-box classes, all four for the general class.
++		/// </summary>
++		public static int ReferenceBits(int clipClass) => clipClass switch
++		{
++			SpotLightClipClassJob.NoBoxes => 0,
++			SpotLightClipClassJob.OneBox => 16,
++			SpotLightClipClassJob.General => 64,
++			_ => 32
++		};
++
++		/// <summary>
++		/// Lights sharing one references row: 8, 4 or 2; 1 without references (a block is then one light).
++		/// </summary>
++		public static int LightsPerBlock(int clipClass)
++		{
++			var bits = ReferenceBits(clipClass);
++			return bits == 0 ? 1 : ReferenceRowBits / bits;
++		}
++
++		/// <summary>
++		/// Rows of a full block: its references row (if the class has references) and its lights.
++		/// </summary>
++		public static int BlockRows(int clipClass)
++			=> LightsPerBlock(clipClass) * LightRows + (ReferenceBits(clipClass) == 0 ? 0 : 1);
++
++		/// <summary>
++		/// Rows of <paramref name="count"/> lights of <paramref name="clipClass"/>, the last block partial.
++		/// </summary>
++		public static int ClassRows(int clipClass, int count)
++		{
++			if (ReferenceBits(clipClass) == 0)
++				return count * LightRows;
++
++			var perBlock = LightsPerBlock(clipClass);
++			var full = count / perBlock;
++			var rest = count - full * perBlock;
++			return full * BlockRows(clipClass) + (rest > 0 ? 1 + rest * LightRows : 0);
++		}
++
++		/// <summary>
++		/// Row of the <paramref name="local"/>-th light's transform from its class's first row (its light data follows).
++		/// </summary>
++		public static int LightRow(int clipClass, int local)
++		{
++			if (ReferenceBits(clipClass) == 0)
++				return local * LightRows;
++
++			var perBlock = LightsPerBlock(clipClass);
++			var block = local / perBlock;
++			return block * BlockRows(clipClass) + 1 + (local - block * perBlock) * LightRows;
++		}
++
++		/// <summary>
++		/// Row of the block holding the <paramref name="local"/>-th light, from its class's first row: its references row,
++		/// or its transform without references. Draws start here.
+ 		/// </summary>
+-		public static int RowInSlot(int local, int plainCount)
+-			=> local < plainCount ? local * PlainRows : plainCount * PlainRows + (local - plainCount) * ClipRows;
++		public static int BlockRow(int clipClass, int local)
++		{
++			var perBlock = LightsPerBlock(clipClass);
++			return local / perBlock * BlockRows(clipClass);
++		}
+ 	}
+ }
+diff --git a/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaSpotLightRenderPass.cs b/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaSpotLightRenderPass.cs
+index 6538ead..ec96d36 100644
+--- a/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaSpotLightRenderPass.cs
++++ b/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaSpotLightRenderPass.cs
+@@ -321,10 +321,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 			data.Properties.SetVector(ProxyShapeId, data.LodShapes[lod]);
+ 			if (data.Mirror.ConstantBuffers)
+ 			{
+-				var rows = data.ClipClasses && clipClass != SpotLightClipClassJob.NoBoxes
+-					? SpotLightRecords.ClipRows
+-					: SpotLightRecords.PlainRows;
+-				DrawLightWindows(cmd, data, material, shaderPass, lod, start, count, rows);
++				DrawLightWindows(cmd, data, material, shaderPass, lod, start, count,
++					data.ClipClasses ? clipClass : SpotLightClipClassJob.NoBoxes);
+ 				return;
+ 			}
+ 
+@@ -344,20 +342,23 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 
+ 		/// <summary>
+ 		/// Constant-buffer path: the lights <paramref name="start"/>..+<paramref name="count"/> (one clip class of one
+-		/// region, <paramref name="rowsPerLight"/> record rows each) as one draw per window. A window starts at the first
+-		/// light's row rounded down to the device's offset alignment; the shader starts reading at the remaining rows
+-		/// (_FulumaVisibleOffset) and the draw takes as many lights as fit before the window ends.
++		/// region, in blocks of <see cref="SpotLightRecords.LightsPerBlock"/> lights) as one draw per window. A window starts
++		/// at the first block's row rounded down to the device's offset alignment; the shader starts reading at the
++		/// remaining rows (_FulumaVisibleOffset) and the draw takes as many whole blocks as fit before the window ends, so
++		/// the next draw starts at a block too.
+ 		/// </summary>
+ 		private static void DrawLightWindows<TCommands>(TCommands cmd, DrawPassData data, Material material, int shaderPass,
+-			int lod, int start, int count, int rowsPerLight) where TCommands : struct, IDrawCommands
++			int lod, int start, int count, int clipClass) where TCommands : struct, IDrawCommands
+ 		{
+ 			var culler = data.Culler;
+ 			var properties = data.Properties;
++			var blockRows = SpotLightRecords.BlockRows(clipClass);
++			var perBlock = SpotLightRecords.LightsPerBlock(clipClass);
+ 
+ 			while (count > 0)
+ 			{
+-				var window = data.ConstantWindows.Window(culler.RecordRow(start), rowsPerLight);
+-				var lights = math.min(count, window.ItemCount);
++				var window = data.ConstantWindows.Window(culler.RecordRow(start), blockRows);
++				var lights = math.min(count, window.ItemCount * perBlock);
+ 
+ 				// Only an offset alignment close to the window's size could leave no room for a light; stop rather than
+ 				// loop (no device reports one).
+diff --git a/Fuluma/Assets/root/Shaders/Analytical/SpotLight/FulumaSpotLightStorage.hlsl b/Fuluma/Assets/root/Shaders/Analytical/SpotLight/FulumaSpotLightStorage.hlsl
+index 5137fb7..55fc1df 100644
+--- a/Fuluma/Assets/root/Shaders/Analytical/SpotLight/FulumaSpotLightStorage.hlsl
++++ b/Fuluma/Assets/root/Shaders/Analytical/SpotLight/FulumaSpotLightStorage.hlsl
+@@ -16,9 +16,11 @@
+ // ---------------------------------------------------------------------------------------------------------------------
+ // Constant buffers: the drawn lights' records, gathered in draw order (SpotLightCuller), bound per draw as a window of
+ // FULUMA_CONSTANT_WINDOW_ROWS rows at an aligned offset; _FulumaVisibleOffset is the draw's first record row inside it.
+-// Rows are float4 read as bits: transform (position, packed direction), light data, and for the clip variants the box
+-// references (x: slots 0-1, y: slots 2-3) with 8 B of padding. Clip boxes: the camera's table of the boxes its visible
+-// lights use (3 rows each), references rewritten to table indices. Layouts: Runtime/Rendering/Culling/SpotLightRecords.cs.
++// Rows are float4 read as bits. Each light has two rows: transform (position, packed direction) and light data. The clip
++// variants share one references row per block of lights (layout L3): 16-bit references for one box (8 lights per
++// block), 32 bits for the two-box classes (4), 64 for the general class (2); the block's lights follow it, and draws
++// start at a block. Clip boxes: the camera's table of the boxes its visible lights use (3 rows each), references
++// rewritten to table indices. Layouts: Runtime/Rendering/Culling/SpotLightRecords.cs.
+ 
+ #if defined(_FULUMA_CONSTANT_BUFFERS_LARGE)
+ #define FULUMA_CONSTANT_WINDOW_ROWS 4096    // 64 KB, where the device binds that much
+@@ -26,10 +28,20 @@
+ #define FULUMA_CONSTANT_WINDOW_ROWS 1024    // 16 KB, every device
+ #endif
+ 
+-#if defined(FULUMA_CLIPPING)
+-#define FULUMA_RECORD_ROWS 3
++// Bits of box references per light, as the clip class this variant draws needs.
++#if defined(_FULUMA_CLIP_BOX_SINGLE)
++#define FULUMA_REFERENCE_BITS 16
++#elif defined(_FULUMA_CLIP_BOX_PAIR) || defined(_FULUMA_CLIP_BOX_UNION) || defined(_FULUMA_CLIP_BOX_EXCLUDE)
++#define FULUMA_REFERENCE_BITS 32
++#elif defined(_FULUMA_CLIP_BOXES)
++#define FULUMA_REFERENCE_BITS 64
+ #else
+-#define FULUMA_RECORD_ROWS 2
++#define FULUMA_REFERENCE_BITS 0
++#endif
++
++#if FULUMA_REFERENCE_BITS > 0
++#define FULUMA_LIGHTS_PER_BLOCK (128 / FULUMA_REFERENCE_BITS)
++#define FULUMA_BLOCK_ROWS (FULUMA_LIGHTS_PER_BLOCK * 2 + 1)
+ #endif
+ 
+ CBUFFER_START(FulumaSpotLightRecords)
+@@ -69,13 +81,38 @@ StructuredBuffer<uint2> _FulumaSpotClipBoxReferences;
+ // ---------------------------------------------------------------------------------------------------------------------
+ // Loaders
+ 
++#if defined(FULUMA_CONSTANT_BUFFERS) && FULUMA_REFERENCE_BITS > 0
++// The inBlock-th light's references in its block's references row, as four 16-bit slots (x: 0-1, y: 2-3), the slots
++// its class doesn't store unused. Selects rather than a dynamic component index, which some GLES compilers handle poorly.
++uint2 FulumaBlockReferences(uint4 row, uint inBlock)
++{
++#if FULUMA_REFERENCE_BITS == 16
++    uint pair = inBlock < 2 ? row.x : inBlock < 4 ? row.y : inBlock < 6 ? row.z : row.w;
++    uint reference = (pair >> ((inBlock & 1u) * 16u)) & 0xFFFFu;
++    return uint2(reference | 0xFFFF0000u, 0xFFFFFFFFu);
++#elif FULUMA_REFERENCE_BITS == 32
++    uint references = inBlock == 0 ? row.x : inBlock == 1 ? row.y : inBlock == 2 ? row.z : row.w;
++    return uint2(references, 0xFFFFFFFFu);
++#else
++    return inBlock == 0 ? row.xy : row.zw;
++#endif
++}
++#endif
++
+ // The instance's light: its packed transform and data, and its clip box references (four 16-bit slots: 15-bit box
+ // index + Subtract bit, 0xFFFF unused; clip box variants only, every slot unused otherwise).
+ void FulumaLoadDrawLight(uint instanceID, out FulumaPackedTransformData transform, out FulumaPackedSpotLightData data,
+     out uint2 clipBoxReferences)
+ {
+ #if defined(FULUMA_CONSTANT_BUFFERS)
+-    uint row = _FulumaVisibleOffset + instanceID * FULUMA_RECORD_ROWS;
++#if FULUMA_REFERENCE_BITS > 0
++    uint block = instanceID / FULUMA_LIGHTS_PER_BLOCK;
++    uint inBlock = instanceID - block * FULUMA_LIGHTS_PER_BLOCK;
++    uint blockRow = _FulumaVisibleOffset + block * FULUMA_BLOCK_ROWS;
++    uint row = blockRow + 1 + inBlock * 2;
++#else
++    uint row = _FulumaVisibleOffset + instanceID * 2;
++#endif
+     float4 transformRow = _FulumaSpotLightRecords[row];
+     uint4 dataRow = asuint(_FulumaSpotLightRecords[row + 1]);
+ 
+@@ -86,8 +123,8 @@ void FulumaLoadDrawLight(uint instanceID, out FulumaPackedTransformData transfor
+     data.cosOuter = asfloat(dataRow.z);
+     data.packedHalves = dataRow.w;
+ 
+-#if defined(FULUMA_CLIPPING)
+-    clipBoxReferences = asuint(_FulumaSpotLightRecords[row + 2].xy);
++#if FULUMA_REFERENCE_BITS > 0
++    clipBoxReferences = FulumaBlockReferences(asuint(_FulumaSpotLightRecords[blockRow]), inBlock);
+ #else
+     clipBoxReferences = uint2(0xFFFFFFFFu, 0xFFFFFFFFu);
+ #endif

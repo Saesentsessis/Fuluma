@@ -98,14 +98,14 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_targetSize = new Vector2Int(width, height);
 
 			var light = LowResDescriptor(camera, width, height);
-			light.graphicsFormat = _lightFormat;
+			light.graphicsFormat = LightFormat(camera.graphicsFormat);
 			Reallocate(ref _lightTarget, light, FilterMode.Bilinear, "_FulumaLightBuffer");
 
 			if (withDepth == false)
 				return;
 
 			var rawDepth = LowResDescriptor(camera, width, height);
-			rawDepth.graphicsFormat = _rawDepthFormat;
+			rawDepth.graphicsFormat = RawDepthFormat;
 			Reallocate(ref _rawDepthTarget, rawDepth, FilterMode.Point, "_FulumaLowResDepth");
 
 			var depth = LowResDescriptor(camera, width, height);

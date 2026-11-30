@@ -1,0 +1,155 @@
+using Unity.Mathematics;
+
+namespace Saesentsessis.Fuluma.Rendering.Culling
+{
+	/// <summary>
+	/// Layout of the light records and the clip box table the constant-buffer path uploads (GPU side:
+	/// <c>Shaders/Analytical/SpotLight/FulumaSpotLightStorage.hlsl</c>). A row is a <c>float4</c> (16 B).
+	/// </summary>
+	/// <remarks>
+	/// <b>L3</b> (<c>docs/dev/GpuBufferTypes.md</c>, section 4a): records follow the culler's compact draw layout, slot by
+	/// slot, and inside a slot clip class by clip class (each class is its own draw and shader variant). A light takes two
+	/// rows (transform, light data). Its box references take only the bits its class needs (none, 16, 32 or 64), shared
+	/// by a block of <see cref="LightsPerBlock"/> lights: one references row, then the block's lights. A draw always
+	/// starts at a block, so the shader finds a light's rows from its instance index alone. A class's last block may be
+	/// partial: its references row is followed by fewer lights.
+	/// </remarks>
+	internal static class SpotLightRecords
+	{
+		/// <summary>
+		/// Rows per light: transform, light data.
+		/// </summary>
+		public const int LightRows = 2;
+
+		/// <summary>
+		/// Rows per clip box in the table: the world-to-box matrix's three rows.
+		/// </summary>
+		public const int BoxRows = 3;
+
+		public const int RowBytes = 16;
+
+		/// <summary>
+		/// Bits of one references row.
+		/// </summary>
+		public const int ReferenceRowBits = RowBytes * 8;
+
+		/// <summary>
+		/// A references row with every reference unused.
+		/// </summary>
+		public static uint4 NoReferences => new(uint.MaxValue);
+
+		/// <summary>
+		/// Boxes one table window holds (341 for 16 KB, 1365 for 64 KB): the shader declares this many rows' worth.
+		/// </summary>
+		public static int BoxCapacity(int windowRows) => windowRows / BoxRows;
+
+		/// <summary>
+		/// The four 16-bit references (<c>x</c>: slots 0-1, <c>y</c>: slots 2-3) of the <paramref name="local"/>-th light
+		/// of its block in a references row of <paramref name="clipClass"/>; the slots its class doesn't store are unused.
+		/// </summary>
+		public static uint2 ReferencesAt(int clipClass, uint4 row, int local)
+		{
+			switch (ReferenceBits(clipClass))
+			{
+				case 16:
+					var word = row[local >> 1] >> ((local & 1) * 16);
+					return new uint2((word & 0xFFFFu) | 0xFFFF0000u, uint.MaxValue);
+				case 32:
+					return new uint2(row[local], uint.MaxValue);
+				case 64:
+					return new uint2(row[local * 2], row[local * 2 + 1]);
+				default:
+					return new uint2(uint.MaxValue, uint.MaxValue);
+			}
+		}
+
+		/// <summary>
+		/// <paramref name="row"/> with the <paramref name="local"/>-th light's references set to the ones its class stores
+		/// of <paramref name="references"/> (packed from slot 0).
+		/// </summary>
+		public static uint4 WithReferences(int clipClass, uint4 row, int local, uint2 references)
+		{
+			switch (ReferenceBits(clipClass))
+			{
+				case 16:
+					var shift = (local & 1) * 16;
+					var index = local >> 1;
+					row[index] = (row[index] & ~(0xFFFFu << shift)) | ((references.x & 0xFFFFu) << shift);
+					break;
+				case 32:
+					row[local] = references.x;
+					break;
+				case 64:
+					row[local * 2] = references.x;
+					row[local * 2 + 1] = references.y;
+					break;
+			}
+
+			return row;
+		}
+
+		/// <summary>
+		/// Bits of box references a light of <paramref name="clipClass"/> needs: none without boxes, one 16-bit reference
+		/// for one box, two for the two-box classes, all four for the general class.
+		/// </summary>
+		public static int ReferenceBits(int clipClass) => clipClass switch
+		{
+			SpotLightClipClassJob.NoBoxes => 0,
+			SpotLightClipClassJob.OneBox => 16,
+			SpotLightClipClassJob.General => 64,
+			_ => 32
+		};
+
+		/// <summary>
+		/// Lights sharing one references row: 8, 4 or 2; 1 without references (a block is then one light).
+		/// </summary>
+		public static int LightsPerBlock(int clipClass)
+		{
+			var bits = ReferenceBits(clipClass);
+			return bits == 0 ? 1 : ReferenceRowBits / bits;
+		}
+
+		/// <summary>
+		/// Rows of a full block: its references row (if the class has references) and its lights.
+		/// </summary>
+		public static int BlockRows(int clipClass)
+			=> LightsPerBlock(clipClass) * LightRows + (ReferenceBits(clipClass) == 0 ? 0 : 1);
+
+		/// <summary>
+		/// Rows of <paramref name="count"/> lights of <paramref name="clipClass"/>, the last block partial.
+		/// </summary>
+		public static int ClassRows(int clipClass, int count)
+		{
+			if (ReferenceBits(clipClass) == 0)
+				return count * LightRows;
+
+			var perBlock = LightsPerBlock(clipClass);
+			var full = count / perBlock;
+			var rest = count - full * perBlock;
+			return full * BlockRows(clipClass) + (rest > 0 ? 1 + rest * LightRows : 0);
+		}
+
+		/// <summary>
+		/// Row of the <paramref name="local"/>-th light's transform from its class's first row (its light data follows).
+		/// </summary>
+		public static int LightRow(int clipClass, int local)
+		{
+			if (ReferenceBits(clipClass) == 0)
+				return local * LightRows;
+
+			var perBlock = LightsPerBlock(clipClass);
+			var block = local / perBlock;
+			return block * BlockRows(clipClass) + 1 + (local - block * perBlock) * LightRows;
+		}
+
+		/// <summary>
+		/// Row of the block holding the <paramref name="local"/>-th light, from its class's first row: its references row,
+		/// or its transform without references. Draws start here.
+		/// </summary>
+		public static int BlockRow(int clipClass, int local)
+		{
+			var perBlock = LightsPerBlock(clipClass);
+			return local / perBlock * BlockRows(clipClass);
+		}
+	}
+}

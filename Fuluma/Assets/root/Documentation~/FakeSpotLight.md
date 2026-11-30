@@ -15,6 +15,13 @@ the selected light shows its cone with handles for the range (the dot on the axi
 (the dots on the cap). The inspector starts with a status box saying where the light is registered and which
 renderers draw it.
 
+> [!NOTE]
+> **Scale is ignored.** A light uses its Transform's position and rotation only; scaling the GameObject doesn't
+> resize the cone (use Range and the angles). Clip boxes, by contrast, follow their Transform's scale.
+
+> [!NOTE]
+> **Prefab assets** don't register; their instances do, once enabled in a scene.
+
 The glow's brightness is the product of **Intensity**, the color's alpha and the render feature's **Light
 Intensity**; all three scale it linearly. The glow fades with distance from the apex and is zero at **Range**.
 
@@ -31,6 +38,10 @@ For a fake light that follows an existing Unity spot `Light`, use [Fake Light (L
 | Override Store               | Light store to register the light in. Empty: the default store (`LightStore.Default`).                                                                                                                                                                                                                                    | None           | Any Light Store | Re-registers the light            |
 | Sync Transform               | On: the light follows its Transform every frame (dynamic). Off: it is static and moves only when `ApplyTransform()` is called. See [Static vs Dynamic Lights](../README.md#static-vs-dynamic-lights).                                                                                                                     | Off            |                 | Re-registers the light (new pool) |
 | Clip Boxes                   | Four slots, each a clip box and its role (Keep or Subtract). An empty box leaves the slot unused. The inspector explains under a slot why its box has no effect (another store, disabled, already used). See [Clip Boxes](../README.md#clip-boxes).                                                                       | All unused     | 4 slots         | Immediate                         |
+
+> [!IMPORTANT]
+> **Static by default.** With Sync Transform off, moving the GameObject from code doesn't move the light until
+> `ApplyTransform()` is called. Edits in the Inspector and Scene view apply automatically.
 
 ## Scripting
 
@@ -55,11 +66,3 @@ public static void SetFade(FakeSpotLight light, float visibility)
     light.Data = data; // Pushed to the store immediately.
 }
 ```
-
-## Notes
-
-- **Static by default.** With Sync Transform off, moving the GameObject from code doesn't move the light until
-  `ApplyTransform()` is called. Edits in the Inspector and Scene view apply automatically.
-- **Scale is ignored.** A light uses its Transform's position and rotation only; scaling the GameObject doesn't
-  resize the cone (use Range and the angles). Clip boxes, by contrast, follow their Transform's scale.
-- **Prefab assets** don't register; their instances do, once enabled in a scene.

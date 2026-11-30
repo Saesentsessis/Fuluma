@@ -507,6 +507,55 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		}
 
 		[Test]
+		public void Culling_DrawRanges_AreBackToBack_AndUploadedTogether([Values(MaxLights, 25)] int maxLights,
+			[Values(false, true)] bool splitLargeLights)
+		{
+			// Lights from right at the camera (inside pass) to far away (coarse LODs), large and small ones.
+			for (var i = 0; i < 90; i++)
+				_store.AddSpotLight(new Placement
+				{
+					Position = new Vector3((i % 5 - 2) * 0.7f, 0f, 0.5f + i * 1.3f),
+					Rotation = Quaternion.LookRotation(Vector3.right)
+				}, SpotLightData.Default);
+
+			var largeScreenSize = splitLargeLights ? LightBufferScaling.DefaultLargeLightScreenSize : 0f;
+			_culler.Schedule(_store, CullingCamera(largeScreenSize), _store.StaticSpotLightCount, 0);
+			_culler.Complete(maxLights);
+
+			// Slot order: inside, the LODs, the large LODs; every range starts where the previous one ends.
+			var ranges = new List<RangeInt> { _culler.InsideDraw(LightTransformMode.Static) };
+			for (var lod = 0; lod < _culler.LodCount; lod++)
+				ranges.Add(_culler.OutsideDraw(LightTransformMode.Static, lod));
+			for (var lod = 0; lod < _culler.LodCount; lod++)
+				ranges.Add(_culler.LargeDraw(LightTransformMode.Static, lod));
+
+			var expected = new List<uint>();
+			var next = 0;
+			foreach (var range in ranges)
+			{
+				if (range.length == 0)
+					continue;
+
+				Assert.AreEqual(next, range.start, "Draw ranges are back to back.");
+				next = range.end;
+				expected.AddRange(_culler.GetIndices(range));
+			}
+
+			Assert.AreEqual(_culler.Visible, next);
+			Assert.AreEqual(_culler.Visible, expected.Distinct().Count(), "No light is listed twice.");
+			Assert.Greater(ranges.Count(range => range.length > 0), 2, "The scene should fill several buckets.");
+			if (maxLights < MaxLights)
+				Assert.Greater(_culler.Dropped, 0);
+
+			GpuRequirement.IgnoreWithoutGraphicsDevice();
+			_culler.Upload();
+			Assert.AreEqual(math.ceilpow2(math.max(_culler.Visible, 64)), _culler.Buffer.count, "Sized for the visible lights.");
+			var uploaded = new uint[_culler.Visible];
+			_culler.Buffer.GetData(uploaded, 0, 0, uploaded.Length);
+			CollectionAssert.AreEqual(expected, uploaded);
+		}
+
+		[Test]
 		public void Culling_FastJob_MatchesTheLodJobWithOneLod([Values(false, true)] bool orthographic)
 		{
 			_camera.orthographic = orthographic;
@@ -674,11 +723,16 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			TestContext.WriteLine($"BENCHMARK culling {count} lights ({scene}), single thread: {Percentiles(samples)} " +
 			                      $"({Median(samples) * 1e6 / count:F1} ns per light)");
 
-			// Main-thread cost of uploading the visible indices (SetData), when there is a graphics device.
+			// Main-thread cost of uploading the visible indices (compacting them, then SetData), when there is a graphics
+			// device. Complete again first: an upload compacts once per Complete.
 			if (GpuRequirement.HasGraphicsDevice == false)
 				return;
 
-			samples = TimeMilliseconds(_culler.Upload, warmUp: 1);
+			samples = TimeMilliseconds(() =>
+			{
+				_culler.Complete(MaxLights);
+				_culler.Upload();
+			}, warmUp: 1);
 			TestContext.WriteLine($"BENCHMARK upload of {_culler.Visible} visible indices ({SystemInfo.graphicsDeviceType}): " +
 			                      $"{Percentiles(samples)}");
 		}

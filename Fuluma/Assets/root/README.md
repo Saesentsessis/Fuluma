@@ -367,7 +367,7 @@ and, for Wide Cone Precision, on a desktop GPU; values on other hardware and in 
 
 ### Shader Variant Stripping
 
-Fuluma's shaders have many keyword variants (1440 for the spot light shader). Player builds include only the ones you
+Fuluma's shaders have many keyword variants (4320 for the spot light shader). Player builds include only the ones you
 need, chosen on **Project Settings > Fuluma**:
 
 - **Mode**
@@ -383,9 +383,16 @@ need, chosen on **Project Settings > Fuluma**:
   Console gets one summary line per shader and `Logs/ShaderStripping/com.saesentsessis.fuluma.json` a full report.
 
 A feature that reads scene depth keeps both depth paths (full resolution and the downsampled buffer), so changing
-**Light Buffer Scale** at runtime still works in builds. If a build draws with a stripped variant, Unity falls back to
-another one (and logs an error in development builds). After changing these settings, rebuild asset bundles cleanly:
-the change doesn't alter their hashes.
+**Light Buffer Scale** at runtime still works in builds. Each graphics API keeps only the GPU buffer types its devices
+can pick for the feature's **GPU Buffer Type**. With Auto: structured buffers on Direct3D 12 and Metal, structured and
+64 KB constant buffers on Direct3D 11, constant buffers on WebGL and OpenGL Core, and all three on Vulkan, OpenGL ES and
+consoles, where devices differ. If a build draws with a stripped variant, Unity falls back to another one (and logs an
+error in development builds). After changing these settings, rebuild asset bundles cleanly: the change doesn't alter
+their hashes.
+
+> [!WARNING]
+> A Custom selection can strip a GPU buffer type that some device picks, which then draws wrong or no glow. Player builds
+> log a warning for each such buffer type, graphics API and feature.
 
 ![Project Settings > Fuluma in Automatic mode, with the preview of the kept variants](https://raw.githubusercontent.com/Saesentsessis/Fuluma/main/resources/images/FulumaProjectSettings.png)
 
@@ -432,19 +439,23 @@ that Unity version's URP doesn't offer the render path to renderer features.
 
 ### Platforms
 
-| Platform                                      | Status                  |
-|-----------------------------------------------|-------------------------|
-| Windows, Direct3D 12 (Editor and player)      | Verified                |
-| Windows, Direct3D 11 (Editor)                 | Verified                |
-| Android, Vulkan (Mali-G52, Mali-G77)          | Verified                |
-| Web, WebGPU (Chrome on Windows, Unity 6000.0) | Verified                |
-| Android, OpenGL ES 3.x                        | Not supported (planned) |
-| iOS and macOS, Metal                          | Untested                |
-| Consoles                                      | Untested                |
+| Platform                                      | Status   |
+|-----------------------------------------------|----------|
+| Windows, Direct3D 12 (Editor and player)      | Verified |
+| Windows, Direct3D 11 (Editor)                 | Verified |
+| Android, Vulkan (Mali-G52, Mali-G77)          | Verified |
+| Android, OpenGL ES 3.2 (Mali-G52, Mali-G77)   | Verified |
+| Android, OpenGL ES 3.0, 3.1                   | Expected |
+| Web, WebGPU (Chrome on Windows, Unity 6000.0) | Verified |
+| Web, WebGL 2 (Chromium, Unity 6000.0)         | Verified |
+| Desktop, OpenGL Core                          | Untested |
+| iOS and macOS, Metal                          | Untested |
+| Consoles                                      | Untested |
 
-Some OpenGL ES 3.x drivers, Mali's among them, give vertex shaders no structured buffers, which Fuluma needs (see
-[Hardware Requirements](#hardware-requirements)); there the render feature logs an error and draws nothing. A path
-through constant buffers is planned.
+On OpenGL ES, OpenGL Core and WebGL the light data reaches the shader through constant buffers (**GPU Buffer Type**
+Auto, as URP does for its own lights): many OpenGL ES drivers, Mali's among them, give vertex shaders no structured
+buffers. OpenGL ES 3.0 and 3.1 need GPU instancing, which Unity turns off on some older GPUs such as the Adreno 3xx:
+there the render feature logs an error and draws nothing (see [Hardware Requirements](#hardware-requirements)).
 
 ### Unity Versions
 
@@ -463,9 +474,16 @@ How the two render paths differ: [Render paths](https://github.com/Saesentsessis
 
 ## Hardware Requirements
 
-The GPU must support compute shaders and structured buffers in the vertex stage
-(`SystemInfo.supportsComputeShaders` and `SystemInfo.maxComputeBufferInputsVertex` of at least 1); without them the
-render feature logs an error and draws nothing.
+The GPU must support GPU instancing (`SystemInfo.supportsInstancing`) and one of the two ways the light data can reach
+the shader (the render feature's **GPU Buffer Type**):
+
+- structured buffers in the vertex stage, at least 5 (`SystemInfo.supportsComputeShaders` and
+  `SystemInfo.maxComputeBufferInputsVertex`);
+- or constant buffers bound at an offset, at least 16 KB (`SystemInfo.supportsSetConstantBuffer` and
+  `SystemInfo.maxConstantBufferSize`).
+
+Without them the render feature logs what's missing and draws nothing. The light buffer doesn't need float render
+targets: without them, its glow uses the camera's color format.
 
 As a practical floor, Fuluma is profiled on a budget phone with a Mali-G51 GPU (Honor 8X), Mali-G52 MC2 GPU
 (Xiaomi Redmi 15C) and on a Mali-G77 phone (Xiaomi 11T); on desktop, on an RTX 3060 with an i5-11400F.
@@ -480,7 +498,7 @@ As a practical floor, Fuluma is profiled on a budget phone with a Mali-G51 GPU (
 - [`com.unity.mathematics`](https://docs.unity3d.com/Packages/com.unity.mathematics@latest) **1.3.3** or newer
 - [`com.saesentsessis.unity-collections-specialized`](https://github.com/Saesentsessis/Unity-Collections-Specialized) **0.3.0** or newer
 - [`com.saesentsessis.unity-meshgen`](https://github.com/Saesentsessis/Unity-MeshGen) **0.2.0** or newer
-- [`com.saesentsessis.unity-shaderworks`](https://github.com/Saesentsessis/unity-shaderworks) **0.1.1** or newer
+- [`com.saesentsessis.unity-shaderworks`](https://github.com/Saesentsessis/unity-shaderworks) **0.2.0** or newer
 
 ## Installation
 
@@ -497,7 +515,7 @@ Or manually add the scoped registry to your `Packages/manifest.json`:
 ```json
 {
   "dependencies": {
-    "com.saesentsessis.fuluma": "0.2.0"
+    "com.saesentsessis.fuluma": "0.3.0"
   },
   "scopedRegistries": [
     {
@@ -517,7 +535,7 @@ Unity MeshGen and ShaderWorks).
 ### Method 2: Unity package installer
 
 1. Download the latest `.unitypackage` from [GitHub Releases page](https://github.com/Saesentsessis/Fuluma/releases).
-   - _Direct Link:_ [Fuluma-Installer.unitypackage](https://github.com/Saesentsessis/Fuluma/releases/download/0.2.0/Fuluma-Installer.unitypackage)
+   - _Direct Link:_ [Fuluma-Installer.unitypackage](https://github.com/Saesentsessis/Fuluma/releases/download/0.3.0/Fuluma-Installer.unitypackage)
 2. Import the downloaded package into your Unity project.
 3. The installer will automatically configure OpenUPM in your `manifest.json` file and install the package dependencies.
 
@@ -533,7 +551,7 @@ Unity MeshGen and ShaderWorks).
 You can specify exact release version of this package like this:
 
 ```
-https://github.com/Saesentsessis/Fuluma.git?path=Fuluma/Assets/root#0.2.0
+https://github.com/Saesentsessis/Fuluma.git?path=Fuluma/Assets/root#0.3.0
 ```
 
 Git dependencies of a git package are not resolved by Unity, so add the three dependency repositories first, the same
@@ -548,7 +566,7 @@ https://github.com/Saesentsessis/Unity-MeshGen.git?path=Unity-MeshGen/Assets/roo
 ```
 
 ```
-https://github.com/Saesentsessis/unity-shaderworks.git?path=unity-shaderworks/Assets/root#0.1.1
+https://github.com/Saesentsessis/unity-shaderworks.git?path=unity-shaderworks/Assets/root#0.2.0
 ```
 
 ## Upcoming Changes
@@ -556,7 +574,7 @@ https://github.com/Saesentsessis/unity-shaderworks.git?path=unity-shaderworks/As
 Rough sketches, not commitments — anything here may change shape or not ship at all.
 
 - [ ] **Fake point lights**, with `LinkedFakeLight` following Unity point lights too.
-- [ ] **OpenGL ES 3.x support**, reading light data through constant buffers or data-textures.
+- [ ] **Data textures**, for devices without constant buffer offsets.
 - [ ] **Per-light styling and more light models**, beyond the Scattering settings shared by every light of a feature.
 - [ ] **More shaping and clipping features** beyond oriented clip boxes.
 - [ ] **Samples**: showcase scenes for each feature, and the benchmark scene behind the performance numbers.

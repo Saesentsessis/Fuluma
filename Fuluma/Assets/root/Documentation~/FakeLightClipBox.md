@@ -18,6 +18,20 @@ the light's **Clip Boxes** slots, with a role:
 The role belongs to the light's slot, not to the box: one box can be a Keep box for one light and a Subtract box
 for another, for example a room that keeps its own lamp in and cuts out a neighbour's beam.
 
+> [!NOTE]
+> **No shadows.** A Subtract box removes the glow inside it, not behind it.
+
+> [!NOTE]
+> **Disabled and duplicate boxes.** A disabled box (or one on an inactive GameObject) is ignored until it is enabled
+> again. A box in two slots of one light counts once.
+
+> [!WARNING]
+> **Box limit with constant buffers** (the render feature's GPU Buffer Type Constant, or Auto on OpenGL ES 3, OpenGL
+> Core and WebGL): the lights a camera sees can use at most 341 distinct boxes, or 1,365 on devices that bind 64 KB
+> constant buffers. Lights whose boxes don't fit are not drawn (never drawn without their boxes), and a warning is
+> logged once. Share boxes between lights to stay far below it: one Keep box per room for all of its lamps, one Subtract
+> box per pillar. See [GPU Buffer Type](FulumaRenderFeature.md#properties).
+
 The box's shape is a **Center** and **Size** in its Transform's space, so it follows the Transform's position,
 rotation and scale. In the Scene view, a selected box shows a box handle to resize it; other boxes show a wire gizmo.
 The inspector starts with a status box saying where the box is registered and which renderers draw its store, with a
@@ -31,6 +45,18 @@ and costs.
 | Override Store | Light store to register the box in. Empty: the default store (`LightStore.Default`). Only lights in the same store can use it. | None             | Any Light Store | Re-registers the box |
 | Sync Transform | On: the box follows its Transform every frame (dynamic). Off: it is static and moves only when `ApplyTransform()` is called.   | Off              |                 | Re-registers the box |
 | Shape          | Center and size of the box in this Transform's space (rotation and scale apply).                                               | Center 0, size 1 | Any             | Immediate            |
+
+> [!IMPORTANT]
+> **Same store.** A light uses a box only when both are in the same store; the light's Clip Boxes slot warns
+> otherwise, and a warning is logged.
+
+> [!NOTE]
+> **Dynamic box cost.** Dynamic boxes are re-packed every frame, and every box of the store is then copied to the GPU
+> by a job: about 0.12 ms of main-thread time for 162 dynamic boxes on a Mali-G52 phone.
+
+> [!NOTE]
+> **Scale and shear apply.** Unlike lights, a box follows its Transform's full matrix: rotation, scale, and even the
+> shear a non-uniformly scaled parent introduces.
 
 ## Scripting
 
@@ -61,15 +87,3 @@ public static void ConfineToRoom(LightStore store, LightHandle lamp)
     store.SetClipBoxes(lamp, new[] { ClipBoxReference.Keep(room), ClipBoxReference.Subtract(pillar) });
 }
 ```
-
-## Notes
-
-- **Same store.** A light uses a box only when both are in the same store; the light's Clip Boxes slot warns
-  otherwise, and a warning is logged.
-- **Disabled and duplicate boxes.** A disabled box (or one on an inactive GameObject) is ignored until it is enabled
-  again. A box in two slots of one light counts once.
-- **Scale and shear apply.** Unlike lights, a box follows its Transform's full matrix: rotation, scale, and even the
-  shear a non-uniformly scaled parent introduces.
-- **Dynamic box cost.** Dynamic boxes are re-packed every frame, and every box of the store is then copied to the GPU
-  by a job: about 0.12 ms of main-thread time for 162 dynamic boxes on a Mali-G52 phone.
-- **No shadows.** A Subtract box removes the glow inside it, not behind it.
