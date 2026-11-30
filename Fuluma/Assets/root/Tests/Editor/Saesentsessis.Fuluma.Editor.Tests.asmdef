@@ -15,7 +15,8 @@
         "Saesentsessis.Shaders.Stripping.Editor",
         "Unity.Burst",
         "Saesentsessis.Rendering.Buffers",
-        "Saesentsessis.Rendering.Capabilities"
+        "Saesentsessis.Rendering.Capabilities",
+        "Saesentsessis.MeshGeneration.Runtime"
     ],
     "includePlatforms": [
         "Editor"
