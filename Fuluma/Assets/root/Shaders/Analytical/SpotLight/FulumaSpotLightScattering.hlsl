@@ -26,19 +26,13 @@
 // Removed alternatives (other sampling schemes, a reference raymarch, smooth-window and linear falloffs) are archived in
 // Assets/Archive/SpotLightSampling, with what was learned from each.
 
-// Source size as a fraction of the range: keeps 1 / d^2 finite at the apex.
-#define FULUMA_SOURCE_RADIUS 0.02
-
-// _FULUMA_POINT_LAMP: the closest a ray's line is taken to pass by the lamp, as a fraction of the range.
-#define FULUMA_POINT_LAMP_MIN_H 1.0e-4
+// FULUMA_SOURCE_RADIUS and FULUMA_POINT_LAMP_MIN_H: ../ShaderLibrary/FulumaLightCommon.hlsl.
 
 #if defined(_FULUMA_PHASE_HG)
-// Henyey-Greenstein relative to isotropic scattering (4 pi p), from the cosine of the scattering angle: with _FulumaPhase =
-// (1 - g^2, 1 + g^2, 2g), a / (b - m c)^1.5 (FulumaSpotLightRenderPass.PhaseConstants).
+// Henyey-Greenstein relative to isotropic scattering, with this material's constants (FulumaPhaseHG).
 float FulumaSpotPhase(float cosScatter)
 {
-    float r = rsqrt(_FulumaPhase.y - _FulumaPhase.z * cosScatter);
-    return _FulumaPhase.x * r * r * r;
+    return FulumaPhaseHG(cosScatter, _FulumaPhase.xyz);
 }
 #endif
 
@@ -319,18 +313,6 @@ float FulumaSpotFalloffProfile(float x)
     float w2 = w1 * w1;
     float primitive = w1 * (1.0 - w2 * (2.0 / 3.0) + w2 * w2 * 0.2);
     return w1 + x * x * ((8.0 / 15.0) - primitive);
-}
-
-// atan2(y, x) for y >= 0, in [0, pi]: odd polynomial on [0, 1] (max error ~1e-4 rad) and two reflections, without the
-// general atan2's sign handling.
-float FulumaAtan2NonNegativeY(float y, float x)
-{
-    float ax = abs(x);
-    float r = min(ax, y) * rcp(max(max(ax, y), 1.0e-30));
-    float r2 = r * r;
-    float p = r * (0.9998660 + r2 * (-0.3302995 + r2 * (0.1801410 + r2 * -0.0851330)));
-    p = y > ax ? HALF_PI - p : p;
-    return x < 0.0 ? PI - p : p;
 }
 
 // The segment [near, far]'s integral times H with one sample (near <= far). The caller scales it like

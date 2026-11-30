@@ -17,12 +17,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is inside or near always use LOD 0's quality. The built-in LODs and new descriptor assets stay Accurate.
 - Shader keyword `_FULUMA_ONE_SAMPLE` (the Fast variants). Automatic stripping keeps them only for features whose
   descriptor has a Fast LOD among the LODs it draws; Project Settings > Fuluma lists them as "Spot Light Quality".
+- **Fake point lights, in progress** (not drawn yet: no render pass, component or `LinkedFakeLight` support so far).
+  What exists:
+  - `FakeLightType.Point` and `PointLightData` (color, intensity, range). `LightStore`: `AddPointLight` (a position, or a
+    `Transform` to follow), `SetPointLight`, `SetPointLightPosition`, batched `SetPointLightPositions`,
+    `ClearPointLights`, `PointLightCount` / `StaticPointLightCount` / `DynamicPointLightCount`; `Contains`, `Remove`,
+    `SetClipBoxes`, `TryGetClipBoxes` and `Clear` accept point light handles.
+  - `PointLightProxyArrayDescriptor` (Create > Saesentsessis > Fuluma > Point Light Proxy Array Descriptor): up to 8
+    LODs, each a sphere mesh (`PointLightProxyMesh`: Octahedron with a resolution and mapping, or Banded with ring
+    resolutions), with a screen size and a `LightQuality`. Defaults: octahedron resolutions 3, 2, 1 and 0; without an
+    asset a built-in set of three. Each LOD's mesh is scaled exactly as far as its flat faces need to enclose the
+    light's sphere. The Inspector has the spot descriptor's LOD bar and shows only the chosen mesh's fields.
+  - Renderer feature setting **Point Light Buffer Size** (header Point Lights): initial GPU capacity in point lights,
+    with its memory readout.
+  - CPU culling of point lights (frustum, LOD by screen size, inside/outside pass, the light buffer's large-light split):
+    about 0.06-0.08 ms for 65536 lights with worker threads on a desktop CPU, 10-25% below spot lights.
+  - Shader `Hidden/Fuluma/Analytical/PointLight`. Isotropic scattering is integrated exactly in closed form (no samples,
+    so Accurate and Fast are the same); Henyey-Greenstein adds a 5-point (Accurate) or 3-point (Fast) estimate of its
+    deviation from isotropic. Shares the feature's Scattering settings, depth sources and near-plane fade with spot
+    lights. Clip boxes and OpenGL ES (constant buffers) come later.
+- Profiler marker `Fuluma.PointLights.CullingJob` (`FulumaProfiling.PointCullingJobName`).
 
 ### Changed
 
 - Spot light pixels without any glow (the ray misses the light's volume, or the scene hides it) are discarded
   instead of blending zero. No visual change; GPU cost unchanged within measurement noise on desktop and Mali.
 - Requires `com.saesentsessis.unity-meshgen` 0.3.0 (was 0.2.0): its sphere meshes build the point light proxies.
+- The proxy LOD quality enum is `LightQuality`, shared by every light type (it was `SpotLightQuality` before this
+  release; the shader stripping group keeps its name, "Spot Light Quality").
+- The store's GPU copy holds every light type (spot lights, point lights, clip boxes). Spot lights draw, upload and
+  cost the same as before.
 
 ## [0.3.0] - 2026-11-30
 

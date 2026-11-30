@@ -268,43 +268,6 @@ void FulumaGetViewRay(Varyings input, FulumaSpotLight light, float cosInner,
     }
 }
 
-// Distance along the ray to the first opaque surface.
-float FulumaSceneDistance(float2 positionCS, float3 rayDirection)
-{
-#if defined(_DEPTH_NONE)
-    // The feature's "Use Scene Depth" is off: nothing occludes the lights.
-    return FLT_MAX;
-#elif defined(_DEPTH_LOW_RES)
-    // The downsampled buffer's depth is already linear eye depth (FulumaLightBuffer.shader's downsample): along the
-    // camera's forward axis for perspective, and the distance from the camera plane for orthographic.
-    float eyeDepth = LoadFulumaSceneDepth(positionCS);
-    return IsPerspectiveProjection() ? eyeDepth / dot(rayDirection, GetViewForwardDir()) : eyeDepth;
-#else
-    float rawDepth = LoadFulumaSceneDepth(positionCS);
-    float tScene;
-
-    UNITY_BRANCH
-    if (IsPerspectiveProjection())
-    {
-        // Eye depth is measured along the camera's forward axis; the ray reaches it after depth / cos(angle).
-        // Much cheaper than reconstructing the world position (4x4 matrix multiply and divide).
-        tScene = LinearEyeDepth(rawDepth, _ZBufferParams) / dot(rayDirection, GetViewForwardDir());
-    }
-    else
-    {
-        // Orthographic depth is linear between the clip planes, and the ray starts on the camera plane, so the
-        // distance along it is the eye depth. No screen position needed (the target may be a downsampled buffer).
-        float depth01 = rawDepth;
-#if UNITY_REVERSED_Z
-        depth01 = 1.0 - depth01;
-#endif
-        tScene = lerp(_ProjectionParams.y, _ProjectionParams.z, depth01);
-    }
-
-    return tScene;
-#endif
-}
-
 #if defined(FULUMA_CLIPPING)
 // The parts of a ray's [near, far] inside the light's region (FulumaClipToRegion): up to two or three pieces from the
 // vertex-side boxes, or the four slots' intervals for the general walk. An empty piece has end <= start.
