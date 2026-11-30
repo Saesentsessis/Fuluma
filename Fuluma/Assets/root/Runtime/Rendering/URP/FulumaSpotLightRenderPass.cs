@@ -26,7 +26,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 	/// Draws the fake spot lights of one <see cref="LightStore"/>.
 	/// </summary>
 	/// <remarks>
-	/// Light data lives in the store; its GPU copy is the store's shared GPU mirror (<c>SpotLightGpuMirror</c>), which
+	/// Light data lives in the store; its GPU copy is the store's shared GPU mirror (<c>LightGpuMirror</c>), which
 	/// uploads once per frame on its own. Per camera, this pass culls the lights on the CPU (<c>SpotLightCuller</c>,
 	/// started from <c>OnCameraPreCull</c> and waited for when the graph executes),
 	/// binds the mirror's buffers and the visible-index lists, and issues one instanced draw per pool (static, dynamic),
@@ -408,7 +408,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		private readonly bool _compatibilityPath;
 
-		private SpotLightGpuMirror _mirror;
+		private LightGpuMirror _mirror;
 
 		/// <summary>
 		/// Full-resolution draws (depth keywords set per camera).
@@ -618,6 +618,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// <param name="dynamicBufferCount">Buffers the store's per-frame GPU data (dynamic transforms and clip boxes)
 		/// rotates through, 1 to 3, if this pass creates them. Fewer buffers save memory; with fewer than the frames the GPU
 		/// runs behind, the CPU may overwrite data the GPU still reads (a stall, or moving lights drawn a frame off).</param>
+		/// <param name="initialPointCapacity">Capacity, in point lights, of the store's GPU buffers if this pass creates
+		/// them (the mirror holds every light type); they grow when needed.</param>
 		/// <exception cref="ArgumentNullException"><paramref name="store"/> or <paramref name="shader"/> is
 		/// null.</exception>
 		public FulumaSpotLightRenderPass(LightStore store, Shader shader, int initialCapacity = 256,
@@ -626,8 +628,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			LightBufferUpsample upsample = LightBufferUpsample.DepthAware,
 			LightBufferLights lightBufferLights = LightBufferLights.All,
 			float largeLightScreenSize = LightBufferScaling.DefaultLargeLightScreenSize, bool useSceneDepth = true,
-			int initialClipBoxCapacity = SpotLightGpuMirror.MinimumClipBoxCapacity,
-			int dynamicBufferCount = SpotLightGpuMirror.DefaultRingLength, GpuBufferType bufferType = GpuBufferType.Auto)
+			int initialClipBoxCapacity = ClipBoxGpuSection.MinimumCapacity,
+			int dynamicBufferCount = LightGpuMirror.DefaultRingLength, GpuBufferType bufferType = GpuBufferType.Auto,
+			int initialPointCapacity = LightGpuMirror.MinimumCapacity)
 		{
 			_compatibilityPath = CompatibilityModeActive;
 			_lightBufferLights = lightBufferLights;
@@ -673,8 +676,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			                          && DepthInputAttachmentSupported;
 			ConfigureDepthSource(1, intermediateDepth: false);
 
-			_mirror = SpotLightGpuMirror.Acquire(store, initialCapacity, initialClipBoxCapacity, dynamicBufferCount,
-				constantBuffers: BufferStorage == GpuBufferStorage.Constant);
+			_mirror = LightGpuMirror.Acquire(store, initialCapacity, initialClipBoxCapacity, dynamicBufferCount,
+				constantBuffers: BufferStorage == GpuBufferStorage.Constant, initialPointCapacity: initialPointCapacity);
 		}
 
 		/// <summary>
@@ -830,7 +833,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// <summary>
 		/// The GPU copy of the store this pass draws (for tests).
 		/// </summary>
-		internal SpotLightGpuMirror Mirror => _mirror;
+		internal LightGpuMirror Mirror => _mirror;
 
 		/// <summary>
 		/// Whether the last recorded camera drew with the clip box variant (for tests).
@@ -1112,7 +1115,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		{
 			culledCamera = _cullingCamera;
 			_cullingCamera = null;
-			return IsCreated && _mirror.StaticCount + _mirror.DynamicCount > 0;
+			return IsCreated && _mirror.SpotLights.StaticCount + _mirror.SpotLights.DynamicCount > 0;
 		}
 
 		/// <summary>
@@ -1123,7 +1126,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			Matrix4x4 projection, Vector3 position)
 		{
 			SetDepthKeywords(msaaSamples);
-			_clipBoxesActive = _clipBoxesEnabled && _mirror.ClipBoxesActive;
+			_clipBoxesActive = _clipBoxesEnabled && _mirror.ClipBoxes.Active;
 			EnsureCullingStarted(camera, culledCamera, view, projection, position);
 			BindMaterials(msaaSamples);
 			_preparedMsaaSamples = msaaSamples;
@@ -1270,8 +1273,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				camera.nearClipPlane, _lodScreenSizes, _lodProxyShapes, SplitsLargeLights ? _largeLightScreenSize : 0f,
 				_nearFadeCullingDistance);
 
-			var partitionByClipClass = _clipBoxesEnabled && _mirror.ClipBoxesActive && ForceGeneralClipVariant == false;
-			_culler.Schedule(_mirror.Store, cullingCamera, _mirror.StaticCount, _mirror.DynamicCount, partitionByClipClass);
+			var partitionByClipClass = _clipBoxesEnabled && _mirror.ClipBoxes.Active && ForceGeneralClipVariant == false;
+			_culler.Schedule(_mirror.Store, cullingCamera, _mirror.SpotLights.StaticCount, _mirror.SpotLights.DynamicCount, partitionByClipClass);
 			_cullingCamera = camera;
 			_cullingFinished = false;
 
@@ -1320,7 +1323,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			using var profilerScope = FulumaProfiling.MaterialBinding.Auto();
 
 			var classCount = _clipBoxesActive ? ClipClassCount : 1;
-			if (_mirror.StaticCount > 0)
+			if (_mirror.SpotLights.StaticCount > 0)
 			{
 				BindPool(_material, _staticMaterials, _staticSyncedVersions, classCount, LightTransformMode.Static, msaaSamples);
 				if (_lowResolutionMaterial != null)
@@ -1328,7 +1331,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 						LightTransformMode.Static, 1);
 			}
 
-			if (_mirror.DynamicCount > 0)
+			if (_mirror.SpotLights.DynamicCount > 0)
 			{
 				BindPool(_material, _dynamicMaterials, _dynamicSyncedVersions, classCount, LightTransformMode.Dynamic, msaaSamples);
 				if (_lowResolutionMaterial != null)
@@ -1341,8 +1344,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			int msaaSamples)
 		{
 			var dynamic = pool == LightTransformMode.Dynamic;
-			var transforms = dynamic ? _mirror.DynamicTransforms : _mirror.StaticTransforms;
-			var lights = dynamic ? _mirror.DynamicLights : _mirror.StaticLights;
+			var transforms = dynamic ? _mirror.SpotLights.DynamicTransforms : _mirror.SpotLights.StaticTransforms;
+			var lights = dynamic ? _mirror.SpotLights.DynamicLights : _mirror.SpotLights.StaticLights;
 
 			for (var quality = 0; quality < QualityCount; quality++)
 			{
@@ -1366,8 +1369,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					if (_clipBoxesActive == false)
 						continue;
 
-					material.SetBuffer(ClipBoxesId, _mirror.ClipBoxes);
-					material.SetBuffer(ClipBoxReferencesId, dynamic ? _mirror.DynamicClipBoxReferences : _mirror.StaticClipBoxReferences);
+					material.SetBuffer(ClipBoxesId, _mirror.ClipBoxes.Buffer);
+					material.SetBuffer(ClipBoxReferencesId, dynamic ? _mirror.SpotLights.DynamicClipBoxReferences : _mirror.SpotLights.StaticClipBoxReferences);
 				}
 			}
 		}
@@ -1526,7 +1529,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		private class DrawPassData
 		{
-			public SpotLightGpuMirror Mirror;
+			public LightGpuMirror Mirror;
 			public FulumaSpotLightRenderPass Pass;
 			public Camera Camera;
 			public DrawSet DrawSet;

@@ -98,8 +98,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 		[Header("Memory")]
 		[Tooltip("GPU buffers that per-frame data (dynamic lights' transforms, dynamic clip boxes) rotates through, used when the store's GPU buffers are first created. Each frame writes the next one, so the GPU can still read the frames before. 3 covers a GPU running one to two frames behind; 2 saves memory where the GPU runs at most one frame behind; 1 rewrites the buffer the GPU may still be reading (a stall, or moving lights and boxes a frame off), fine without dynamic lights or boxes.")]
-		[SerializeField, Range(SpotLightGpuMirror.MinimumRingLength, SpotLightGpuMirror.MaximumRingLength)]
-		private int dynamicBufferCount = SpotLightGpuMirror.DefaultRingLength;
+		[SerializeField, Range(LightGpuMirror.MinimumRingLength, LightGpuMirror.MaximumRingLength)]
+		private int dynamicBufferCount = LightGpuMirror.DefaultRingLength;
 
 		[Tooltip("How the light data reaches the shader. Auto: constant buffers on OpenGL ES 3, OpenGL Core and Switch, structured buffers elsewhere, each falling back to the other. Prefer Structured: structured buffers wherever the device has them in vertex shaders, else constant buffers. Constant: constant buffers only. The type in use is ActiveGpuBufferType.")]
 		[SerializeField] private GpuBufferType gpuBufferType = GpuBufferType.Auto;
@@ -112,12 +112,18 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		[SerializeField, Min(1)] private int maxSpotLights = FulumaSpotLightRenderPass.DefaultMaxVisibleLights;
 
 		[Tooltip("Initial capacity, in spot lights, of the store's GPU buffers (used when they are first created). They grow when needed.")]
-		[SerializeField, Min(1), ByteSize(0, SpotLightGpuMirror.GpuBytesPerLight, SpotLightGpuMirror.MinimumCapacity, roundUpToPowerOfTwo: true,
-			 gpuBytesPerItemPerBuffer: SpotLightGpuMirror.GpuBytesPerLightPerRingBuffer, bufferCountField: nameof(dynamicBufferCount))]
+		[SerializeField, Min(1), ByteSize(0, SpotLightGpuSection.GpuBytesPerLight, LightGpuMirror.MinimumCapacity, roundUpToPowerOfTwo: true,
+			 gpuBytesPerItemPerBuffer: SpotLightGpuSection.GpuBytesPerLightPerRingBuffer, bufferCountField: nameof(dynamicBufferCount))]
 		private int spotLightBufferSize = 256;
 
 		[Tooltip("Hidden/Fuluma/Analytical/SpotLight by default (filled in by the Editor when empty, so builds include it).")]
 		[SerializeField] private Shader spotLightShader;
+
+		[Header("Point Lights")]
+		[Tooltip("Initial capacity, in point lights, of the store's GPU buffers (used when they are first created). They grow when needed.")]
+		[SerializeField, Min(1), ByteSize(0, PointLightGpuSection.GpuBytesPerLight, LightGpuMirror.MinimumCapacity, roundUpToPowerOfTwo: true,
+			 gpuBytesPerItemPerBuffer: PointLightGpuSection.GpuBytesPerLightPerRingBuffer, bufferCountField: nameof(dynamicBufferCount))]
+		private int pointLightBufferSize = 256;
 
 		[Header("Clip Boxes")]
 		[Tooltip("Most pieces a clipped light's ray is integrated in. Each piece costs one more integration on the pixels that have it; past the limit, further pieces merge into the last one (the gaps between them glow). 3 covers rooms with one cut-out; 5 is exact for any 4 boxes.")]
@@ -125,9 +131,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private int clipBoxPieceLimit = FulumaSpotLightRenderPass.MinClipBoxPieces;
 
 		[Tooltip("Initial capacity, in clip boxes, of the store's GPU box buffers (used when they are first created). They grow when needed.")]
-		[SerializeField, Min(1), ByteSize(0, SpotLightGpuMirror.GpuBytesPerClipBox, SpotLightGpuMirror.MinimumClipBoxCapacity, roundUpToPowerOfTwo: true,
-			 gpuBytesPerItemPerBuffer: SpotLightGpuMirror.GpuBytesPerClipBoxPerRingBuffer, bufferCountField: nameof(dynamicBufferCount))]
-		private int clipBoxBufferSize = SpotLightGpuMirror.MinimumClipBoxCapacity;
+		[SerializeField, Min(1), ByteSize(0, ClipBoxGpuSection.GpuBytesPerClipBox, ClipBoxGpuSection.MinimumCapacity, roundUpToPowerOfTwo: true,
+			 gpuBytesPerItemPerBuffer: ClipBoxGpuSection.GpuBytesPerClipBoxPerRingBuffer, bufferCountField: nameof(dynamicBufferCount))]
+		private int clipBoxBufferSize = ClipBoxGpuSection.MinimumCapacity;
 
 		[Header("Light Buffer")]
 		[Tooltip("Resolution the lights are shaded at, as a fraction of the camera's width and height (0.5 = a quarter of the pixels). Below 1 they draw into a smaller buffer that is then upscaled onto the camera; the buffer reads the camera's depth attachment directly, and URP's depth texture only with MSAA. 1 draws straight onto the camera.")]
@@ -530,6 +536,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		public int SpotLightBufferSize => spotLightBufferSize;
 
 		/// <summary>
+		/// Initial capacity, in point lights, of the store's GPU buffers (used when they are first created).
+		/// </summary>
+		public int PointLightBufferSize => pointLightBufferSize;
+
+		/// <summary>
 		/// Initial capacity, in clip boxes, of the store's GPU box buffers, used when they are first created (they grow
 		/// when needed). Set in the Inspector.
 		/// </summary>
@@ -661,7 +672,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			// The old pass is disposed only after the new one exists: both hold the store's GPU mirror, which then carries
 			// over instead of being freed and fully re-uploaded. (URP's own renderer rebuilds dispose the feature first;
-			// the mirror keeps itself alive through such a frame, see SpotLightGpuMirror.Release.)
+			// the mirror keeps itself alive through such a frame, see LightGpuMirror.Release.)
 			var previous = _spotLightRenderPass;
 			_spotLightRenderPass = null;
 
@@ -751,7 +762,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			_spotLightRenderPass = new FulumaSpotLightRenderPass(Store, shader, spotLightBufferSize, spotLightDescriptor,
 				IsUsing(FidelityFeatures.SpotLightLods), lightBufferScale, lightBufferShader, lightBufferUpsample, lightBufferLights,
-				largeLightScreenSize, IsUsing(FidelityFeatures.SceneDepth), clipBoxBufferSize, dynamicBufferCount, gpuBufferType)
+				largeLightScreenSize, IsUsing(FidelityFeatures.SceneDepth), clipBoxBufferSize, dynamicBufferCount, gpuBufferType,
+				pointLightBufferSize)
 			{
 				renderPassEvent = @event
 			};
@@ -853,9 +865,10 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			if ((uint)lampGlare > (uint)LampGlare.Point)
 				lampGlare = LampGlare.None;
 			nearPlaneFadeDistance = ClampFinite(nearPlaneFadeDistance, MinNearPlaneFadeDistance, float.MaxValue, DefaultNearPlaneFadeDistance);
-			dynamicBufferCount = math.clamp(dynamicBufferCount, SpotLightGpuMirror.MinimumRingLength, SpotLightGpuMirror.MaximumRingLength);
+			dynamicBufferCount = math.clamp(dynamicBufferCount, LightGpuMirror.MinimumRingLength, LightGpuMirror.MaximumRingLength);
 			maxSpotLights = math.max(1, maxSpotLights);
 			spotLightBufferSize = math.max(1, spotLightBufferSize);
+			pointLightBufferSize = math.max(1, pointLightBufferSize);
 			clipBoxPieceLimit = math.clamp(clipBoxPieceLimit, FulumaSpotLightRenderPass.MinClipBoxPieces, FulumaSpotLightRenderPass.MaxClipBoxPieces);
 			clipBoxBufferSize = math.max(1, clipBoxBufferSize);
 			lightBufferScale = LightBufferScaling.Clamp(lightBufferScale);

@@ -39,7 +39,7 @@ Code entry points for the usual suspects:
   and `AddRenderPasses`.
 - Store registration and lifecycle: `FakeLightComponent`, `LinkedFakeLight(System)`, `Core/Lifecycle/FulumaLifecycle`
   (stores release on every play mode switch and code reload).
-- Upload: `Rendering/Buffers/SpotLightGpuMirror*` (dirty ranges, rings written once per `Time.frameCount`).
+- Upload: `Rendering/Buffers/LightGpuMirror.cs` and its sections (`SpotLightGpuSection`, `PointLightGpuSection`, `ClipBoxGpuSection`, base `LightGpuSection`: dirty ranges, rings written once per `Time.frameCount`).
 - Culling: `Rendering/Culling/SpotLightCuller`, `SpotLightCullingJob` (buckets, LODs, inside/outside pass).
 - Editor diagnosis the user sees: `Editor/Scripts/Components/RegistrationStatus.cs`, `StoreFeatureLookup.cs`,
   `ClipBoxSlotsDrawer.cs`.
@@ -120,7 +120,7 @@ build is the cheapest way to see GL-level errors of the GLES path.
 - **Event After Rendering Opaques** lets the skybox cover glow in front of the sky (default is After Rendering Skybox
   since 2026-11-23; older renderer assets keep 300).
 - **Frame guards:** dynamic rings are written once per `Time.frameCount`; batch-mode renders don't advance it, so tests
-  call `SpotLightGpuMirror.ForgetFrameGuardsForTests()` between renders (a missing call shows stale dynamic lights).
+  call `LightGpuMirror.ForgetFrameGuardsForTests()` between renders (a missing call shows stale dynamic lights).
 - **A mirror released mid-frame stays until `endContextRendering`** (URP rebuilds renderers mid-frame); a fresh one
   draws nothing that frame.
 - **`Library/BurstCache` under the wrong folder** comes from running Unity or `bcl` from inside `Assets/`; launch from

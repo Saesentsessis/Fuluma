@@ -611,7 +611,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		private Color[] Render()
 		{
 			// Each render here is a frame as far as the lights are concerned (the test runner stays in one Time.frameCount).
-			SpotLightGpuMirror.ForgetFrameGuardsForTests();
+			LightGpuMirror.ForgetFrameGuardsForTests();
 			_camera.Render();
 			return ReadPixels(_size);
 		}

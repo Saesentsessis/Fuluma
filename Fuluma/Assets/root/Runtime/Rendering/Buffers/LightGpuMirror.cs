@@ -5,11 +5,8 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using Saesentsessis.Fuluma.Core;
-using Saesentsessis.Fuluma.Data;
 using Saesentsessis.Fuluma.Profiling;
 using Saesentsessis.Rendering.Buffers;
-using Unity.Collections;
-using Unity.Collections.LowLevel.Unsafe;
 using Unity.Jobs;
 using Unity.Mathematics;
 #if UNITY_6000_5_OR_NEWER
@@ -21,20 +18,18 @@ using UnityEngine.Rendering;
 namespace Saesentsessis.Fuluma.Rendering.Buffers
 {
 	/// <summary>
-	/// GPU copy of one <see cref="LightStore"/>'s spot lights, shared by every pass that draws that store.
+	/// GPU copy of one <see cref="LightStore"/>: its spot lights (<see cref="SpotLights"/>), point lights
+	/// (<see cref="PointLights"/>) and clip boxes (<see cref="ClipBoxes"/>), shared by every pass that draws that store.
 	/// </summary>
 	/// <remarks>
-	/// <list type="bullet">
-	/// <item><b>Static pool</b>: one transform buffer and one light buffer, updated with <c>SetData</c> over the
-	/// dirty ranges the store recorded since the last upload. Fully re-uploaded when the store's epoch changes or a
-	/// buffer grows.</item>
-	/// <item><b>Dynamic pool</b>: light data the same way. Transforms are re-read every frame (the store's sync job), then
-	/// a copy job writes them into the next buffer of a <see cref="GraphicsBufferRing"/>, locked for the copy.</item>
-	/// </list>
+	/// Each light section keeps its type's two pools on the GPU (<see cref="LightGpuSection{TTransform,TLight}"/>); the
+	/// clip box section holds the one box array every light type's references index into.
+	/// <para>
 	/// Mirrors are created on the first <see cref="Acquire"/> and destroyed on the last <see cref="Release"/>. While any
-	/// exists, every mirror uploads at <c>RenderPipelineManager.beginContextRendering</c> and unlocks its ring buffer at
-	/// <c>endContextRendering</c> (or earlier, from a pass, via <see cref="CompleteUploads"/>).
-	/// Being the store's only GPU consumer is what lets it consume the store's dirty ranges.
+	/// exists, every mirror uploads at <c>RenderPipelineManager.beginContextRendering</c> and unlocks its ring buffers at
+	/// <c>endContextRendering</c> (or earlier, from a pass, via <see cref="CompleteUploads"/>). Being the store's only GPU
+	/// consumer is what lets it consume the store's dirty ranges.
+	/// </para>
 	/// <para>
 	/// Statics: the mirror registry survives play-mode switches on purpose (the passes that own the mirrors live in
 	/// renderer assets and keep them; a store's epoch change makes the next upload a full one). A code reload frees every
@@ -46,7 +41,8 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 	// Mirrors are owned by passes that outlive play-mode switches; released explicitly on code reload.
 	[NoAutoStaticsCleanup]
 #endif
-	internal sealed partial class SpotLightGpuMirror : IDisposable
+	// Partial: lifecycle-attribute methods need it (UAC0031).
+	internal sealed partial class LightGpuMirror : IDisposable
 	{
 		/// <summary>
 		/// Fewest buffers a ring of per-frame data (dynamic transforms, dynamic clip boxes) rotates through: one buffer,
@@ -66,24 +62,11 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 		internal const int DefaultRingLength = MaximumRingLength;
 
 		/// <summary>
-		/// Fewest lights the buffers are created for; the capacity is then rounded up to a power of two.
+		/// Fewest lights of each type the buffers are created for; the capacity is then rounded up to a power of two.
 		/// </summary>
 		internal const int MinimumCapacity = 64;
 
-		/// <summary>
-		/// GPU memory per light of capacity outside the ring: static transforms, light data and clip box references, dynamic
-		/// light data and clip box references.
-		/// </summary>
-		internal const int GpuBytesPerLight =
-			PackedTransformData.Size + PackedSpotLightData.Size + PackedClipBoxReferences.Size // static pool
-			+ PackedSpotLightData.Size + PackedClipBoxReferences.Size; // dynamic pool
-
-		/// <summary>
-		/// GPU memory per light of capacity in each buffer of the ring: a dynamic transform.
-		/// </summary>
-		internal const int GpuBytesPerLightPerRingBuffer = PackedTransformData.Size;
-
-		private static readonly Dictionary<MirrorKey, SpotLightGpuMirror> Mirrors = new();
+		private static readonly Dictionary<MirrorKey, LightGpuMirror> Mirrors = new();
 
 		/// <summary>
 		/// Between <c>beginContextRendering</c> and <c>endContextRendering</c>: mirrors released then are kept (and
@@ -94,22 +77,24 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 		/// <summary>
 		/// Reused by <see cref="OnEndContextRendering"/> to collect mirrors left unreferenced during the frame.
 		/// </summary>
-		private static readonly List<SpotLightGpuMirror> Unreferenced = new();
+		private static readonly List<LightGpuMirror> Unreferenced = new();
 
 		internal static int MirrorCount => Mirrors.Count;
 
 		/// <summary>
 		/// Returns the mirror of <paramref name="store"/>, creating it if needed. Pair with <see cref="Release"/>.
 		/// </summary>
-		/// <param name="initialCapacity">Light capacity hint, used only when the mirror is created; buffers grow as needed.</param>
+		/// <param name="initialCapacity">Spot light capacity hint, used only when the mirror is created; buffers grow as
+		/// needed.</param>
 		/// <param name="initialClipBoxCapacity">Clip box capacity hint, likewise.</param>
 		/// <param name="ringLength">Buffers per ring of per-frame data (<see cref="MinimumRingLength"/> to
 		/// <see cref="MaximumRingLength"/>), likewise used only when the mirror is created.</param>
 		/// <param name="constantBuffers">For passes drawing through constant buffers: a mirror without GPU buffers, which
 		/// only syncs the store's dynamic lights and boxes each frame (the passes gather what they draw from the store).
 		/// One mirror per store and kind.</param>
-		public static SpotLightGpuMirror Acquire(LightStore store, int initialCapacity, int initialClipBoxCapacity,
-			int ringLength = DefaultRingLength, bool constantBuffers = false)
+		/// <param name="initialPointCapacity">Point light capacity hint, likewise.</param>
+		public static LightGpuMirror Acquire(LightStore store, int initialCapacity, int initialClipBoxCapacity,
+			int ringLength = DefaultRingLength, bool constantBuffers = false, int initialPointCapacity = MinimumCapacity)
 		{
 			if (store == null)
 				throw new ArgumentNullException(nameof(store));
@@ -117,7 +102,8 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 			var key = new MirrorKey(store, constantBuffers);
 			if (Mirrors.TryGetValue(key, out var mirror) == false)
 			{
-				mirror = new SpotLightGpuMirror(store, initialCapacity, initialClipBoxCapacity, ringLength, constantBuffers);
+				mirror = new LightGpuMirror(store, initialCapacity, initialPointCapacity, initialClipBoxCapacity, ringLength,
+					constantBuffers);
 				Mirrors.Add(key, mirror);
 
 				if (Mirrors.Count == 1)
@@ -156,12 +142,41 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 			foreach (var mirror in Mirrors.Values)
 			{
 				mirror.CompleteUploads();
-				mirror._lastTransformFrame = -1;
-				mirror._lastClipBoxFrame = -1;
+				mirror.SpotLights.ForgetFrameGuard();
+				mirror.PointLights.ForgetFrameGuard();
+				mirror.ClipBoxes.ForgetFrameGuard();
 			}
 		}
 
-		private static void Remove(SpotLightGpuMirror mirror)
+		/// <returns>True if the buffer was recreated, so its whole content must be uploaded.</returns>
+		internal static bool EnsureCapacity(ref GraphicsBuffer buffer, int count, int stride)
+		{
+			if (count <= buffer.count)
+				return false;
+
+			var capacity = Grow(count, buffer.count);
+			buffer.Release();
+			buffer = CreateBuffer(capacity, stride);
+			return true;
+		}
+
+		internal static int Grow(int required, int current)
+			=> required <= current ? current : math.ceilpow2(required);
+
+		internal static GraphicsBuffer CreateBuffer(int capacity, int stride)
+			=> new(GraphicsBuffer.Target.Structured, GraphicsBuffer.UsageFlags.None, capacity, stride);
+
+		internal static GraphicsBufferRing CreateRing(int capacity, int stride, int ringLength)
+			=> new(ringLength,
+				new GraphicsBufferDescriptor(GraphicsBuffer.Target.Structured, GraphicsBuffer.UsageFlags.LockBufferForWrite, capacity, stride));
+
+		internal static void ReleaseBuffer(ref GraphicsBuffer buffer)
+		{
+			buffer?.Release();
+			buffer = null;
+		}
+
+		private static void Remove(LightGpuMirror mirror)
 		{
 			Mirrors.Remove(new MirrorKey(mirror._store, mirror._constantBuffers));
 			mirror.Dispose();
@@ -181,30 +196,6 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 			UnityEditor.AssemblyReloadEvents.beforeAssemblyReload += ReleaseAll;
 		}
 #endif
-
-		/// <returns>True if the buffer was recreated, so its whole content must be uploaded.</returns>
-		private static bool EnsureCapacity(ref GraphicsBuffer buffer, int count, int stride)
-		{
-			if (count <= buffer.count)
-				return false;
-
-			var capacity = Grow(count, buffer.count);
-			buffer.Release();
-			buffer = CreateBuffer(capacity, stride);
-			return true;
-		}
-
-		private static int Grow(int required, int current)
-			=> required <= current ? current : math.ceilpow2(required);
-
-		private static GraphicsBuffer CreateBuffer(int capacity, int stride)
-			=> new(GraphicsBuffer.Target.Structured, GraphicsBuffer.UsageFlags.None, capacity, stride);
-
-		private static void ReleaseBuffer(ref GraphicsBuffer buffer)
-		{
-			buffer?.Release();
-			buffer = null;
-		}
 
 		private static void Subscribe()
 		{
@@ -249,11 +240,6 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 		private readonly LightStore _store;
 
 		/// <summary>
-		/// Buffers in each ring of this mirror (dynamic transforms, dynamic clip boxes).
-		/// </summary>
-		private readonly int _ringLength;
-
-		/// <summary>
 		/// A mirror for constant-buffer passes: no GPU buffers (see <see cref="Acquire"/>).
 		/// </summary>
 		private readonly bool _constantBuffers;
@@ -268,37 +254,22 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 		/// Constant-buffer mirrors: the structured mirror of the same store, when one exists this frame. It syncs (and
 		/// copies) the dynamic lights and boxes anyway, so this mirror waits for it instead of syncing them a second time.
 		/// </summary>
-		private SpotLightGpuMirror _structuredSibling;
+		private LightGpuMirror _structuredSibling;
 
 		private int _refCount;
-
-		private GraphicsBuffer _staticTransforms;
-		private GraphicsBuffer _staticLights;
-		private GraphicsBuffer _dynamicLights;
-		private GraphicsBufferRing _dynamicTransforms;
-		private int _dynamicTransformCapacity;
-
 		private uint _uploadedEpoch;
-		private int _lastTransformFrame = -1;
-		private bool _transformsLocked;
 
-		private SpotLightGpuMirror(LightStore store, int initialCapacity, int initialClipBoxCapacity, int ringLength,
+		private LightGpuMirror(LightStore store, int spotCapacity, int pointCapacity, int clipBoxCapacity, int ringLength,
 			bool constantBuffers)
 		{
 			_store = store;
-			_ringLength = math.clamp(ringLength, MinimumRingLength, MaximumRingLength);
 			_constantBuffers = constantBuffers;
-			if (constantBuffers)
-				return;
+			ringLength = math.clamp(ringLength, MinimumRingLength, MaximumRingLength);
 
-			var capacity = Grow(math.max(initialCapacity, MinimumCapacity), 0);
-
-			_staticTransforms = CreateBuffer(capacity, PackedTransformData.Size);
-			_staticLights = CreateBuffer(capacity, PackedSpotLightData.Size);
-			_dynamicLights = CreateBuffer(capacity, PackedSpotLightData.Size);
-			_dynamicTransforms = CreateRing(capacity, PackedTransformData.Size);
-			_dynamicTransformCapacity = capacity;
-			CreateClipBoxBuffers(capacity, initialClipBoxCapacity);
+			// A constant-buffer mirror creates no buffers (capacity 0).
+			SpotLights = new SpotLightGpuSection(constantBuffers ? 0 : Grow(math.max(spotCapacity, MinimumCapacity), 0), ringLength);
+			PointLights = new PointLightGpuSection(constantBuffers ? 0 : Grow(math.max(pointCapacity, MinimumCapacity), 0), ringLength);
+			ClipBoxes = new ClipBoxGpuSection(constantBuffers ? 0 : clipBoxCapacity, ringLength);
 		}
 
 		public LightStore Store => _store;
@@ -308,24 +279,20 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 		/// </summary>
 		public bool ConstantBuffers => _constantBuffers;
 
-		public GraphicsBuffer StaticTransforms => _staticTransforms;
-		public GraphicsBuffer StaticLights => _staticLights;
-		public GraphicsBuffer DynamicLights => _dynamicLights;
+		/// <summary>
+		/// The store's spot lights on the GPU.
+		/// </summary>
+		public SpotLightGpuSection SpotLights { get; }
 
 		/// <summary>
-		/// The ring buffer written this frame. Bind it after <see cref="Upload"/>.
+		/// The store's point lights on the GPU.
 		/// </summary>
-		public GraphicsBuffer DynamicTransforms => _dynamicTransforms.IsCreated ? _dynamicTransforms.Current : null;
+		public PointLightGpuSection PointLights { get; }
 
 		/// <summary>
-		/// Number of valid static lights in the buffers as of the last upload.
+		/// The store's clip boxes on the GPU (the per-light references live in the light sections).
 		/// </summary>
-		public int StaticCount { get; private set; }
-
-		/// <summary>
-		/// Number of valid dynamic lights in the buffers as of the last upload.
-		/// </summary>
-		public int DynamicCount { get; private set; }
+		public ClipBoxGpuSection ClipBoxes { get; }
 
 		/// <summary>
 		/// Drops one reference; the last one frees the GPU buffers. During a frame they are freed at its end instead, unless
@@ -342,9 +309,8 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 		}
 
 		/// <summary>
-		/// Brings the GPU buffers up to date with the store. Static data and dynamic light data are uploaded as dirty
-		/// ranges; dynamic transforms are synced and copied once per frame, by jobs that run until
-		/// <see cref="CompleteUploads"/>. Clip boxes and their references follow the same way.
+		/// Brings the GPU buffers up to date with the store: every light section and the clip boxes (see their remarks).
+		/// The dynamic transform and box copies run as jobs until <see cref="CompleteUploads"/>.
 		/// </summary>
 		public void Upload()
 		{
@@ -354,10 +320,10 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 			if (store == null || store.IsAllocated == false)
 			{
 				// Released (play-mode switch) or destroyed: draw nothing; the next allocation has a new epoch.
-				StaticCount = 0;
-				DynamicCount = 0;
+				SpotLights.ResetCounts();
+				PointLights.ResetCounts();
+				ClipBoxes.Reset();
 				_uploadedEpoch = 0;
-				ClipBoxesActive = false;
 				return;
 			}
 
@@ -370,10 +336,9 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 			var fullUpload = store.Epoch != _uploadedEpoch;
 			_uploadedEpoch = store.Epoch;
 
-			UploadStatic(store, fullUpload);
-			UploadDynamicLights(store, fullUpload);
-			UploadDynamicTransforms(store);
-			UploadClipBoxes(store, fullUpload);
+			SpotLights.Upload(store, fullUpload);
+			PointLights.Upload(store, fullUpload);
+			ClipBoxes.Upload(store, fullUpload);
 
 			JobHandle.ScheduleBatchedJobs();
 		}
@@ -398,97 +363,19 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 				_syncsPending = false;
 			}
 
-			if (_transformsLocked == false && _clipBoxesLocked == false)
-				return;
-
 			using var profilerScope = FulumaProfiling.MirrorComplete.Auto();
-
-			if (_transformsLocked)
-			{
-				_dynamicTransforms.CompleteAll();
-				_transformsLocked = false;
-			}
-
-			CompleteClipBoxUploads();
+			SpotLights.CompleteUploads();
+			PointLights.CompleteUploads();
+			ClipBoxes.CompleteUploads();
 		}
 
 		public void Dispose()
 		{
 			CompleteUploads();
 
-			_dynamicTransforms.Dispose();
-			ReleaseBuffer(ref _staticTransforms);
-			ReleaseBuffer(ref _staticLights);
-			ReleaseBuffer(ref _dynamicLights);
-			DisposeClipBoxBuffers();
-
-			StaticCount = 0;
-			DynamicCount = 0;
-		}
-
-		private void UploadStatic(LightStore store, bool fullUpload)
-		{
-			var count = store.StaticSpotLightCount;
-			store.ConsumeSpotLightDirtyRanges(LightTransformMode.Static, out var transformRange, out var lightRange);
-
-			var fullTransforms = EnsureCapacity(ref _staticTransforms, count, PackedTransformData.Size) || fullUpload;
-			var fullLights = EnsureCapacity(ref _staticLights, count, PackedSpotLightData.Size) || fullUpload;
-
-			if (fullTransforms)
-				transformRange = new BufferRange(0, count);
-
-			if (fullLights)
-				lightRange = new BufferRange(0, count);
-
-			if (transformRange.IsEmpty == false)
-				_staticTransforms.SetData(store.GetSpotLightTransforms(LightTransformMode.Static), transformRange.Index, transformRange.Index, transformRange.Length);
-
-			if (lightRange.IsEmpty == false)
-				_staticLights.SetData(store.GetSpotLights(LightTransformMode.Static), lightRange.Index, lightRange.Index, lightRange.Length);
-
-			StaticCount = count;
-		}
-
-		private void UploadDynamicLights(LightStore store, bool fullUpload)
-		{
-			var count = store.DynamicSpotLightCount;
-			store.ConsumeSpotLightDirtyRanges(LightTransformMode.Dynamic, out _, out var lightRange);
-
-			if (EnsureCapacity(ref _dynamicLights, count, PackedSpotLightData.Size) || fullUpload)
-				lightRange = new BufferRange(0, count);
-
-			if (lightRange.IsEmpty == false)
-				_dynamicLights.SetData(store.GetSpotLights(LightTransformMode.Dynamic), lightRange.Index, lightRange.Index, lightRange.Length);
-		}
-
-		private unsafe void UploadDynamicTransforms(LightStore store)
-		{
-			var count = store.DynamicSpotLightCount;
-
-			// Several render contexts can run in one frame (Scene view, Game view, previews). Writing the ring more than
-			// once per frame would let it wrap onto a buffer the GPU may still read.
-			if (count == 0 || Time.frameCount == _lastTransformFrame)
-			{
-				DynamicCount = count == 0 ? 0 : DynamicCount;
-				return;
-			}
-
-			if (count > _dynamicTransformCapacity)
-			{
-				CompleteUploads();
-				_dynamicTransforms.Dispose();
-				_dynamicTransformCapacity = Grow(count, _dynamicTransformCapacity);
-				_dynamicTransforms = CreateRing(_dynamicTransformCapacity, PackedTransformData.Size);
-			}
-
-			var destination = _dynamicTransforms.BeginWriteNext<PackedTransformData>(count);
-			var copy = store.ScheduleDynamicSpotLightCopy(destination.GetUnsafePtr());
-			_dynamicTransforms.EndWrite(copy);
-			JobHandle.ScheduleBatchedJobs();
-
-			_transformsLocked = true;
-			_lastTransformFrame = Time.frameCount;
-			DynamicCount = count;
+			SpotLights.Dispose();
+			PointLights.Dispose();
+			ClipBoxes.Dispose();
 		}
 
 		/// <summary>
@@ -499,38 +386,24 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 		/// </summary>
 		private void SyncForConstantBuffers(LightStore store)
 		{
-			StaticCount = store.StaticSpotLightCount;
-			DynamicCount = store.DynamicSpotLightCount;
-			ClipBoxesActive = store.ClipBoxCount > 0;
-
 			// A structured mirror of the same store (another renderer with structured buffers) syncs them this frame.
-			if (Mirrors.TryGetValue(new MirrorKey(store, false), out var sibling))
-			{
+			var syncElsewhere = Mirrors.TryGetValue(new MirrorKey(store, false), out var sibling);
+			if (syncElsewhere)
 				_structuredSibling = sibling;
-				return;
-			}
 
-			var frame = Time.frameCount;
-			if (DynamicCount > 0 && frame != _lastTransformFrame)
-			{
-				_syncs = JobHandle.CombineDependencies(_syncs, store.ScheduleDynamicSpotLightSync());
-				_syncsPending = true;
-				_lastTransformFrame = frame;
-			}
+			var syncs = JobHandle.CombineDependencies(
+				SpotLights.SyncForConstantBuffers(store, syncElsewhere),
+				PointLights.SyncForConstantBuffers(store, syncElsewhere),
+				ClipBoxes.SyncForConstantBuffers(store, syncElsewhere));
 
-			if (store.HasDynamicClipBoxes && frame != _lastClipBoxFrame)
+			if (syncElsewhere == false)
 			{
-				_syncs = JobHandle.CombineDependencies(_syncs, store.ScheduleDynamicClipBoxSync());
+				_syncs = JobHandle.CombineDependencies(_syncs, syncs);
 				_syncsPending = true;
-				_lastClipBoxFrame = frame;
 			}
 
 			JobHandle.ScheduleBatchedJobs();
 		}
-
-		private GraphicsBufferRing CreateRing(int capacity, int stride)
-			=> new(_ringLength,
-				new GraphicsBufferDescriptor(GraphicsBuffer.Target.Structured, GraphicsBuffer.UsageFlags.LockBufferForWrite, capacity, stride));
 
 		/// <summary>
 		/// A store (by reference: Unity's == treats destroyed objects as null) and the kind of mirror.

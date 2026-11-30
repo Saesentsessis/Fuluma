@@ -685,7 +685,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 				Assert.AreEqual(1f, feature.LightIntensity);
 				Assert.AreEqual(0.001f, feature.NearPlaneFadeDistance);
-				Assert.AreEqual(SpotLightGpuMirror.MaximumRingLength, feature.DynamicBufferCount);
+				Assert.AreEqual(LightGpuMirror.MaximumRingLength, feature.DynamicBufferCount);
 				Assert.AreEqual(GpuBufferType.Auto, feature.GpuBufferType);
 				Assert.AreEqual(1, feature.MaxSpotLights);
 				Assert.AreEqual(FulumaSpotLightRenderPass.MinClipBoxPieces, feature.ClipBoxPieceLimit);
@@ -707,19 +707,19 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		{
 			var meshes = CountProxyMeshes();
 			var materials = CountMaterials();
-			var mirrors = SpotLightGpuMirror.MirrorCount;
+			var mirrors = LightGpuMirror.MirrorCount;
 
 			for (var i = 0; i < 20; i++)
 			{
 				var pass = new FulumaSpotLightRenderPass(_store, _shader);
-				Assert.AreEqual(mirrors + 1, SpotLightGpuMirror.MirrorCount);
+				Assert.AreEqual(mirrors + 1, LightGpuMirror.MirrorCount);
 				Assert.IsNotNull(pass.ProxyMesh);
 				pass.Dispose();
 			}
 
 			Assert.AreEqual(meshes, CountProxyMeshes());
 			Assert.AreEqual(materials, CountMaterials());
-			Assert.AreEqual(mirrors, SpotLightGpuMirror.MirrorCount);
+			Assert.AreEqual(mirrors, LightGpuMirror.MirrorCount);
 		}
 
 		[Test]
@@ -1219,8 +1219,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				var glow = scene.RenderLightContribution(() =>
 				{
 					var mirror = scene.Feature.SpotLightRenderPass.Mirror;
-					Assert.AreEqual(dynamic ? 2 : 0, mirror.DynamicCount);
-					Assert.AreEqual(dynamic ? 0 : 2, mirror.StaticCount);
+					Assert.AreEqual(dynamic ? 2 : 0, mirror.SpotLights.DynamicCount);
+					Assert.AreEqual(dynamic ? 0 : 2, mirror.SpotLights.StaticCount);
 				});
 				Assert.AreEqual(0, glow.BadPixelCount);
 				return glow;
@@ -1274,7 +1274,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 					// Only a structured-buffer mirror has box buffers; the constant path builds a table per camera.
 					var mirror = scene.Feature.SpotLightRenderPass.Mirror;
 					if (mirror.ConstantBuffers == false)
-						Assert.AreEqual(dynamic, mirror.ClipBoxesFromRing);
+						Assert.AreEqual(dynamic, mirror.ClipBoxes.FromRing);
 				});
 				Assert.AreEqual(0, glow.BadPixelCount);
 				return glow;
@@ -1308,7 +1308,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				var pass = scene.Feature.SpotLightRenderPass;
 				Assert.IsFalse(pass.LastRecordedClipBoxes, "No boxes: the plain variant.");
 				if (pass.Mirror.ConstantBuffers == false)
-					Assert.IsNotNull(pass.Mirror.ClipBoxes, "The box buffers exist with the mirror.");
+					Assert.IsNotNull(pass.Mirror.ClipBoxes.Buffer, "The box buffers exist with the mirror.");
 			});
 
 			// Boxes exist, but the feature doesn't use them.
