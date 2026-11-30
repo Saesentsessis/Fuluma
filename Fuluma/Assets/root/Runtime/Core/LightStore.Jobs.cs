@@ -48,7 +48,7 @@ namespace Saesentsessis.Fuluma.Core
 				CullingSpheres = _dynamicSpotLights.CullingSpheres.AsArray(),
 				CullingData = _dynamicSpotLights.CullingData.AsArray()
 			}.ScheduleReadOnly(_dynamicSpotLightTransforms, DynamicTransformBatchSize,
-				JobHandle.CombineDependencies(dependency, _dynamicSpotLightSync, _spotLightReaders));
+				JobHandle.CombineDependencies(dependency, _dynamicSpotLightSync, _lightReaders));
 
 			return _dynamicSpotLightSync;
 		}
@@ -81,12 +81,12 @@ namespace Saesentsessis.Fuluma.Core
 		}
 
 		/// <summary>
-		/// Waits for the jobs that touch one pool: the culling jobs reading it, and for the dynamic pool also its transform
-		/// sync (and any copy of its output).
+		/// Waits for the jobs that touch one spot pool: the culling jobs reading any pool, and for the dynamic pool also its
+		/// transform sync (and any copy of its output).
 		/// </summary>
 		internal void CompleteSpotLightJobs(LightTransformMode mode)
 		{
-			CompleteSpotLightReaders();
+			CompleteLightReaders();
 
 			if (mode == LightTransformMode.Static)
 				return;
@@ -96,19 +96,83 @@ namespace Saesentsessis.Fuluma.Core
 		}
 
 		/// <summary>
-		/// Waits for every job reading the pools (see <see cref="AddSpotLightReader"/>).
+		/// Waits for every job reading the pools of any light type (see <see cref="AddLightReader"/>).
 		/// </summary>
-		internal void CompleteSpotLightReaders()
+		internal void CompleteLightReaders()
 		{
-			_spotLightReaders.Complete();
-			_spotLightReaders = default;
+			_lightReaders.Complete();
+			_lightReaders = default;
 		}
 
 		/// <summary>
-		/// Registers a job that reads the pools' culling lists or clip box references, so changes to the pools wait for it.
+		/// Registers a job that reads the pools' culling lists or clip box references (any light type), so changes to the
+		/// pools wait for it.
 		/// </summary>
-		internal void AddSpotLightReader(JobHandle reader)
-			=> _spotLightReaders = JobHandle.CombineDependencies(_spotLightReaders, reader);
+		internal void AddLightReader(JobHandle reader)
+			=> _lightReaders = JobHandle.CombineDependencies(_lightReaders, reader);
+
+		/// <summary>
+		/// Schedules the per-frame copy of every dynamic point light's <see cref="Transform"/> position into the dynamic
+		/// point pool's transform and culling lists.
+		/// </summary>
+		/// <remarks>
+		/// The store completes this job itself before any change to the dynamic point pool. Readers must depend on the
+		/// returned handle or call <see cref="CompletePointLightJobs"/> with <see cref="LightTransformMode.Dynamic"/>.
+		/// </remarks>
+		/// <param name="dependency">Job the sync waits for.</param>
+		/// <returns>The sync job, or <paramref name="dependency"/> when there are no dynamic point lights.</returns>
+		internal JobHandle ScheduleDynamicPointLightSync(JobHandle dependency = default)
+		{
+			if (_dynamicPointLights.Length == 0)
+				return dependency;
+
+			_dynamicPointLightSync = new PackDynamicPointTransformsJob
+			{
+				Transforms = _dynamicPointLights.Transforms.AsArray(),
+				CullingSpheres = _dynamicPointLights.CullingSpheres.AsArray()
+			}.ScheduleReadOnly(_dynamicPointLightTransforms, DynamicTransformBatchSize,
+				JobHandle.CombineDependencies(dependency, _dynamicPointLightSync, _lightReaders));
+
+			return _dynamicPointLightSync;
+		}
+
+		/// <summary>
+		/// Syncs dynamic point light positions from their <see cref="Transform"/>s and copies the transforms to
+		/// <paramref name="destination"/> (typically a locked GPU buffer), all off the main thread. Tracked like
+		/// <see cref="ScheduleDynamicSpotLightCopy"/>.
+		/// </summary>
+		/// <param name="destination">At least <see cref="DynamicPointLightCount"/> elements; must stay valid until the
+		/// returned job completes.</param>
+		internal unsafe JobHandle ScheduleDynamicPointLightCopy(void* destination, JobHandle dependency = default)
+		{
+			var count = DynamicPointLightCount;
+			if (count == 0)
+				return dependency;
+
+			// Last frame's sync and copy should already be done; completing makes taking the pointer legal.
+			CompletePointLightJobs(LightTransformMode.Dynamic);
+
+			var source = NativeListUnsafeUtility.GetUnsafeReadOnlyPtr(_dynamicPointLights.Transforms);
+			_dynamicPointLightSync = ScheduleCopy(source, destination, (long)PackedPointTransformData.Size * count,
+				ScheduleDynamicPointLightSync(dependency));
+
+			return _dynamicPointLightSync;
+		}
+
+		/// <summary>
+		/// Waits for the jobs that touch one point pool: the culling jobs reading any pool, and for the dynamic pool also
+		/// its transform sync (and any copy of its output).
+		/// </summary>
+		internal void CompletePointLightJobs(LightTransformMode mode)
+		{
+			CompleteLightReaders();
+
+			if (mode == LightTransformMode.Static)
+				return;
+
+			_dynamicPointLightSync.Complete();
+			_dynamicPointLightSync = default;
+		}
 
 		/// <summary>
 		/// Schedules the per-frame re-packing of every dynamic clip box from its <see cref="Transform"/>.

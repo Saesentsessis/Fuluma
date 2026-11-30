@@ -1,6 +1,7 @@
 using System;
 using Saesentsessis.Fuluma.Core.Pools;
 using Saesentsessis.Fuluma.Data;
+using Saesentsessis.Rendering.Buffers;
 using Unity.Collections;
 using Unity.Jobs;
 using Unity.Mathematics;
@@ -14,17 +15,19 @@ namespace Saesentsessis.Fuluma.Core
 	public partial class LightStore
 	{
 		/// <summary>
-		/// Removes the references to <paramref name="removed"/> boxes from every light of <paramref name="pool"/>.
+		/// Removes the references to <paramref name="removed"/> boxes from every light of a pool (its
+		/// <paramref name="references"/>), marking what changed in <paramref name="dirty"/>.
 		/// </summary>
-		private static void RemoveClipBoxReferences(ref SpotLightPool pool, NativeBitArray removed)
+		private static void RemoveClipBoxReferences(NativeList<PackedClipBoxReferences> references, ref DirtyRange dirty,
+			NativeBitArray removed)
 		{
-			if (pool.Length == 0)
+			if (references.Length == 0)
 				return;
 
 			using var changed = new NativeReference<int2>(Allocator.TempJob);
 			new RemoveClipBoxReferencesJob
 			{
-				References = pool.ClipBoxes.AsArray(),
+				References = references.AsArray(),
 				Removed = removed,
 				ChangedRange = changed
 			}.Run();
@@ -33,8 +36,14 @@ namespace Saesentsessis.Fuluma.Core
 			if (range.x > range.y)
 				return;
 
-			pool.ClipBoxesDirty.Mark(range.x);
-			pool.ClipBoxesDirty.Mark(range.y);
+			dirty.Mark(range.x);
+			dirty.Mark(range.y);
+		}
+
+		private static void CheckClipBoxCount(ReadOnlySpan<ClipBoxReference> boxes)
+		{
+			if (boxes.Length > MaxClipBoxesPerLight)
+				throw new ArgumentException($"A light uses at most {MaxClipBoxesPerLight} clip boxes, got {boxes.Length}.", nameof(boxes));
 		}
 
 		/// <summary>
@@ -122,7 +131,7 @@ namespace Saesentsessis.Fuluma.Core
 				_dynamicClipBoxTransforms.RemoveAtSwapBack(removedDynamicDense);
 
 			// Without lights nothing references it; a light added later starts with no boxes.
-			if (SpotLightCount > 0)
+			if (SpotLightCount + PointLightCount > 0)
 				_removedClipBoxes.Add(handle.Slot.Index);
 
 			return true;
@@ -205,9 +214,11 @@ namespace Saesentsessis.Fuluma.Core
 			ClearTransforms(_dynamicClipBoxTransforms);
 
 			// Culling reads the references (clip class partition).
-			CompleteSpotLightReaders();
+			CompleteLightReaders();
 			_staticSpotLights.ClearClipBoxes();
 			_dynamicSpotLights.ClearClipBoxes();
+			_staticPointLights.ClearClipBoxes();
+			_dynamicPointLights.ClearClipBoxes();
 		}
 
 		/// <summary>
@@ -225,13 +236,39 @@ namespace Saesentsessis.Fuluma.Core
 		/// </summary>
 		private bool SetSpotLightClipBoxes(in LightHandle light, ReadOnlySpan<ClipBoxReference> boxes)
 		{
-			if (boxes.Length > MaxClipBoxesPerLight)
-				throw new ArgumentException($"A light uses at most {MaxClipBoxesPerLight} clip boxes, got {boxes.Length}.", nameof(boxes));
+			CheckClipBoxCount(boxes);
 
-			if (TryGetSpotLightIndex(light, out var denseIndex) == false)
+			if (TryGetSpotLightIndex(light, out var denseIndex) == false || TryEncodeClipBoxes(boxes, out var packed) == false)
 				return false;
 
-			var packed = PackedClipBoxReferences.Empty;
+			// Culling reads the references (clip class partition).
+			CompleteLightReaders();
+			PoolOf(light.Mode).SetClipBoxes(denseIndex, packed);
+			return true;
+		}
+
+		/// <summary>
+		/// <see cref="SetClipBoxes(in LightHandle, ReadOnlySpan{ClipBoxReference})"/> for a point light.
+		/// </summary>
+		private bool SetPointLightClipBoxes(in LightHandle light, ReadOnlySpan<ClipBoxReference> boxes)
+		{
+			CheckClipBoxCount(boxes);
+
+			if (TryGetPointLightIndex(light, out var denseIndex) == false || TryEncodeClipBoxes(boxes, out var packed) == false)
+				return false;
+
+			// Culling reads the references.
+			CompleteLightReaders();
+			PointPoolOf(light.Mode).SetClipBoxes(denseIndex, packed);
+			return true;
+		}
+
+		/// <summary>
+		/// Packs a light's box references; false if any box is dead (or of another store).
+		/// </summary>
+		private bool TryEncodeClipBoxes(ReadOnlySpan<ClipBoxReference> boxes, out PackedClipBoxReferences packed)
+		{
+			packed = PackedClipBoxReferences.Empty;
 			for (var i = 0; i < boxes.Length; i++)
 			{
 				if (Contains(boxes[i].Handle) == false)
@@ -240,9 +277,6 @@ namespace Saesentsessis.Fuluma.Core
 				packed[i] = PackedClipBoxReferences.Encode(boxes[i].Handle.Slot.Index, boxes[i].Role);
 			}
 
-			// Culling reads the references (clip class partition).
-			CompleteSpotLightReaders();
-			PoolOf(light.Mode).SetClipBoxes(denseIndex, packed);
 			return true;
 		}
 
@@ -256,7 +290,31 @@ namespace Saesentsessis.Fuluma.Core
 			if (TryGetSpotLightIndex(light, out var denseIndex) == false)
 				return false;
 
-			var packed = PoolOf(light.Mode).ClipBoxes[denseIndex];
+			count = DecodeClipBoxes(PoolOf(light.Mode).ClipBoxes[denseIndex], output);
+			return true;
+		}
+
+		/// <summary>
+		/// <see cref="TryGetClipBoxes"/> for a point light.
+		/// </summary>
+		private bool TryGetPointLightClipBoxes(in LightHandle light, Span<ClipBoxReference> output, out int count)
+		{
+			count = 0;
+
+			if (TryGetPointLightIndex(light, out var denseIndex) == false)
+				return false;
+
+			count = DecodeClipBoxes(PointPoolOf(light.Mode).ClipBoxes[denseIndex], output);
+			return true;
+		}
+
+		/// <summary>
+		/// A light's live box references, up to <paramref name="output"/>'s length.
+		/// </summary>
+		/// <returns>How many were written.</returns>
+		private int DecodeClipBoxes(PackedClipBoxReferences packed, Span<ClipBoxReference> output)
+		{
+			var count = 0;
 			for (var slot = 0; slot < PackedClipBoxReferences.Count && count < output.Length; slot++)
 			{
 				if (PackedClipBoxReferences.TryDecode(packed[slot], out var index, out var role) == false)
@@ -270,7 +328,7 @@ namespace Saesentsessis.Fuluma.Core
 				output[count++] = new ClipBoxReference(new ClipBoxHandle(_clipBoxes.SlotOf(index), _epoch, mode), role);
 			}
 
-			return true;
+			return count;
 		}
 
 		/// <summary>
@@ -288,9 +346,11 @@ namespace Saesentsessis.Fuluma.Core
 
 			_removedClipBoxes.Clear();
 
-			CompleteSpotLightReaders();
-			RemoveClipBoxReferences(ref _staticSpotLights, removed);
-			RemoveClipBoxReferences(ref _dynamicSpotLights, removed);
+			CompleteLightReaders();
+			RemoveClipBoxReferences(_staticSpotLights.ClipBoxes, ref _staticSpotLights.ClipBoxesDirty, removed);
+			RemoveClipBoxReferences(_dynamicSpotLights.ClipBoxes, ref _dynamicSpotLights.ClipBoxesDirty, removed);
+			RemoveClipBoxReferences(_staticPointLights.ClipBoxes, ref _staticPointLights.ClipBoxesDirty, removed);
+			RemoveClipBoxReferences(_dynamicPointLights.ClipBoxes, ref _dynamicPointLights.ClipBoxesDirty, removed);
 		}
 
 		private void AllocateClipBoxes()

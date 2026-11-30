@@ -56,7 +56,7 @@ namespace Saesentsessis.Fuluma.Core
 		/// <summary>
 		/// Culling input of one pool: bounding spheres and unpacked lights, index-aligned with the GPU buffers. For the
 		/// dynamic pool, read them only after <paramref name="dependency"/> (this frame's transform sync).
-		/// Register the reading job with <see cref="AddSpotLightReader"/>.
+		/// Register the reading job with <see cref="AddLightReader"/>.
 		/// </summary>
 		internal void GetSpotLightCullingInput(LightTransformMode mode, out NativeArray<float4> spheres,
 			out NativeArray<SpotLightCullingData> lights, out JobHandle dependency)
@@ -85,6 +85,62 @@ namespace Saesentsessis.Fuluma.Core
 			FlushRemovedClipBoxReferences();
 
 			ref var pool = ref PoolOf(mode);
+			return pool.ClipBoxesDirty.Consume(pool.Length);
+		}
+
+		/// <summary>
+		/// One point pool's packed transforms (position and range), by dense index. For the dynamic pool, written by the
+		/// transform sync.
+		/// </summary>
+		internal NativeArray<PackedPointTransformData> GetPointLightTransforms(LightTransformMode mode)
+			=> _allocated ? PointPoolOf(mode).Transforms.AsArray() : default;
+
+		/// <summary>
+		/// One point pool's packed light data, by dense index, index-aligned with <see cref="GetPointLightTransforms"/>.
+		/// </summary>
+		internal NativeArray<PackedPointLightData> GetPointLights(LightTransformMode mode)
+			=> _allocated ? PointPoolOf(mode).Lights.AsArray() : default;
+
+		/// <summary>
+		/// <see cref="ConsumeSpotLightDirtyRanges"/> for a point pool.
+		/// </summary>
+		internal void ConsumePointLightDirtyRanges(LightTransformMode mode, out BufferRange transforms, out BufferRange lights)
+		{
+			ref var pool = ref PointPoolOf(mode);
+			transforms = pool.TransformsDirty.Consume(pool.Length);
+			lights = pool.LightsDirty.Consume(pool.Length);
+		}
+
+		/// <summary>
+		/// Culling input of one point pool: bounding spheres, index-aligned with the GPU buffers. For the dynamic pool,
+		/// read them only after <paramref name="dependency"/> (this frame's transform sync). Register the reading job with
+		/// <see cref="AddLightReader"/>.
+		/// </summary>
+		internal void GetPointLightCullingInput(LightTransformMode mode, out NativeArray<float4> spheres, out JobHandle dependency)
+		{
+			spheres = _allocated ? PointPoolOf(mode).CullingSpheres.AsArray() : default;
+			dependency = mode == LightTransformMode.Static ? default : _dynamicPointLightSync;
+		}
+
+		/// <summary>
+		/// One point pool's clip box references, index-aligned with its lights. References to removed boxes are dropped
+		/// first.
+		/// </summary>
+		internal NativeArray<PackedClipBoxReferences> GetPointLightClipBoxReferences(LightTransformMode mode)
+		{
+			FlushRemovedClipBoxReferences();
+			return _allocated ? PointPoolOf(mode).ClipBoxes.AsArray() : default;
+		}
+
+		/// <summary>
+		/// Hands one point pool's changed reference range to the GPU mirror and resets it. References to removed boxes are
+		/// dropped first.
+		/// </summary>
+		internal BufferRange ConsumePointLightClipBoxDirtyRange(LightTransformMode mode)
+		{
+			FlushRemovedClipBoxReferences();
+
+			ref var pool = ref PointPoolOf(mode);
 			return pool.ClipBoxesDirty.Consume(pool.Length);
 		}
 

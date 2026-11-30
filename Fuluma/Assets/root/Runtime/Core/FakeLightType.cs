@@ -8,6 +8,11 @@ namespace Saesentsessis.Fuluma.Core
 		/// <summary>
 		/// A fake spot light (<see cref="Data.SpotLightData"/>).
 		/// </summary>
-		Spot = 0
+		Spot = 0,
+
+		/// <summary>
+		/// A fake point light (<see cref="Data.PointLightData"/>).
+		/// </summary>
+		Point = 1
 	}
 }

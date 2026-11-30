@@ -20,6 +20,10 @@ namespace Saesentsessis.Fuluma.Editor.Core
 		private static readonly int SpotLightSlotSize =
 			PackedTransformData.Size + PackedSpotLightData.Size + UnsafeSlotAllocator.PackedElementSize;
 
+		// Per slot: packed transform (position and range) + packed light data + allocator metadata.
+		private static readonly int PointLightSlotSize =
+			PackedPointTransformData.Size + PackedPointLightData.Size + UnsafeSlotAllocator.PackedElementSize;
+
 		private static readonly int ClipBoxSlotSize = PackedClipBoxData.Size;
 
 		/// <inheritdoc/>
@@ -40,10 +44,13 @@ namespace Saesentsessis.Fuluma.Editor.Core
 
 			var staticSpotCapacity = store.StaticSpotLightCapacity;
 			var dynamicSpotCapacity = store.DynamicSpotLightCapacity;
+			var staticPointCapacity = store.StaticPointLightCapacity;
+			var dynamicPointCapacity = store.DynamicPointLightCapacity;
 
 			var clipBoxCapacity = store.ClipBoxIndexCount;
-			
-			var totalByteSize = (long)(staticSpotCapacity + dynamicSpotCapacity) * SpotLightSlotSize 
+
+			var totalByteSize = (long)(staticSpotCapacity + dynamicSpotCapacity) * SpotLightSlotSize
+			                    + (long)(staticPointCapacity + dynamicPointCapacity) * PointLightSlotSize
 			                    + (long)clipBoxCapacity * ClipBoxSlotSize;
 
 			EditorGUI.BeginDisabledGroup(true);
@@ -53,6 +60,10 @@ namespace Saesentsessis.Fuluma.Editor.Core
 				string.Concat(store.StaticSpotLightCount, "/", staticSpotCapacity), EditorStyles.boldLabel);
 			EditorGUILayout.LabelField("Dynamic spot lights (count/capacity):",
 				string.Concat(store.DynamicSpotLightCount, "/", dynamicSpotCapacity), EditorStyles.boldLabel);
+			EditorGUILayout.LabelField("Static point lights (count/capacity):",
+				string.Concat(store.StaticPointLightCount, "/", staticPointCapacity), EditorStyles.boldLabel);
+			EditorGUILayout.LabelField("Dynamic point lights (count/capacity):",
+				string.Concat(store.DynamicPointLightCount, "/", dynamicPointCapacity), EditorStyles.boldLabel);
 			EditorGUILayout.LabelField("Clip Box (count/capacity):", string.Concat(store.ClipBoxCount, "/", clipBoxCapacity), EditorStyles.boldLabel);
 			EditorGUILayout.LabelField("CPU buffers memory usage:", FormatUtils.FormatByteSize(totalByteSize), EditorStyles.boldLabel);
 

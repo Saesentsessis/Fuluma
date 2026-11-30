@@ -233,7 +233,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			}
 
 			_handle = handle;
-			store.AddSpotLightReader(handle);
+			store.AddLightReader(handle);
 			JobHandle.ScheduleBatchedJobs();
 			return handle;
 		}

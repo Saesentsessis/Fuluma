@@ -5,8 +5,8 @@ using Unity.Mathematics;
 namespace Saesentsessis.Fuluma.Data
 {
 	/// <summary>
-	/// Packs authoring data (<see cref="Placement"/>, <see cref="SpotLightData"/>, <see cref="ClipBoxData"/>)
-	/// into its GPU form.
+	/// Packs authoring data (<see cref="Placement"/>, <see cref="SpotLightData"/>, <see cref="PointLightData"/>,
+	/// <see cref="ClipBoxData"/>) into its GPU form.
 	/// </summary>
 	internal static class DataExtensions
 	{
@@ -84,6 +84,20 @@ namespace Saesentsessis.Fuluma.Data
 				Range = data.Range,
 				CosOuter = cosines.y,
 				AngleScale = (half)(1f / math.max(1.0e-4f, cosines.x - cosines.y)),
+				Intensity = (half)data.Intensity
+			};
+		}
+
+		/// <summary>
+		/// Packs a point light's color and intensity (rounded to a half). Its range goes into
+		/// <see cref="PackedPointTransformData"/>.
+		/// </summary>
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public static PackedPointLightData Pack(this PointLightData data)
+		{
+			return new PackedPointLightData
+			{
+				PackedColor = Utils.ColorUtils.ToPackedRGBA(data.Color),
 				Intensity = (half)data.Intensity
 			};
 		}

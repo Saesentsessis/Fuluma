@@ -60,6 +60,30 @@ namespace Saesentsessis.Fuluma.Data
 		}
 
 		/// <summary>
+		/// Everything a new point light needs: packed light, packed transform (position and range) and bounding sphere.
+		/// </summary>
+		[BurstCompile(CompileSynchronously = true)]
+		public static void PlaceNewPointLight(in float3 position, in PointLightData light, out PackedPointLightData packed,
+			out PackedPointTransformData transform, out float4 sphere)
+		{
+			packed = light.Pack();
+			transform = new PackedPointTransformData { Position = position, Range = light.Range };
+			sphere = PointLightCulling.Sphere(transform, packed);
+		}
+
+		/// <summary>
+		/// Gives a point light new parameters: packed light, the range in its transform, and its bounding sphere.
+		/// </summary>
+		[BurstCompile(CompileSynchronously = true)]
+		public static void ReshapePointLight(in PointLightData light, ref PackedPointTransformData transform,
+			out PackedPointLightData packed, out float4 sphere)
+		{
+			packed = light.Pack();
+			transform.Range = light.Range;
+			sphere = PointLightCulling.Sphere(transform, packed);
+		}
+
+		/// <summary>
 		/// A box at a static placement: the placement's matrix (what the store keeps) and the packed box.
 		/// </summary>
 		[BurstCompile(CompileSynchronously = true)]

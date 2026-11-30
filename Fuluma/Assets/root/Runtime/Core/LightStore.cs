@@ -35,7 +35,7 @@ namespace Saesentsessis.Fuluma.Core
 	/// <para>
 	/// Files: this one holds every constant and field, the lifecycle and the methods for any light type (which route a
 	/// handle to its type's private implementation);
-	/// <c>SpotLights</c> and <c>ClipBoxes</c> the public API of each; <c>Jobs</c> the dynamic transform syncs, the
+	/// <c>SpotLights</c>, <c>PointLights</c> and <c>ClipBoxes</c> the public API of each; <c>Jobs</c> the dynamic transform syncs, the
 	/// buffer copies and the culling readers; <c>Rendering</c> what the GPU mirror and the culler read.
 	/// </para>
 	/// </remarks>
@@ -58,6 +58,7 @@ namespace Saesentsessis.Fuluma.Core
 
 		private const Allocator StoreAllocator = Allocator.Persistent;
 		private const int InitialSpotLightCapacity = 64;
+		private const int InitialPointLightCapacity = 64;
 		private const int InitialClipBoxCapacity = 16;
 		private const int DynamicTransformBatchSize = 64;
 		private const int DynamicClipBoxBatchSize = 32;
@@ -162,10 +163,24 @@ namespace Saesentsessis.Fuluma.Core
 		/// </summary>
 		[NonSerialized] private JobHandle _dynamicSpotLightSync;
 
+		[NonSerialized] private PointLightPool _staticPointLights;
+		[NonSerialized] private PointLightPool _dynamicPointLights;
+
 		/// <summary>
-		/// Pending jobs that read the pools (culling). Every change to a pool waits for them first.
+		/// Mirrors the dense order of <see cref="_dynamicPointLights"/>.
 		/// </summary>
-		[NonSerialized] private JobHandle _spotLightReaders;
+		[NonSerialized] private TransformAccessArray _dynamicPointLightTransforms;
+
+		/// <summary>
+		/// Pending <see cref="PackDynamicPointTransformsJob"/> (and the copy of its output); it writes into the dynamic
+		/// point pool's transform and culling lists.
+		/// </summary>
+		[NonSerialized] private JobHandle _dynamicPointLightSync;
+
+		/// <summary>
+		/// Pending jobs that read the pools of any light type (culling). Every change to a pool waits for them first.
+		/// </summary>
+		[NonSerialized] private JobHandle _lightReaders;
 
 		[NonSerialized] private ClipBoxArray _clipBoxes;
 
@@ -204,6 +219,7 @@ namespace Saesentsessis.Fuluma.Core
 		public bool Contains(in LightHandle handle) => handle.Type switch
 		{
 			FakeLightType.Spot => TryGetSpotLightIndex(handle, out _),
+			FakeLightType.Point => TryGetPointLightIndex(handle, out _),
 			_ => false
 		};
 
@@ -214,6 +230,7 @@ namespace Saesentsessis.Fuluma.Core
 		public bool Remove(in LightHandle handle) => handle.Type switch
 		{
 			FakeLightType.Spot => RemoveSpotLight(handle),
+			FakeLightType.Point => RemovePointLight(handle),
 			_ => false
 		};
 
@@ -228,6 +245,7 @@ namespace Saesentsessis.Fuluma.Core
 		public bool SetClipBoxes(in LightHandle light, ReadOnlySpan<ClipBoxReference> boxes) => light.Type switch
 		{
 			FakeLightType.Spot => SetSpotLightClipBoxes(light, boxes),
+			FakeLightType.Point => SetPointLightClipBoxes(light, boxes),
 			_ => false
 		};
 
@@ -267,6 +285,9 @@ namespace Saesentsessis.Fuluma.Core
 			if (light.Type == FakeLightType.Spot)
 				return TryGetSpotLightClipBoxes(light, output, out count);
 
+			if (light.Type == FakeLightType.Point)
+				return TryGetPointLightClipBoxes(light, output, out count);
+
 			count = 0;
 			return false;
 		}
@@ -278,6 +299,7 @@ namespace Saesentsessis.Fuluma.Core
 		public void Clear()
 		{
 			ClearSpotLights();
+			ClearPointLights();
 			ClearClipBoxes();
 		}
 
@@ -289,12 +311,21 @@ namespace Saesentsessis.Fuluma.Core
 			return ref _dynamicSpotLights;
 		}
 
+		private ref PointLightPool PointPoolOf(LightTransformMode mode)
+		{
+			if (mode == LightTransformMode.Static)
+				return ref _staticPointLights;
+
+			return ref _dynamicPointLights;
+		}
+
 		private void EnsureAllocated()
 		{
 			if (_allocated)
 				return;
 
 			AllocateSpotLights();
+			AllocatePointLights();
 			AllocateClipBoxes();
 
 			_allocated = true;
@@ -313,6 +344,7 @@ namespace Saesentsessis.Fuluma.Core
 				return;
 
 			ReleaseSpotLights();
+			ReleasePointLights();
 			ReleaseClipBoxes();
 
 			_allocated = false;
