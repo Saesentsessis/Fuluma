@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Spot light pixels without any glow (the ray misses the light's volume, or the scene hides it) are discarded
+  instead of blending zero. No visual change; GPU cost unchanged within measurement noise on desktop and Mali.
+
 ## [0.3.0] - 2026-11-30
 
 ### Added
@@ -138,6 +145,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   support compute shaders and structured buffers in vertex shaders: verified on Direct3D 11 and 12 and on Vulkan
   (Mali-G52, Mali-G77); OpenGL ES 3.x isn't supported yet (Mali's drivers have no vertex-stage structured buffers).
 
+[Unreleased]: https://github.com/Saesentsessis/Fuluma/compare/0.3.0...HEAD
 [0.3.0]: https://github.com/Saesentsessis/Fuluma/releases/tag/0.3.0
 [0.2.0]: https://github.com/Saesentsessis/Fuluma/releases/tag/0.2.0
 [0.1.0]: https://github.com/Saesentsessis/Fuluma/releases/tag/0.1.0

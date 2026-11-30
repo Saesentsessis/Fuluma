@@ -296,7 +296,8 @@ float FulumaSceneDistance(float2 positionCS, float3 rayDirection)
 #endif
 }
 
-half4 FulumaSpotLightFragment(Varyings input) : SV_Target
+// The light's glow at this pixel; exactly 0 where the ray misses the volume, the scene hides it or clip boxes cut it away.
+half4 FulumaSpotLightGlow(Varyings input)
 {
     FulumaSpotLight light = FulumaUnpackSpotLightVaryings(input);
     float cosInner = input.lightCosInnerCameraInside.x;
@@ -398,6 +399,18 @@ half4 FulumaSpotLightFragment(Varyings input) : SV_Target
 #endif
 
     return half4(light.radiance * scattering, 0.0);
+}
+
+// Pixels without glow skip the blend (exact discard: no visual change). A threshold discard of faint pixels and an early
+// discard by an upper bound of the glow were measured and rejected: docs/dev/CheapSpotLight.md, section 7. The passes
+// write no depth, so the discard costs no early depth test or hidden-surface removal.
+half4 FulumaSpotLightFragment(Varyings input) : SV_Target
+{
+    half4 glow = FulumaSpotLightGlow(input);
+    if (max(glow.r, max(glow.g, glow.b)) <= 0.0)
+        discard;
+
+    return glow;
 }
 
 #endif // FULUMA_SPOT_LIGHT_FORWARD_PASS_INCLUDED

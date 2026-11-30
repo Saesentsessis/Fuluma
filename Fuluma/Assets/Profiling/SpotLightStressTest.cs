@@ -88,6 +88,7 @@ namespace Saesentsessis.Fuluma.Tests
 		/// The renderer feature drawing the lights, for its settings in the stats (may be null).
 		/// </summary>
 		private FulumaRenderFeature _feature;
+		private Shader _shaderBeforePrototype;
 		private bool _dynamic;
 		private NativeArray<LightHandle> _handles;
 		private JobHandle _moveJob;
@@ -251,6 +252,15 @@ namespace Saesentsessis.Fuluma.Tests
 		/// </summary>
 		public const string MsaaArgument = "-fulumaMsaa";
 
+		/// <summary>
+		/// Player command-line switch followed by a global keyword of the dev project's cheap spot light prototypes
+		/// (<c>Assets/DevTools/CheapSpotLight</c>, e.g. <c>FULUMA_CHEAP_LEAN</c>): the feature draws with the prototype
+		/// shader and that keyword at start. Investigation only (docs/dev/CheapSpotLight.md).
+		/// </summary>
+		public const string CheapPrototypeArgument = "-fulumaCheapPrototype";
+
+		private const string CheapPrototypeShaderName = "Hidden/Fuluma/Dev/SpotLightCheap";
+
 		private void Start()
 		{
 			_feature = FindFeature();
@@ -351,6 +361,24 @@ namespace Saesentsessis.Fuluma.Tests
 			if (TryGetArgumentValue(arguments, EventArgument, out var eventText)
 			    && System.Enum.TryParse(eventText, true, out RenderPassEvent renderPassEvent))
 				_feature.RenderPassEvent = renderPassEvent;
+
+			if (TryGetArgumentValue(arguments, CheapPrototypeArgument, out var prototype))
+				UseCheapPrototype(prototype);
+		}
+
+		private void UseCheapPrototype(string keyword)
+		{
+			var shader = Shader.Find(CheapPrototypeShaderName);
+			if (shader == null)
+			{
+				UnityEngine.Debug.LogError($"[FulumaStats] Cheap prototype shader '{CheapPrototypeShaderName}' is not in this build.");
+				return;
+			}
+
+			_shaderBeforePrototype = _feature.SpotLightShader;
+			_feature.SpotLightShader = shader;
+			Shader.EnableKeyword(keyword);
+			UnityEngine.Debug.Log($"[FulumaStats] Cheap spot light prototype: {keyword}");
 		}
 
 		private static bool TryGetArgumentValue(string[] arguments, string name, out string value)
@@ -372,6 +400,9 @@ namespace Saesentsessis.Fuluma.Tests
 		{
 			_moveJob.Complete();
 			RemoveLights();
+
+			if (_shaderBeforePrototype != null && _feature != null)
+				_feature.SpotLightShader = _shaderBeforePrototype;
 		}
 
 		private void Update()
