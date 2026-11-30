@@ -1,0 +1,933 @@
+using System;
+using Saesentsessis.Fuluma.Core;
+using Saesentsessis.Fuluma.Profiling;
+using Saesentsessis.Fuluma.Rendering.Buffers;
+using Saesentsessis.Fuluma.Rendering.Culling;
+using Saesentsessis.Fuluma.Rendering.Proxy;
+using Saesentsessis.Fuluma.Utils;
+using Saesentsessis.Rendering.Capabilities;
+using Unity.Jobs;
+using Unity.Mathematics;
+using UnityEngine;
+using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
+#if UNITY_6000_5_OR_NEWER
+using Unity.Scripting.LifecycleManagement;
+#endif
+
+namespace Saesentsessis.Fuluma.Rendering.URP
+{
+	/// <summary>
+	/// Draws the fake point lights of one <see cref="LightStore"/>.
+	/// </summary>
+	/// <remarks>
+	/// Built like <see cref="FulumaSpotLightRenderPass"/>: the store's GPU mirror (<c>LightGpuMirror</c>, shared with the
+	/// spot lights) uploads once per frame; per camera this pass culls the lights on the CPU (<c>PointLightCuller</c>,
+	/// started from <c>OnCameraPreCull</c> and waited for when the graph executes), binds the mirror's buffers and the
+	/// visible-index list, and issues one instanced draw per pool (static, dynamic), shading quality, shader pass and proxy
+	/// LOD: the inside pass always with LOD0, the outside pass with the LOD culling picked from each light's screen size.
+	/// The LODs of the <see cref="PointLightProxyArrayDescriptor"/> are submeshes of one mesh, each a sphere already
+	/// inflated to enclose the light's range.
+	/// <para>
+	/// Full-resolution draws read scene depth as a read-only depth input attachment where the platform supports it, else
+	/// URP's <c>_CameraDepthTexture</c>. With a downsampled light buffer (<see cref="FulumaLightBufferPass"/>, enqueued
+	/// after this pass) the lights it takes draw into it (<see cref="ILightBufferClient"/>), the others here.
+	/// </para>
+	/// <para>
+	/// This file holds what doesn't depend on how URP runs the pass; <c>FulumaPointLightRenderPass.RenderGraph.cs</c>
+	/// records it into URP's render graph (Unity 6), <c>FulumaPointLightRenderPass.Compatibility.cs</c> runs it through
+	/// <c>Execute</c> (Unity 2022.3, and Compatibility Mode on 6.0-6.3). Not yet for point lights: clip boxes and the
+	/// constant-buffer path.
+	/// </para>
+	/// </remarks>
+#if UNITY_6000_5_OR_NEWER
+	// Immutable: shader property IDs.
+	[NoAutoStaticsCleanup]
+#endif
+	internal partial class FulumaPointLightRenderPass : ScriptableRenderPass, ILightBufferClient, IDisposable
+	{
+		/// <summary>
+		/// Default of <see cref="MaxVisibleLights"/>.
+		/// </summary>
+		public const int DefaultMaxVisibleLights = 65536;
+
+		private const string MissingPointLightShaderMessage =
+			"The fake point lights need a point light shader (Hidden/Fuluma/Analytical/PointLight); no point lights are drawn.";
+
+		private const string InvalidProxyDescriptorMessage =
+			"The point light proxy descriptor is invalid ({0}); using the built-in proxy LODs.";
+
+		private const string MissingDepthTextureMessage =
+			"Fake point lights need URP's depth texture here (no depth input attachment on this platform); enable 'Depth Texture' in the URP asset.";
+
+		private const string DroppedLightsMessage =
+			"More fake point lights are visible than the render feature's maximum; the rest are skipped. Raise the maximum if this is expected.";
+
+		// Shader passes of Hidden/Fuluma/Analytical/PointLight.
+		private const int InsidePass = 0;
+		private const int OutsidePass = 1;
+
+		private const string DepthInputKeywordName = "_DEPTH_AS_INPUT_ATTACHMENT";
+		private const string DepthInputMsaaKeywordName = "_DEPTH_AS_INPUT_ATTACHMENT_MSAA";
+		private const string DepthLowResKeywordName = "_DEPTH_LOW_RES";
+		private const string DepthNoneKeywordName = "_DEPTH_NONE";
+		private const string NearFadeKeywordName = "_FULUMA_NEAR_FADE";
+		private const string PhaseHenyeyGreensteinKeywordName = "_FULUMA_PHASE_HG";
+		private const string FalloffUnityKeywordName = "_FULUMA_FALLOFF_UNITY";
+		private const string PointLampKeywordName = "_FULUMA_POINT_LAMP";
+		private const string OneSampleKeywordName = "_FULUMA_ONE_SAMPLE";
+
+		/// <summary>
+		/// Shading qualities (<see cref="LightQuality"/>): each has its own material per pool and resolution.
+		/// </summary>
+		private const int QualityCount = 2;
+
+		private static readonly int OutsideZTestId = Shader.PropertyToID("_FulumaOutsideZTest");
+		private static readonly int TransformsId = Shader.PropertyToID("_FulumaPointTransforms");
+		private static readonly int LightsId = Shader.PropertyToID("_FulumaPointLights");
+		private static readonly int MsaaSampleCountId = Shader.PropertyToID("_FulumaMsaaSampleCount");
+		private static readonly int IntensityId = Shader.PropertyToID("_Intensity");
+		private static readonly int NearFadeDistanceId = Shader.PropertyToID("_FulumaNearFadeDistance");
+		private static readonly int PhaseId = Shader.PropertyToID("_FulumaPhase");
+		private static readonly int VisibleLightsId = Shader.PropertyToID("_FulumaVisiblePointLights");
+		private static readonly int VisibleOffsetId = Shader.PropertyToID("_FulumaVisibleOffset");
+		private static readonly int LowResDepthId = Shader.PropertyToID("_FulumaLowResDepth");
+
+		/// <summary>
+		/// One light pass's draws, when it executes, through whichever command buffer URP gives it.
+		/// </summary>
+		/// <param name="lowResDepth">Downsampled buffer only: the low-resolution depth the shader reads; else null.</param>
+		private static void ExecuteDraws<TCommands>(TCommands cmd, DrawPassData data, Texture lowResDepth)
+			where TCommands : struct, IDrawCommands
+		{
+			// The dynamic transform buffer is locked until its copy job finishes; unlock before the GPU reads it.
+			data.Mirror.CompleteUploads();
+
+			var culler = data.Pass.FinishCulling(data.Camera);
+			if (culler == null)
+				return;
+
+			data.Culler = culler;
+
+			// The property block is copied when a draw is recorded, so the values set here hold for this pass's draws.
+			data.Properties.SetBuffer(VisibleLightsId, culler.Buffer);
+			if (lowResDepth != null)
+				data.Properties.SetTexture(LowResDepthId, lowResDepth);
+
+			DrawPool(cmd, data, LightTransformMode.Static);
+			DrawPool(cmd, data, LightTransformMode.Dynamic);
+		}
+
+		/// <summary>
+		/// The draws of <see cref="DrawPassData.DrawSet"/>: all lights; the small outside ones (full resolution next to the
+		/// downsampled buffer); or the inside and large outside ones (the downsampled buffer). Without a large-light split,
+		/// <see cref="PointLightCuller.LargeDraw"/> is empty and the small outside draws hold every outside light.
+		/// </summary>
+		private static void DrawPool<TCommands>(TCommands cmd, DrawPassData data, LightTransformMode pool)
+			where TCommands : struct, IDrawCommands
+		{
+			var culler = data.Culler;
+			var small = data.DrawSet != DrawSet.Large;
+			var large = data.DrawSet != DrawSet.Small;
+			var lodCount = math.min(culler.LodCount, data.LodQualities.Length);
+			var lodQualities = data.LodQualities;
+
+			// Material by material, then LOD by LOD: blending is additive, so the order is free. Each LOD draws with its
+			// own quality; the inside pass always uses LOD0, and so LOD0's quality.
+			var materials = pool == LightTransformMode.Static ? data.StaticMaterials : data.DynamicMaterials;
+			for (var quality = 0; quality < QualityCount; quality++)
+			{
+				if ((data.QualityMask & (1 << quality)) == 0)
+					continue;
+
+				var material = materials[quality];
+
+				if (large && (int)lodQualities[0] == quality)
+					Draw(cmd, data, material, InsidePass, 0, culler.InsideDraw(pool));
+
+				for (var lod = 0; lod < lodCount; lod++)
+				{
+					if ((int)lodQualities[lod] != quality)
+						continue;
+
+					if (small)
+						Draw(cmd, data, material, OutsidePass, lod, culler.OutsideDraw(pool, lod));
+
+					if (large)
+						Draw(cmd, data, material, OutsidePass, lod, culler.LargeDraw(pool, lod));
+				}
+			}
+		}
+
+		private static void Draw<TCommands>(TCommands cmd, DrawPassData data, Material material, int shaderPass, int lod,
+			RangeInt lights) where TCommands : struct, IDrawCommands
+		{
+			if (lights.length == 0 || material == null)
+				return;
+
+			// The property block is copied when the draw is recorded.
+			data.Properties.SetInteger(VisibleOffsetId, lights.start);
+			cmd.DrawMeshInstancedProcedural(data.Mesh, lod, material, shaderPass, lights.length, data.Properties);
+		}
+
+		private readonly bool _depthAsInputAttachment;
+
+		/// <summary>
+		/// <see cref="FulumaSpotLightRenderPass.CompatibilityModeActive"/> when this pass was created.
+		/// </summary>
+		private readonly bool _compatibilityPath;
+
+		private readonly bool _useSceneDepth;
+
+		/// <summary>
+		/// Whether the full-resolution draws read URP's <c>_CameraDepthTexture</c> (scene depth without a depth input
+		/// attachment; fixed per pass).
+		/// </summary>
+		private readonly bool _needsCameraDepthTexture;
+
+		/// <summary>
+		/// The downsampled light buffer this pass draws into; null at full resolution.
+		/// </summary>
+		private readonly FulumaLightBufferPass _lightBufferPass;
+
+		private LightGpuMirror _mirror;
+
+		/// <summary>
+		/// Full-resolution draws (depth keywords set per camera): the settings holder every full-resolution material
+		/// copies.
+		/// </summary>
+		private Material _material;
+
+		/// <summary>
+		/// Draws into the downsampled buffer (<c>_DEPTH_LOW_RES</c>); null without one.
+		/// </summary>
+		private Material _lowResolutionMaterial;
+
+		/// <summary>
+		/// What changes per draw (the visible-light offset) plus what only exists while the pass executes (the
+		/// visible-index buffer and the low-resolution depth); everything per camera or pool lives on the materials.
+		/// </summary>
+		private MaterialPropertyBlock _drawProperties;
+		private MaterialPropertyBlock _lowResolutionDrawProperties;
+
+		private LocalKeyword _depthInputKeyword;
+		private LocalKeyword _depthInputMsaaKeyword;
+		private LocalKeyword _depthLowResKeyword;
+		private LocalKeyword _depthNoneKeyword;
+		private LocalKeyword _nearFadeKeyword;
+		private LocalKeyword _phaseHenyeyGreensteinKeyword;
+		private LocalKeyword _falloffUnityKeyword;
+		private LocalKeyword _pointLampKeyword;
+		private LocalKeyword _oneSampleKeyword;
+
+		/// <summary>
+		/// The materials each pool draws with, by quality (<see cref="LightQuality"/>; Fast adds <c>_FULUMA_ONE_SAMPLE</c>).
+		/// Each pool needs its own because the pool's buffers are bound on the materials. The static Accurate entry is
+		/// the holder itself (<see cref="_material"/> / <see cref="_lowResolutionMaterial"/>); every other one is a copy,
+		/// created on first use and synced from its holder when that changed (<see cref="_holderVersion"/>).
+		/// </summary>
+		private readonly Material[] _staticMaterials = new Material[QualityCount];
+		private readonly Material[] _staticLowResolutionMaterials = new Material[QualityCount];
+		private readonly Material[] _dynamicMaterials = new Material[QualityCount];
+		private readonly Material[] _dynamicLowResolutionMaterials = new Material[QualityCount];
+
+		/// <summary>
+		/// Bumped whenever a holder changes: a copy is re-synced only when its synced version is older.
+		/// </summary>
+		private int _holderVersion = 1;
+		private readonly int[] _staticSyncedVersions = new int[QualityCount];
+		private readonly int[] _staticLowResolutionSyncedVersions = new int[QualityCount];
+		private readonly int[] _dynamicSyncedVersions = new int[QualityCount];
+		private readonly int[] _dynamicLowResolutionSyncedVersions = new int[QualityCount];
+
+		/// <summary>
+		/// The near-plane fade distance while the fade is on, else 0: culling moves lights to the inside pass (the one that
+		/// fades) that much earlier (see <see cref="PointLightCullingCamera.Create"/>).
+		/// </summary>
+		private float _nearFadeCullingDistance;
+
+		/// <summary>
+		/// Every proxy LOD: one mesh with a submesh per LOD, finest first.
+		/// </summary>
+		private Mesh _proxyMesh;
+
+		// Per LOD, for culling: switch sizes and inflations; for statistics: triangles.
+		private float[] _lodScreenSizes;
+		private float[] _lodInflations;
+		private int[] _lodTriangles;
+
+		/// <summary>
+		/// Each LOD's shading quality (the inside pass uses LOD0's), and a bit per quality any LOD uses.
+		/// </summary>
+		private LightQuality[] _lodQualities;
+		private int _qualityMask;
+
+		private PointLightCuller _culler;
+
+		/// <summary>
+		/// Camera whose culling <see cref="BeginCulling"/> started and the next preparation consumes.
+		/// </summary>
+		private Camera _cullingCamera;
+
+		/// <summary>
+		/// The current camera's culling was completed and uploaded by the first of its draws to execute.
+		/// </summary>
+		private bool _cullingFinished;
+
+		/// <summary>
+		/// Per camera, with the light buffer: whether its last culling found lights for it (see
+		/// <see cref="ILightBufferClient.HadLightBufferLights"/>).
+		/// </summary>
+		private readonly System.Collections.Generic.Dictionary<Camera, bool> _lightBufferLightsLastFrame =
+			new(ReferenceEqualityComparer<Camera>.Instance);
+
+		private bool _warnedMissingDepth;
+		private bool _warnedDroppedLights;
+
+		/// <summary>
+		/// The camera context (and its <see cref="FulumaCameraContext.Generation"/>) this pass last prepared a camera for,
+		/// and whether it draws anything for it (see <see cref="FulumaSpotLightRenderPass"/>).
+		/// </summary>
+		private FulumaCameraContext _preparedContext;
+		private int _preparedGeneration;
+		private bool _preparedResult;
+
+		/// <summary>
+		/// Creates the pass's materials, proxy mesh and culler, and acquires the store's GPU mirror.
+		/// </summary>
+		/// <param name="store">The store whose point lights this pass draws.</param>
+		/// <param name="shader">The point light shader (<c>Hidden/Fuluma/Analytical/PointLight</c>).</param>
+		/// <param name="initialCapacity">Capacity, in point lights, of the store's GPU buffers if this pass creates them;
+		/// they grow when needed.</param>
+		/// <param name="proxyDescriptor">Proxy LODs; null uses the built-in set.</param>
+		/// <param name="useLods">False: only the descriptor's LOD0 is built and drawn, and culling takes its fast path.</param>
+		/// <param name="lightBuffer">The downsampled light buffer the lights draw into (which ones: its
+		/// <see cref="FulumaLightBufferPass.Lights"/>); null draws them all straight onto the camera. Add this pass to it
+		/// (<see cref="FulumaLightBufferPass.AddClient"/>) once created.</param>
+		/// <param name="useSceneDepth">False: the lights ignore the scene's geometry (no depth reads, no depth texture or
+		/// prepass).</param>
+		/// <param name="initialSpotCapacity">Capacity, in spot lights, of the store's GPU buffers if this pass creates them
+		/// (the mirror holds every light type).</param>
+		/// <param name="initialClipBoxCapacity">Capacity, in clip boxes, of the store's GPU box buffers if this pass creates
+		/// them.</param>
+		/// <param name="dynamicBufferCount">Buffers the store's per-frame GPU data rotates through, 1 to 3, if this pass
+		/// creates them.</param>
+		/// <param name="bufferType">The GPU buffer type setting, resolved as the spot light pass does so both share the
+		/// store's GPU mirror.</param>
+		/// <exception cref="ArgumentNullException"><paramref name="store"/> is null.</exception>
+		public FulumaPointLightRenderPass(LightStore store, Shader shader, int initialCapacity = 256,
+			PointLightProxyArrayDescriptor proxyDescriptor = null, bool useLods = true, FulumaLightBufferPass lightBuffer = null,
+			bool useSceneDepth = true, int initialSpotCapacity = LightGpuMirror.MinimumCapacity,
+			int initialClipBoxCapacity = ClipBoxGpuSection.MinimumCapacity,
+			int dynamicBufferCount = LightGpuMirror.DefaultRingLength, GpuBufferType bufferType = GpuBufferType.Auto)
+		{
+			_compatibilityPath = FulumaSpotLightRenderPass.CompatibilityModeActive;
+			_lightBufferPass = lightBuffer;
+			_useSceneDepth = useSceneDepth;
+
+			// The light buffer reads its own low-resolution depth. Full-resolution draws (no buffer, or the small lights of
+			// LargeOnly) read the depth input attachment where supported, else URP's depth texture (always on the
+			// Compatibility path).
+			var fullResolution = _lightBufferPass == null || SplitsLargeLights;
+			_depthAsInputAttachment = _useSceneDepth && fullResolution && _compatibilityPath == false
+			                          && FulumaSpotLightRenderPass.DepthInputAttachmentSupported;
+			_needsCameraDepthTexture = _useSceneDepth && fullResolution && _depthAsInputAttachment == false;
+			ConfigureInput(_needsCameraDepthTexture ? ScriptableRenderPassInput.Depth : ScriptableRenderPassInput.None);
+#if UNITY_6000_0_OR_NEWER
+			requiresIntermediateTexture = _depthAsInputAttachment;
+#endif
+
+			if (store == null)
+				throw new ArgumentNullException(nameof(store));
+
+			// Without a shader the pass exists but draws nothing (see IsCreated).
+			if (shader == null)
+			{
+				Debug.LogError(StringUtils.PrependFulumaPrefix(MissingPointLightShaderMessage));
+				return;
+			}
+
+			var storage = GpuBufferTypes.Resolve(bufferType, GpuCapabilities.Current);
+			if (storage == GpuBufferStorage.None)
+				return;
+
+			CreateMaterialAndProxy(shader, proxyDescriptor, useLods);
+			if (_lightBufferPass != null)
+				CreateLowResolutionMaterial();
+
+			_culler = new PointLightCuller();
+			_drawProperties = new MaterialPropertyBlock();
+			_lowResolutionDrawProperties = new MaterialPropertyBlock();
+
+			_mirror = LightGpuMirror.Acquire(store, initialSpotCapacity, initialClipBoxCapacity, dynamicBufferCount,
+				constantBuffers: storage == GpuBufferStorage.Constant, initialPointCapacity: initialCapacity);
+		}
+
+		/// <summary>
+		/// Whether the lights read the scene's depth, so geometry hides the glow behind it.
+		/// </summary>
+		public bool UsesSceneDepth => _useSceneDepth;
+
+		/// <summary>
+		/// Store this pass draws.
+		/// </summary>
+		public LightStore Store => _mirror?.Store;
+
+		/// <summary>
+		/// Whether URP runs this pass through <c>Execute</c> (Compatibility Mode, read when the pass was created).
+		/// </summary>
+		public bool UsesCompatibilityPath => _compatibilityPath;
+
+		/// <summary>
+		/// Whether full-resolution draws read scene depth as an input attachment (true) or from
+		/// <c>_CameraDepthTexture</c> (false).
+		/// </summary>
+		public bool UsesDepthInputAttachment => _depthAsInputAttachment;
+
+		/// <summary>
+		/// Most point lights drawn per camera, over both pools. Visible lights past it are skipped (with a warning).
+		/// </summary>
+		public int MaxVisibleLights { get; set; } = DefaultMaxVisibleLights;
+
+		/// <summary>
+		/// Whether large and camera-inside lights go to the downsampled buffer while the rest draw at full resolution.
+		/// </summary>
+		internal bool SplitsLargeLights => _lightBufferPass != null && _lightBufferPass.SplitsLargeLights;
+
+		/// <summary>
+		/// The downsampled light buffer this pass draws into, or null.
+		/// </summary>
+		internal FulumaLightBufferPass LightBufferPass => _lightBufferPass;
+
+		/// <summary>
+		/// Compatibility path: the camera context the feature shares between its passes and resets per camera (see
+		/// <see cref="FulumaCameraContext"/>).
+		/// </summary>
+		internal FulumaCameraContext CompatibilityContext { get; set; } = new();
+
+		internal Material Material => _material;
+
+		internal Material LowResolutionMaterial => _lowResolutionMaterial;
+
+		internal Mesh ProxyMesh => _proxyMesh;
+
+		/// <summary>
+		/// Proxy LODs drawn (submeshes of <see cref="ProxyMesh"/>).
+		/// </summary>
+		internal int LodCount => _lodQualities?.Length ?? 0;
+
+		/// <summary>
+		/// The shading quality LOD <paramref name="lod"/> draws with.
+		/// </summary>
+		internal LightQuality LodQuality(int lod) => _lodQualities[lod];
+
+		/// <summary>
+		/// The material the static pool's lights of a quality drew with at full resolution, or null if none was needed yet
+		/// (tests).
+		/// </summary>
+		internal Material StaticMaterial(LightQuality quality) => _staticMaterials[(int)quality];
+
+		internal PointLightCuller Culler => _culler;
+
+		/// <summary>
+		/// Whether the last prepared camera's culling was started by <see cref="BeginCulling"/> (for tests).
+		/// </summary>
+		internal bool LastCullingStartedEarly { get; private set; }
+
+		/// <summary>
+		/// The GPU copy of the store this pass draws (for tests).
+		/// </summary>
+		internal LightGpuMirror Mirror => _mirror;
+
+		/// <summary>
+		/// Whether the pass could be built (a shader, and a GPU that supports it); a pass that couldn't draws nothing.
+		/// </summary>
+		internal bool IsCreated => _material != null && _mirror != null;
+
+		/// <summary>
+		/// Fades the inside pass's glow to 0 where its proxy meets the near plane, over <paramref name="distance"/> (see
+		/// <see cref="FulumaSpotLightRenderPass.SetNearPlaneFade"/>).
+		/// </summary>
+		public void SetNearPlaneFade(bool enabled, float distance)
+		{
+			distance = math.max(1e-4f, distance);
+			_nearFadeCullingDistance = enabled ? distance : 0f;
+
+			foreach (var material in new[] { _material, _lowResolutionMaterial })
+			{
+				if (material == null)
+					continue;
+
+				material.SetKeyword(_nearFadeKeyword, enabled);
+				material.SetFloat(NearFadeDistanceId, distance);
+			}
+
+			_holderVersion++;
+		}
+
+		/// <summary>
+		/// The light model's optional parts, shared with the spot lights (see
+		/// <see cref="FulumaSpotLightRenderPass.SetScattering"/>).
+		/// </summary>
+		public void SetScattering(ScatteringPhase phase, float anisotropy, DistanceFalloff falloff, LampGlare glare)
+		{
+			var phaseConstants = FulumaSpotLightRenderPass.PhaseConstants(anisotropy);
+
+			foreach (var material in new[] { _material, _lowResolutionMaterial })
+			{
+				if (material == null)
+					continue;
+
+				material.SetKeyword(_phaseHenyeyGreensteinKeyword, phase == ScatteringPhase.HenyeyGreenstein);
+				material.SetVector(PhaseId, phaseConstants);
+				material.SetKeyword(_falloffUnityKeyword, falloff == DistanceFalloff.Unity);
+				material.SetKeyword(_pointLampKeyword, glare == LampGlare.Point);
+			}
+
+			_holderVersion++;
+		}
+
+		/// <summary>
+		/// Global multiplier on every light's brightness (the materials' <c>_Intensity</c>). Applies immediately.
+		/// </summary>
+		public void SetIntensity(float intensity)
+		{
+			if (_material != null)
+				_material.SetFloat(IntensityId, intensity);
+
+			if (_lowResolutionMaterial != null)
+				_lowResolutionMaterial.SetFloat(IntensityId, intensity);
+
+			_holderVersion++;
+		}
+
+		/// <summary>
+		/// Starts this camera's culling early (see <see cref="FulumaSpotLightRenderPass.BeginCulling"/>).
+		/// </summary>
+		public void BeginCulling(Camera camera, Matrix4x4 view, Matrix4x4 projection, Vector3 position)
+		{
+			if (IsCreated == false || camera == null)
+				return;
+
+			ScheduleCulling(camera, view, projection, position);
+		}
+
+		/// <summary>
+		/// Releases the culler, the materials and the proxy mesh, and this pass's hold on the store's GPU mirror.
+		/// </summary>
+		public void Dispose()
+		{
+			_culler?.Dispose();
+			_culler = null;
+
+			_mirror?.Release();
+			_mirror = null;
+
+			_drawProperties?.Clear();
+			_drawProperties = null;
+
+			_lowResolutionDrawProperties?.Clear();
+			_lowResolutionDrawProperties = null;
+
+			if (_proxyMesh != null)
+			{
+				CoreUtils.Destroy(_proxyMesh);
+				_proxyMesh = null;
+			}
+
+			if (_material != null)
+			{
+				CoreUtils.Destroy(_material);
+				_material = null;
+			}
+
+			if (_lowResolutionMaterial != null)
+			{
+				CoreUtils.Destroy(_lowResolutionMaterial);
+				_lowResolutionMaterial = null;
+			}
+
+			// The static Accurate entries are the holders destroyed above; every other entry is a copy.
+			for (var i = 0; i < QualityCount; i++)
+			{
+				if (i > 0)
+				{
+					CoreUtils.Destroy(_staticMaterials[i]);
+					CoreUtils.Destroy(_staticLowResolutionMaterials[i]);
+				}
+
+				CoreUtils.Destroy(_dynamicMaterials[i]);
+				CoreUtils.Destroy(_dynamicLowResolutionMaterials[i]);
+				_staticMaterials[i] = null;
+				_staticLowResolutionMaterials[i] = null;
+				_dynamicMaterials[i] = null;
+				_dynamicLowResolutionMaterials[i] = null;
+			}
+
+			_lightBufferLightsLastFrame.Clear();
+		}
+
+		/// <summary>
+		/// Starts preparing a camera: takes the camera whose culling <see cref="BeginCulling"/> started (consumed whatever
+		/// happens next).
+		/// </summary>
+		/// <returns>False when there is nothing to draw.</returns>
+		private bool TryBeginPreparingCamera(out Camera culledCamera)
+		{
+			culledCamera = _cullingCamera;
+			_cullingCamera = null;
+			return IsCreated && _mirror.PointLights.StaticCount + _mirror.PointLights.DynamicCount > 0;
+		}
+
+		/// <summary>
+		/// Finishes preparing a camera once its MSAA sample count is known: depth keywords, its culling (scheduled now if
+		/// <see cref="BeginCulling"/> didn't run for it) and the materials' buffers.
+		/// </summary>
+		private void FinishPreparingCamera(int msaaSamples, Camera camera, Camera culledCamera, Matrix4x4 view,
+			Matrix4x4 projection, Vector3 position)
+		{
+			SetDepthKeywords(msaaSamples);
+			EnsureCullingStarted(camera, culledCamera, view, projection, position);
+			BindMaterials(msaaSamples);
+		}
+
+		/// <summary>
+		/// False, warned once, when the full-resolution draws need URP's <c>_CameraDepthTexture</c> and URP has none.
+		/// </summary>
+		private bool HasNeededDepthTexture(bool cameraDepthTextureExists)
+		{
+			if (_needsCameraDepthTexture == false || cameraDepthTextureExists)
+				return true;
+
+			if (_warnedMissingDepth == false)
+			{
+				Debug.LogWarning(StringUtils.PrependFulumaPrefix(MissingDepthTextureMessage));
+				_warnedMissingDepth = true;
+			}
+
+			return false;
+		}
+
+		private void FillPassData(DrawPassData data, bool lowResolution, Camera camera, DrawSet drawSet)
+		{
+			data.Mirror = _mirror;
+			data.Mesh = _proxyMesh;
+			data.LodQualities = _lodQualities;
+			data.QualityMask = _qualityMask;
+			data.StaticMaterials = lowResolution ? _staticLowResolutionMaterials : _staticMaterials;
+			data.DynamicMaterials = lowResolution ? _dynamicLowResolutionMaterials : _dynamicMaterials;
+			data.Properties = lowResolution ? _lowResolutionDrawProperties : _drawProperties;
+			data.Pass = this;
+			data.Camera = camera;
+			data.DrawSet = drawSet;
+		}
+
+		/// <summary>
+		/// Whether this camera's last culling had lights for the downsampled buffer (a camera not seen yet counts as yes).
+		/// Bounded: forgets every camera once it has seen many.
+		/// </summary>
+		private bool LightBufferLightsLastFrame(Camera camera)
+		{
+			if (_lightBufferLightsLastFrame.Count > 32)
+				_lightBufferLightsLastFrame.Clear();
+
+			return _lightBufferLightsLastFrame.TryGetValue(camera, out var any) == false || any;
+		}
+
+		private void CreateMaterialAndProxy(Shader shader, PointLightProxyArrayDescriptor proxyDescriptor, bool useLods)
+		{
+			var lodCount = useLods ? PointLightProxyArrayDescriptor.MaxLodCount : 1;
+			PointLightProxyLods lods;
+			try
+			{
+				lods = PointLightProxyMeshBuilder.CreateLods(proxyDescriptor, lodCount);
+			}
+			catch (ArgumentException exception) when (proxyDescriptor != null)
+			{
+				// No LODs, a band below 3 vertices, a resolution out of range, or more vertices than 16-bit indices allow.
+				Debug.LogError(StringUtils.PrependFulumaPrefix(string.Format(InvalidProxyDescriptorMessage, exception.Message)),
+					proxyDescriptor);
+				lods = PointLightProxyMeshBuilder.CreateLods((PointLightProxyArrayDescriptor)null, lodCount);
+			}
+
+			_proxyMesh = lods.Mesh;
+			_lodScreenSizes = lods.ScreenSizes;
+			_lodInflations = lods.Inflations;
+			_lodQualities = lods.Qualities;
+			_lodTriangles = new int[lods.Count];
+			_qualityMask = 0;
+			for (var lod = 0; lod < lods.Count; lod++)
+			{
+				_lodTriangles[lod] = (int)(_proxyMesh.GetIndexCount(lod) / 3);
+				_qualityMask |= 1 << (int)_lodQualities[lod];
+			}
+
+			_material = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
+
+			_depthInputKeyword = new LocalKeyword(shader, DepthInputKeywordName);
+			_depthInputMsaaKeyword = new LocalKeyword(shader, DepthInputMsaaKeywordName);
+			_depthLowResKeyword = new LocalKeyword(shader, DepthLowResKeywordName);
+			_depthNoneKeyword = new LocalKeyword(shader, DepthNoneKeywordName);
+			_nearFadeKeyword = new LocalKeyword(shader, NearFadeKeywordName);
+			_phaseHenyeyGreensteinKeyword = new LocalKeyword(shader, PhaseHenyeyGreensteinKeywordName);
+			_falloffUnityKeyword = new LocalKeyword(shader, FalloffUnityKeywordName);
+			_pointLampKeyword = new LocalKeyword(shader, PointLampKeywordName);
+			_oneSampleKeyword = new LocalKeyword(shader, OneSampleKeywordName);
+			_material.SetKeyword(_depthNoneKeyword, _useSceneDepth == false);
+			_material.SetFloat(OutsideZTestId, (float)(_useSceneDepth ? CompareFunction.LessEqual : CompareFunction.Always));
+		}
+
+		/// <summary>
+		/// The material of the draws into the downsampled buffer: the scene depth comes from the buffer's own
+		/// low-resolution depth (<c>_DEPTH_LOW_RES</c>).
+		/// </summary>
+		private void CreateLowResolutionMaterial()
+		{
+			_lowResolutionMaterial = new Material(_material.shader) { hideFlags = HideFlags.HideAndDontSave };
+			_lowResolutionMaterial.SetKeyword(_depthLowResKeyword, _useSceneDepth);
+			_lowResolutionMaterial.SetKeyword(_depthNoneKeyword, _useSceneDepth == false);
+			_lowResolutionMaterial.SetFloat(OutsideZTestId, _material.GetFloat(OutsideZTestId));
+		}
+
+		private void ScheduleCulling(Camera camera, Matrix4x4 view, Matrix4x4 projection, Vector3 position)
+		{
+			using var profilerScope = FulumaProfiling.PointCullingSchedule.Auto();
+
+			var cullingCamera = PointLightCullingCamera.Create(view, projection, position, camera.orthographic,
+				camera.nearClipPlane, _lodScreenSizes, _lodInflations,
+				SplitsLargeLights ? _lightBufferPass.LargeLightScreenSize : 0f, _nearFadeCullingDistance);
+
+			_culler.Schedule(_mirror.Store, cullingCamera, _mirror.PointLights.StaticCount, _mirror.PointLights.DynamicCount);
+			_cullingCamera = camera;
+			_cullingFinished = false;
+
+			JobHandle.ScheduleBatchedJobs();
+		}
+
+		/// <summary>
+		/// CPU culling for this camera; normally already running since <c>OnCameraPreCull</c>.
+		/// </summary>
+		private void EnsureCullingStarted(Camera camera, Camera culledCamera, Matrix4x4 view, Matrix4x4 projection,
+			Vector3 position)
+		{
+			LastCullingStartedEarly = culledCamera == camera;
+
+			if (LastCullingStartedEarly == false)
+				ScheduleCulling(camera, view, projection, position);
+		}
+
+		/// <summary>
+		/// The full-resolution material's depth keywords for this camera (the downsampled buffer's always reads
+		/// <c>_DEPTH_LOW_RES</c>); see <see cref="FulumaSpotLightRenderPass"/>.
+		/// </summary>
+		private void SetDepthKeywords(int msaaSamples)
+		{
+			var single = _depthAsInputAttachment && msaaSamples <= 1;
+			var multi = _depthAsInputAttachment && msaaSamples > 1;
+			if (_material.IsKeywordEnabled(_depthInputKeyword) == single && _material.IsKeywordEnabled(_depthInputMsaaKeyword) == multi)
+				return;
+
+			_material.SetKeyword(_depthInputKeyword, single);
+			_material.SetKeyword(_depthInputMsaaKeyword, multi);
+			_holderVersion++;
+		}
+
+		/// <summary>
+		/// Per camera, while it is recorded: every material this camera may draw with takes the holder's current state and
+		/// its pool's buffers (the mirror uploaded them at <c>beginContextRendering</c> and may have recreated them).
+		/// </summary>
+		private void BindMaterials(int msaaSamples)
+		{
+			using var profilerScope = FulumaProfiling.PointMaterialBinding.Auto();
+
+			if (_mirror.PointLights.StaticCount > 0)
+			{
+				BindPool(_material, _staticMaterials, _staticSyncedVersions, LightTransformMode.Static, msaaSamples);
+				if (_lowResolutionMaterial != null)
+					BindPool(_lowResolutionMaterial, _staticLowResolutionMaterials, _staticLowResolutionSyncedVersions,
+						LightTransformMode.Static, 1);
+			}
+
+			if (_mirror.PointLights.DynamicCount > 0)
+			{
+				BindPool(_material, _dynamicMaterials, _dynamicSyncedVersions, LightTransformMode.Dynamic, msaaSamples);
+				if (_lowResolutionMaterial != null)
+					BindPool(_lowResolutionMaterial, _dynamicLowResolutionMaterials, _dynamicLowResolutionSyncedVersions,
+						LightTransformMode.Dynamic, 1);
+			}
+		}
+
+		private void BindPool(Material holder, Material[] materials, int[] syncedVersions, LightTransformMode pool,
+			int msaaSamples)
+		{
+			var dynamic = pool == LightTransformMode.Dynamic;
+			var transforms = dynamic ? _mirror.PointLights.DynamicTransforms : _mirror.PointLights.StaticTransforms;
+			var lights = dynamic ? _mirror.PointLights.DynamicLights : _mirror.PointLights.StaticLights;
+
+			for (var quality = 0; quality < QualityCount; quality++)
+			{
+				if ((_qualityMask & (1 << quality)) == 0)
+					continue;
+
+				var material = MaterialFor(holder, materials, syncedVersions, (LightQuality)quality, dynamic);
+				material.SetBuffer(TransformsId, transforms);
+				material.SetBuffer(LightsId, lights);
+				material.SetInteger(MsaaSampleCountId, msaaSamples);
+			}
+		}
+
+		/// <summary>
+		/// A pool's material for a quality, created on first use and synced from the holder when the holder changed since:
+		/// the static set's Accurate material is the holder itself; every other one copies the holder's properties and
+		/// keywords and adds its quality keyword.
+		/// </summary>
+		private Material MaterialFor(Material holder, Material[] materials, int[] syncedVersions, LightQuality quality,
+			bool dynamic)
+		{
+			if (quality == LightQuality.Accurate && dynamic == false)
+				return materials[0] = holder;
+
+			var index = (int)quality;
+			var material = materials[index];
+			if (material != null && syncedVersions[index] == _holderVersion)
+				return material;
+
+			material = materials[index] ??= new Material(holder.shader) { hideFlags = HideFlags.HideAndDontSave };
+			syncedVersions[index] = _holderVersion;
+			material.CopyPropertiesFromMaterial(holder);
+			material.SetKeyword(_oneSampleKeyword, quality == LightQuality.Fast);
+			return material;
+		}
+
+		/// <summary>
+		/// Waits for this camera's culling and uploads the visible indices, once: the first of the camera's draws to
+		/// execute does it. Null when nothing is visible.
+		/// </summary>
+		private PointLightCuller FinishCulling(Camera camera)
+		{
+			if (_culler == null)
+				return null;
+
+			if (_cullingFinished == false)
+			{
+				_cullingFinished = true;
+				_mirror.CompleteUploads();
+
+				using (FulumaProfiling.PointCullingWait.Auto())
+					_culler.Complete(MaxVisibleLights);
+
+				WarnOnceIfLightsDropped();
+				RecordDrawStats();
+
+				if (_lightBufferPass != null && camera != null)
+					_lightBufferLightsLastFrame[camera] = SplitsLargeLights ? _culler.LowResolutionLights > 0 : _culler.Visible > 0;
+
+				if (_culler.Visible > 0)
+				{
+					using (FulumaProfiling.PointCullingUpload.Auto())
+						_culler.Upload();
+				}
+			}
+
+			return _culler.Visible == 0 ? null : _culler;
+		}
+
+		/// <summary>
+		/// Lights and proxy triangles per LOD, for <see cref="FulumaProfiling"/>.
+		/// </summary>
+		private void RecordDrawStats()
+		{
+			var perLod = FulumaProfiling.PointLightsPerLod;
+			Array.Clear(perLod, 0, perLod.Length);
+
+			var triangles = 0L;
+			for (var lod = 0; lod < math.min(_culler.LodCount, _lodTriangles.Length); lod++)
+			{
+				var lights = _culler.OutsideDraw(LightTransformMode.Static, lod).length + _culler.OutsideDraw(LightTransformMode.Dynamic, lod).length
+				             + _culler.LargeDraw(LightTransformMode.Static, lod).length + _culler.LargeDraw(LightTransformMode.Dynamic, lod).length;
+				if (lod == 0)
+					lights += _culler.InsideDraw(LightTransformMode.Static).length + _culler.InsideDraw(LightTransformMode.Dynamic).length;
+
+				perLod[lod] = lights;
+				triangles += (long)lights * _lodTriangles[lod];
+			}
+
+			FulumaProfiling.LastVisiblePointLights = _culler.Visible;
+			FulumaProfiling.LastPointLightTriangles = triangles;
+		}
+
+		private void WarnOnceIfLightsDropped()
+		{
+			if (_culler.Dropped == 0 || _warnedDroppedLights)
+				return;
+
+			Debug.LogWarning(StringUtils.PrependFulumaPrefix(DroppedLightsMessage));
+			_warnedDroppedLights = true;
+		}
+
+		/// <summary>
+		/// Which visible lights a draw pass draws.
+		/// </summary>
+		private enum DrawSet
+		{
+			/// <summary>
+			/// Every visible light.
+			/// </summary>
+			All,
+
+			/// <summary>
+			/// The small outside lights (full resolution, next to the downsampled buffer).
+			/// </summary>
+			Small,
+
+			/// <summary>
+			/// The inside and large outside lights (the downsampled buffer).
+			/// </summary>
+			Large
+		}
+
+		/// <summary>
+		/// The command buffer a draw pass draws through: RenderGraph's raster command buffer, or URP's plain one in
+		/// Compatibility Mode (a struct, so neither path boxes or allocates).
+		/// </summary>
+		private interface IDrawCommands
+		{
+			void DrawMeshInstancedProcedural(Mesh mesh, int submesh, Material material, int shaderPass, int count,
+				MaterialPropertyBlock properties);
+		}
+
+		/// <summary>
+		/// What one draw pass draws, filled when it is recorded (<see cref="FillPassData"/>).
+		/// </summary>
+		private class DrawPassData
+		{
+			public LightGpuMirror Mirror;
+			public FulumaPointLightRenderPass Pass;
+			public Camera Camera;
+			public DrawSet DrawSet;
+			public Mesh Mesh;
+			public LightQuality[] LodQualities;
+
+			/// <summary>
+			/// A bit per quality some LOD uses: only those materials are bound.
+			/// </summary>
+			public int QualityMask;
+
+			/// <summary>
+			/// Each pool's materials by quality (bound per camera, <see cref="BindMaterials"/>).
+			/// </summary>
+			public Material[] StaticMaterials;
+			public Material[] DynamicMaterials;
+
+			/// <summary>
+			/// The per-draw block: the first light, the visible-index buffer, the buffer's low-resolution depth.
+			/// </summary>
+			public MaterialPropertyBlock Properties;
+
+			/// <summary>
+			/// The camera's culler, set when the pass executes (after <see cref="FinishCulling"/>).
+			/// </summary>
+			public PointLightCuller Culler;
+		}
+	}
+}

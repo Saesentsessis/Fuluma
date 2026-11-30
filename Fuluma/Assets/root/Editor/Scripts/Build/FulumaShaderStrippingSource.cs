@@ -27,7 +27,10 @@ namespace Saesentsessis.Fuluma.Editor.Build
 	/// </remarks>
 	internal sealed class FulumaShaderStrippingSource : IShaderStrippingSource
 	{
-		private static readonly ShaderKeywordSchema[] SchemaList = { FulumaShaderKeywords.SpotLight, FulumaShaderKeywords.LightBuffer };
+		private static readonly ShaderKeywordSchema[] SchemaList =
+		{
+			FulumaShaderKeywords.SpotLight, FulumaShaderKeywords.PointLight, FulumaShaderKeywords.LightBuffer
+		};
 
 		/// <summary>
 		/// The spot light variants <paramref name="feature"/> can draw with on <paramref name="context"/>'s platform (every
@@ -52,6 +55,47 @@ namespace Saesentsessis.Fuluma.Editor.Build
 				KeywordValues(ReachableVariants(feature, context)));
 			pattern = schema.WithValues(pattern, FulumaShaderKeywords.SpotLightQuality, Qualities(feature));
 			return pattern;
+		}
+
+		/// <summary>
+		/// The point light variants <paramref name="feature"/> can draw with (structured buffers only, no clip boxes yet).
+		/// </summary>
+		internal static VariantBits PointLightPattern(FulumaRenderFeature feature)
+		{
+			var schema = FulumaShaderKeywords.PointLight;
+			var pattern = schema.AllValues;
+
+			pattern = schema.WithValues(pattern, FulumaShaderKeywords.DepthSource, DepthSources(feature));
+			pattern = schema.WithValue(pattern, FulumaShaderKeywords.NearPlaneFade, feature.UseNearPlaneFade ? 1 : 0);
+			pattern = schema.WithValue(pattern, FulumaShaderKeywords.ScatteringPhase,
+				feature.ScatteringPhase == ScatteringPhase.HenyeyGreenstein ? 1 : 0);
+			pattern = schema.WithValue(pattern, FulumaShaderKeywords.DistanceFalloff, feature.DistanceFalloff == DistanceFalloff.Unity ? 1 : 0);
+			pattern = schema.WithValue(pattern, FulumaShaderKeywords.LampGlare, feature.LampGlare == LampGlare.Point ? 1 : 0);
+			pattern = schema.WithValues(pattern, FulumaShaderKeywords.PointLightQuality, PointQualities(feature));
+			return pattern;
+		}
+
+		/// <summary>
+		/// The <see cref="FulumaShaderKeywords.PointLightQuality"/> values <paramref name="feature"/> can draw with: Accurate
+		/// always, Fast when one of the point LODs it draws uses it (as <see cref="Qualities"/> for spot lights; the built-in
+		/// point LODs are all Accurate).
+		/// </summary>
+		internal static ulong PointQualities(FulumaRenderFeature feature)
+		{
+			var descriptor = feature.PointLightDescriptor;
+			if (descriptor == null || descriptor.LodCount == 0)
+				return 1UL << FulumaShaderKeywords.QualityAccurate;
+
+			var lods = descriptor.Lods;
+			var count = feature.UsePointLightLods ? System.Math.Min(lods.Length, PointLightProxyArrayDescriptor.MaxLodCount) : 1;
+			var values = 1UL << FulumaShaderKeywords.QualityAccurate;
+			for (var i = 0; i < count; i++)
+			{
+				if (lods[i].Quality == LightQuality.Fast)
+					values |= 1UL << FulumaShaderKeywords.QualityFast;
+			}
+
+			return values;
 		}
 
 		/// <summary>
@@ -226,14 +270,17 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			List<string> sourceNames)
 		{
 			var spotLight = schema == FulumaShaderKeywords.SpotLight;
-			if (spotLight == false && schema != FulumaShaderKeywords.LightBuffer)
+			var pointLight = schema == FulumaShaderKeywords.PointLight;
+			if (spotLight == false && pointLight == false && schema != FulumaShaderKeywords.LightBuffer)
 				return;
 
 			var features = new List<UsedFeature>();
 			CollectFeatures(context, features);
 			foreach (var used in features)
 			{
-				var pattern = spotLight ? SpotLightPattern(used.Feature, context) : LightBufferPattern(used.Feature);
+				var pattern = spotLight ? SpotLightPattern(used.Feature, context)
+					: pointLight ? PointLightPattern(used.Feature)
+					: LightBufferPattern(used.Feature);
 				if (patterns.Contains(pattern) == false)
 					patterns.Add(pattern);
 

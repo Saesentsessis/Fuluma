@@ -32,6 +32,18 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			return data;
 		}
 
+		/// <summary>
+		/// A white point light of range 4 and intensity 1.
+		/// </summary>
+		public static PointLightData DefaultTestPointLight()
+		{
+			var data = PointLightData.Default;
+			data.Color = new Color32(255, 255, 255, 255);
+			data.Intensity = 1f;
+			data.Range = 4f;
+			return data;
+		}
+
 		private static RenderTexture CreateTarget(int size)
 		{
 			var target = new RenderTexture(size, size, GraphicsFormat.R16G16B16A16_SFloat, GraphicsFormat.D32_SFloat_S8_UInt)
@@ -64,6 +76,11 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		private readonly List<(Vector3 position, Quaternion rotation, SpotLightData data)> _lightPlacements = new();
 		private readonly List<LightHandle> _lights = new();
 		private readonly List<ClipBoxReference[]> _lightBoxes = new();
+		private readonly List<(Vector3 position, PointLightData data)> _pointLightPlacements = new();
+		private bool _pointDescriptorReplaced;
+		private PointLightProxyArrayDescriptor _previousPointDescriptor;
+		private bool _pointLodsReplaced;
+		private bool _previousPointLods;
 
 		/// <summary>
 		/// Whether the lights go into the dynamic pool (each following a GameObject's transform) instead of the static one.
@@ -248,6 +265,41 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		{
 			_lightPlacements.Add((position, rotation, data));
 			_lightBoxes.Add(null);
+		}
+
+		/// <summary>
+		/// A point light; like spot lights, it only exists in the store during <see cref="RenderLightContribution"/>.
+		/// </summary>
+		public void AddPointLight(Vector3 position) => AddPointLight(position, DefaultTestPointLight());
+
+		public void AddPointLight(Vector3 position, PointLightData data) => _pointLightPlacements.Add((position, data));
+
+		/// <summary>
+		/// The feature's point light proxy LODs until <see cref="Dispose"/> (null: the built-in set).
+		/// </summary>
+		public void UsePointLightDescriptor(PointLightProxyArrayDescriptor descriptor)
+		{
+			if (_pointDescriptorReplaced == false)
+			{
+				_previousPointDescriptor = Feature.PointLightDescriptor;
+				_pointDescriptorReplaced = true;
+			}
+
+			Feature.PointLightDescriptor = descriptor;
+		}
+
+		/// <summary>
+		/// The feature's Point Light LODs fidelity setting until <see cref="Dispose"/>.
+		/// </summary>
+		public void UsePointLightLods(bool enabled)
+		{
+			if (_pointLodsReplaced == false)
+			{
+				_previousPointLods = Feature.UsePointLightLods;
+				_pointLodsReplaced = true;
+			}
+
+			Feature.UsePointLightLods = enabled;
 		}
 
 		/// <summary>
@@ -490,6 +542,12 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			if (_descriptorReplaced)
 				SetFeatureDescriptor(_previousDescriptor);
 
+			if (_pointDescriptorReplaced)
+				Feature.PointLightDescriptor = _previousPointDescriptor;
+
+			if (_pointLodsReplaced)
+				Feature.UsePointLightLods = _previousPointLods;
+
 			if (_scaleReplaced)
 				Feature.LightBufferScale = _previousScale;
 
@@ -587,6 +645,24 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 
 				if (_lightBoxes[i] != null)
 					Assert.IsTrue(Feature.Store.SetClipBoxes(handle, _lightBoxes[i]), "Clip boxes of a test light.");
+			}
+
+			foreach (var (position, data) in _pointLightPlacements)
+			{
+				LightHandle handle;
+				if (_dynamicLights)
+				{
+					var go = new GameObject("Fuluma Test Point Light") { hideFlags = HideFlags.HideAndDontSave };
+					go.transform.position = position;
+					_lightObjects.Add(go);
+					handle = Feature.Store.AddPointLight(go.transform, data);
+				}
+				else
+				{
+					handle = Feature.Store.AddPointLight(position, data);
+				}
+
+				_lights.Add(handle);
 			}
 		}
 

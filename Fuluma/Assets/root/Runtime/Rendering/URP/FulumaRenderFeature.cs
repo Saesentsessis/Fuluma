@@ -22,16 +22,18 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// The features a new render feature starts with: everything except <see cref="FidelityFeatures.WideConePrecision"/>.
 		/// </summary>
 		public const FidelityFeatures DefaultFidelityFeatures = FidelityFeatures.SceneDepth | FidelityFeatures.ClipBoxes
-		                                                         | FidelityFeatures.NearPlaneFade | FidelityFeatures.SpotLightLods;
+		                                                         | FidelityFeatures.NearPlaneFade | FidelityFeatures.SpotLightLods
+		                                                         | FidelityFeatures.PointLightLods;
 
 		/// <summary>
 		/// Every fidelity feature; serialized bits outside it are dropped.
 		/// </summary>
 		internal const FidelityFeatures AllFidelityFeatures = FidelityFeatures.SceneDepth | FidelityFeatures.ClipBoxes
 		                                                    | FidelityFeatures.NearPlaneFade | FidelityFeatures.SpotLightLods
-		                                                    | FidelityFeatures.WideConePrecision;
+		                                                    | FidelityFeatures.WideConePrecision | FidelityFeatures.PointLightLods;
 
 		private const string DefaultSpotLightShaderName = "Hidden/Fuluma/Analytical/SpotLight";
+		private const string DefaultPointLightShaderName = "Hidden/Fuluma/Analytical/PointLight";
 		private const float DefaultLightIntensity = 1f;
 		private const float DefaultNearPlaneFadeDistance = 0.5f;
 		private const float MinNearPlaneFadeDistance = 0.001f;
@@ -90,7 +92,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		[SerializeField] private LampGlare lampGlare = LampGlare.None;
 
 		[Header("Fidelity")]
-		[Tooltip("Optional parts of the rendering, each trading quality against cost. Scene Depth: geometry hides the glow and stops it at surfaces (off: glow shows through everything, no depth reads). Clip Boxes: lights are limited by their FakeLightClipBoxes (free while the store has none). Near Plane Fade: hides the hard edge the near plane cuts through a light the camera is at. Wide Cone Precision: exact glow near the axis of lights wider than about 160 degrees (a few more instructions on every light). Spot Light LODs: proxy mesh LOD per light by screen size (off: always LOD0).")]
+		[Tooltip("Optional parts of the rendering, each trading quality against cost. Scene Depth: geometry hides the glow and stops it at surfaces (off: glow shows through everything, no depth reads). Clip Boxes: lights are limited by their FakeLightClipBoxes (free while the store has none). Near Plane Fade: hides the hard edge the near plane cuts through a light the camera is at. Wide Cone Precision: exact glow near the axis of lights wider than about 160 degrees (a few more instructions on every light). Spot Light LODs / Point Light LODs: proxy mesh LOD per light by screen size (off: always LOD0).")]
 		[SerializeField] private FidelityFeatures fidelityFeatures = DefaultFidelityFeatures;
 
 		[Tooltip("Distance past the near clipping plane (along the view direction) over which the glow fades in.")]
@@ -120,10 +122,19 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		[SerializeField] private Shader spotLightShader;
 
 		[Header("Point Lights")]
+		[Tooltip("Proxy mesh LODs for point lights, picked per light by its size on screen. The built-in set is used when left empty.")]
+		[SerializeField] private PointLightProxyArrayDescriptor pointLightDescriptor;
+
+		[Tooltip("Most fake point lights drawn per camera, static and dynamic together. Visible lights past it are skipped, with a warning.")]
+		[SerializeField, Min(1)] private int maxPointLights = FulumaPointLightRenderPass.DefaultMaxVisibleLights;
+
 		[Tooltip("Initial capacity, in point lights, of the store's GPU buffers (used when they are first created). They grow when needed.")]
 		[SerializeField, Min(1), ByteSize(0, PointLightGpuSection.GpuBytesPerLight, LightGpuMirror.MinimumCapacity, roundUpToPowerOfTwo: true,
 			 gpuBytesPerItemPerBuffer: PointLightGpuSection.GpuBytesPerLightPerRingBuffer, bufferCountField: nameof(dynamicBufferCount))]
 		private int pointLightBufferSize = 256;
+
+		[Tooltip("Hidden/Fuluma/Analytical/PointLight by default (filled in by the Editor when empty, so builds include it).")]
+		[SerializeField] private Shader pointLightShader;
 
 		[Header("Clip Boxes")]
 		[Tooltip("Most pieces a clipped light's ray is integrated in. Each piece costs one more integration on the pixels that have it; past the limit, further pieces merge into the last one (the gaps between them glow). 3 covers rooms with one cut-out; 5 is exact for any 4 boxes.")]
@@ -160,6 +171,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		[SerializeField, HideInInspector] private CullingBackend cullingBackend = CullingBackend.PreferGPU;
 
 		private FulumaSpotLightRenderPass _spotLightRenderPass;
+		private FulumaPointLightRenderPass _pointLightRenderPass;
 
 		/// <summary>
 		/// The downsampled light buffer every light pass draws into; null at full resolution.
@@ -188,7 +200,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 		/// <summary>
 		/// The optional rendering features in use. Setting it applies only what changed: <see cref="FidelityFeatures.SceneDepth"/>
-		/// and <see cref="FidelityFeatures.SpotLightLods"/> recreate the pass, the others apply immediately.
+		/// <see cref="FidelityFeatures.SpotLightLods"/> and <see cref="FidelityFeatures.PointLightLods"/> recreate the passes,
+		/// the others apply immediately.
 		/// </summary>
 		public FidelityFeatures FidelityFeatures
 		{
@@ -202,7 +215,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				fidelityFeatures = value;
 
 				// Both shape the pass; a new pass applies every other feature as well.
-				if ((changed & (FidelityFeatures.SceneDepth | FidelityFeatures.SpotLightLods)) != 0)
+				if ((changed & (FidelityFeatures.SceneDepth | FidelityFeatures.SpotLightLods | FidelityFeatures.PointLightLods)) != 0)
 				{
 					Create();
 					return;
@@ -212,7 +225,10 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					_spotLightRenderPass?.SetClipBoxes(IsUsing(FidelityFeatures.ClipBoxes), clipBoxPieceLimit);
 
 				if ((changed & FidelityFeatures.NearPlaneFade) != 0)
+				{
 					_spotLightRenderPass?.SetNearPlaneFade(IsUsing(FidelityFeatures.NearPlaneFade), nearPlaneFadeDistance);
+					_pointLightRenderPass?.SetNearPlaneFade(IsUsing(FidelityFeatures.NearPlaneFade), nearPlaneFadeDistance);
+				}
 
 				if ((changed & FidelityFeatures.WideConePrecision) != 0)
 					_spotLightRenderPass?.SetWideConePrecision(IsUsing(FidelityFeatures.WideConePrecision));
@@ -261,6 +277,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			{
 				nearPlaneFadeDistance = math.max(0.001f, value);
 				_spotLightRenderPass?.SetNearPlaneFade(IsUsing(FidelityFeatures.NearPlaneFade), nearPlaneFadeDistance);
+				_pointLightRenderPass?.SetNearPlaneFade(IsUsing(FidelityFeatures.NearPlaneFade), nearPlaneFadeDistance);
 			}
 		}
 
@@ -285,6 +302,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			{
 				lightIntensity = math.max(0f, value);
 				_spotLightRenderPass?.SetIntensity(lightIntensity);
+				_pointLightRenderPass?.SetIntensity(lightIntensity);
 			}
 		}
 
@@ -367,6 +385,64 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		{
 			get => IsUsing(FidelityFeatures.SpotLightLods);
 			set => SetFidelityFeature(FidelityFeatures.SpotLightLods, value);
+		}
+
+		/// <summary>
+		/// Shader the point lights are drawn with; null means the default (<c>Hidden/Fuluma/Analytical/PointLight</c>).
+		/// Changing it recreates the passes.
+		/// </summary>
+		public Shader PointLightShader
+		{
+			get => pointLightShader;
+			set
+			{
+				if (value == pointLightShader)
+					return;
+
+				pointLightShader = value;
+				Create();
+			}
+		}
+
+		/// <summary>
+		/// Whether each point light gets a proxy LOD by its screen size (<see cref="FidelityFeatures.PointLightLods"/>);
+		/// off draws every point light with LOD0 (and culls faster). Changing it recreates the passes.
+		/// </summary>
+		public bool UsePointLightLods
+		{
+			get => IsUsing(FidelityFeatures.PointLightLods);
+			set => SetFidelityFeature(FidelityFeatures.PointLightLods, value);
+		}
+
+		/// <summary>
+		/// Proxy LODs of the point lights; null means the built-in set. Changing it recreates the passes.
+		/// </summary>
+		public PointLightProxyArrayDescriptor PointLightDescriptor
+		{
+			get => pointLightDescriptor;
+			set
+			{
+				if (value == pointLightDescriptor)
+					return;
+
+				pointLightDescriptor = value;
+				Create();
+			}
+		}
+
+		/// <summary>
+		/// Most fake point lights drawn per camera, over both pools.
+		/// </summary>
+		public int MaxPointLights
+		{
+			get => maxPointLights;
+			set
+			{
+				maxPointLights = math.max(1, value);
+
+				if (_pointLightRenderPass != null)
+					_pointLightRenderPass.MaxVisibleLights = maxPointLights;
+			}
 		}
 
 		/// <summary>
@@ -521,6 +597,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				if (_spotLightRenderPass != null)
 					_spotLightRenderPass.renderPassEvent = value;
 
+				if (_pointLightRenderPass != null)
+					_pointLightRenderPass.renderPassEvent = value;
+
 				if (_lightBufferPass != null)
 					_lightBufferPass.renderPassEvent = value;
 			}
@@ -659,6 +738,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 		internal FulumaSpotLightRenderPass SpotLightRenderPass => _spotLightRenderPass;
 
+		internal FulumaPointLightRenderPass PointLightRenderPass => _pointLightRenderPass;
+
 		/// <summary>
 		/// The downsampled light buffer's pass; null at full resolution (tests).
 		/// </summary>
@@ -693,8 +774,10 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			// over instead of being freed and fully re-uploaded. (URP's own renderer rebuilds dispose the feature first;
 			// the mirror keeps itself alive through such a frame, see LightGpuMirror.Release.)
 			var previous = _spotLightRenderPass;
+			var previousPoint = _pointLightRenderPass;
 			var previousLightBuffer = _lightBufferPass;
 			_spotLightRenderPass = null;
+			_pointLightRenderPass = null;
 			_lightBufferPass = null;
 
 			try
@@ -704,6 +787,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			finally
 			{
 				DisposeReplacedPass(previous);
+				DisposeReplacedPass(previousPoint);
 				DisposeReplacedPass(previousLightBuffer);
 			}
 		}
@@ -717,26 +801,33 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			// Start culling before URP's own culling and the graph recording, so it overlaps them.
 			ref readonly var camera = ref cameraData.camera;
 			
-			if (_spotLightRenderPass == null || DrawsFor(camera) == false)
+			if (DrawsFor(camera) == false)
 				return;
-			
-			_spotLightRenderPass.BeginCulling(camera, cameraData.GetViewMatrix(), cameraData.GetProjectionMatrix(),
-				cameraData.worldSpaceCameraPos);
+
+			var view = cameraData.GetViewMatrix();
+			var projection = cameraData.GetProjectionMatrix();
+			_spotLightRenderPass?.BeginCulling(camera, view, projection, cameraData.worldSpaceCameraPos);
+			_pointLightRenderPass?.BeginCulling(camera, view, projection, cameraData.worldSpaceCameraPos);
 		}
 
 		/// <summary>
-		/// Enqueues the spot light pass, then the light buffer's pass (and, with <see cref="LightBufferTiming"/>, its early
-		/// pass) for the cameras <see cref="DrawsFor"/> accepts. Passes at the same event run in the order enqueued: the
-		/// light buffer's comes after every light pass's full-resolution draws.
+		/// Enqueues the spot and point light passes, then the light buffer's pass (and, with <see cref="LightBufferTiming"/>,
+		/// its early pass) for the cameras <see cref="DrawsFor"/> accepts. Passes at the same event run in the order
+		/// enqueued: the light buffer's comes after every light pass's full-resolution draws.
 		/// </summary>
 		public override void AddRenderPasses(ScriptableRenderer renderer, ref RenderingData renderingData)
 		{
-			if (_spotLightRenderPass == null || _spotLightRenderPass.IsCreated == false
-			    || DrawsFor(renderingData.cameraData.camera) == false)
+			var spot = _spotLightRenderPass != null && _spotLightRenderPass.IsCreated;
+			var point = _pointLightRenderPass != null && _pointLightRenderPass.IsCreated;
+			if ((spot == false && point == false) || DrawsFor(renderingData.cameraData.camera) == false)
 				return;
 
 			_compatibilityContext.Reset();
-			renderer.EnqueuePass(_spotLightRenderPass);
+			if (spot)
+				renderer.EnqueuePass(_spotLightRenderPass);
+
+			if (point)
+				renderer.EnqueuePass(_pointLightRenderPass);
 
 			if (_lightBufferPass == null)
 				return;
@@ -770,6 +861,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				_spotLightRenderPass = null;
 			}
 
+			if (_pointLightRenderPass != null)
+			{
+				_pointLightRenderPass.Dispose();
+				_pointLightRenderPass = null;
+			}
+
 			if (_lightBufferPass != null)
 			{
 				_lightBufferPass.Dispose();
@@ -786,7 +883,10 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			=> FidelityFeatures = enabled ? fidelityFeatures | feature : fidelityFeatures & ~feature;
 
 		private void ApplyScattering()
-			=> _spotLightRenderPass?.SetScattering(scatteringPhase, scatteringAnisotropy, distanceFalloff, lampGlare);
+		{
+			_spotLightRenderPass?.SetScattering(scatteringPhase, scatteringAnisotropy, distanceFalloff, lampGlare);
+			_pointLightRenderPass?.SetScattering(scatteringPhase, scatteringAnisotropy, distanceFalloff, lampGlare);
+		}
 
 		private void CreatePasses()
 		{
@@ -797,8 +897,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				? spotLightShader
 				: Shader.Find(DefaultSpotLightShaderName);
 
-			// Only for a spot light pass that draws: otherwise nothing is enqueued.
-			var lightBuffer = shader != null
+			var pointShader = pointLightShader != null
+				? pointLightShader
+				: Shader.Find(DefaultPointLightShaderName);
+
+			// Only for light passes that draw: otherwise nothing is enqueued.
+			var lightBuffer = shader != null || pointShader != null
 				? FulumaLightBufferPass.TryCreate(lightBufferShader, lightBufferScale, lightBufferUpsample, lightBufferLights,
 					largeLightScreenSize, useSceneDepth)
 				: null;
@@ -811,14 +915,31 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				CompatibilityContext = _compatibilityContext
 			};
 
+			_pointLightRenderPass = new FulumaPointLightRenderPass(Store, pointShader, pointLightBufferSize, pointLightDescriptor,
+				IsUsing(FidelityFeatures.PointLightLods), lightBuffer, useSceneDepth, spotLightBufferSize, clipBoxBufferSize,
+				dynamicBufferCount, gpuBufferType)
+			{
+				renderPassEvent = @event,
+				CompatibilityContext = _compatibilityContext,
+				MaxVisibleLights = maxPointLights
+			};
+
+			_pointLightRenderPass.SetIntensity(lightIntensity);
+			_pointLightRenderPass.SetNearPlaneFade(IsUsing(FidelityFeatures.NearPlaneFade), nearPlaneFadeDistance);
+
 			if (lightBuffer != null)
 			{
 				_lightBufferPass = lightBuffer;
 				_lightBufferPass.renderPassEvent = @event;
 				_lightBufferPass.Timing = lightBufferTiming;
 				_lightBufferPass.RendererData = FindRendererData();
+
+				// The order they draw into the buffer; blending is additive, so it only sets the GPU's work order.
 				if (_spotLightRenderPass.IsCreated)
 					_lightBufferPass.AddClient(_spotLightRenderPass);
+
+				if (_pointLightRenderPass.IsCreated)
+					_lightBufferPass.AddClient(_pointLightRenderPass);
 			}
 
 			_spotLightRenderPass.SetIntensity(lightIntensity);
@@ -847,6 +968,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			{
 				spotLightShader = Shader.Find(DefaultSpotLightShaderName);
 				changed |= spotLightShader != null;
+			}
+
+			if (pointLightShader == null)
+			{
+				pointLightShader = Shader.Find(DefaultPointLightShaderName);
+				changed |= pointLightShader != null;
 			}
 
 			if (lightBufferShader == null)
@@ -918,6 +1045,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			nearPlaneFadeDistance = ClampFinite(nearPlaneFadeDistance, MinNearPlaneFadeDistance, float.MaxValue, DefaultNearPlaneFadeDistance);
 			dynamicBufferCount = math.clamp(dynamicBufferCount, LightGpuMirror.MinimumRingLength, LightGpuMirror.MaximumRingLength);
 			maxSpotLights = math.max(1, maxSpotLights);
+			maxPointLights = math.max(1, maxPointLights);
 			spotLightBufferSize = math.max(1, spotLightBufferSize);
 			pointLightBufferSize = math.max(1, pointLightBufferSize);
 			clipBoxPieceLimit = math.clamp(clipBoxPieceLimit, FulumaSpotLightRenderPass.MinClipBoxPieces, FulumaSpotLightRenderPass.MaxClipBoxPieces);

@@ -157,7 +157,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// Whether full-resolution draws can read the camera's depth attachment as an input attachment. The API exists
 		/// from Unity 6000.6; older versions always read URP's depth texture instead.
 		/// </summary>
-		private static bool DepthInputAttachmentSupported
+		internal static bool DepthInputAttachmentSupported
 #if UNITY_6000_6_OR_NEWER
 			=> SystemInfo.supportsDepthAttachmentAsInputAttachment;
 #else
@@ -185,7 +185,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// shader evaluates as a / (b - m c)^1.5, c being the cosine of the scattering angle: a = 1 - g^2, b = 1 + g^2,
 		/// m = 2g.
 		/// </summary>
-		private static Vector4 PhaseConstants(float anisotropy)
+		internal static Vector4 PhaseConstants(float anisotropy)
 		{
 			var g = math.clamp(anisotropy, 0f, 0.99f);
 			return new Vector4(1f - g * g, 1f + g * g, 2f * g, 0f);

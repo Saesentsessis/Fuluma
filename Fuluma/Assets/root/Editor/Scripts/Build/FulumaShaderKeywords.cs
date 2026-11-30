@@ -17,6 +17,7 @@ namespace Saesentsessis.Fuluma.Editor.Build
 	internal static class FulumaShaderKeywords
 	{
 		public const string SpotLightShaderName = "Hidden/Fuluma/Analytical/SpotLight";
+		public const string PointLightShaderName = "Hidden/Fuluma/Analytical/PointLight";
 		public const string LightBufferShaderName = "Hidden/Fuluma/LightBuffer";
 
 		public const int DepthTexture = 0;
@@ -90,6 +91,15 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			KeywordValue.Of("_FULUMA_ONE_SAMPLE", "Fast")
 		});
 
+		/// <summary>
+		/// The shading quality of a point light proxy LOD (<c>PointLightProxyDescriptor.Quality</c>).
+		/// </summary>
+		public static readonly KeywordGroup PointLightQuality = new("pointLightQuality", "Point Light Quality", new[]
+		{
+			KeywordValue.None("Accurate"),
+			KeywordValue.Of("_FULUMA_ONE_SAMPLE", "Fast")
+		});
+
 		public static readonly KeywordGroup Upsample = new("upsample", "Light Buffer Upsample", new[]
 		{
 			KeywordValue.None("Bilinear"),
@@ -109,6 +119,11 @@ namespace Saesentsessis.Fuluma.Editor.Build
 		{
 			DepthSource, NearPlaneFade, ClipClass, WideConePrecision, ScatteringPhase, DistanceFalloff, LampGlare, GpuBufferType,
 			SpotLightQuality
+		});
+
+		public static readonly ShaderKeywordSchema PointLight = new("pointLight", PointLightShaderName, "Point Light Shader", new[]
+		{
+			DepthSource, NearPlaneFade, ScatteringPhase, DistanceFalloff, LampGlare, PointLightQuality
 		});
 
 		public static readonly ShaderKeywordSchema LightBuffer = new("lightBuffer", LightBufferShaderName, "Light Buffer Shader", new[]

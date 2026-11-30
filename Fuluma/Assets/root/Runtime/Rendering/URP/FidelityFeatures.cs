@@ -47,6 +47,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// (the default intersection leaves holes or speckles there, worse the farther the camera is). A few more
 		/// instructions per pixel on every light. Applies immediately.
 		/// </summary>
-		WideConePrecision = 1 << 17
+		WideConePrecision = 1 << 17,
+
+		/// <summary>
+		/// Pick a point light proxy mesh LOD per light by its size on screen. Off: every point light uses LOD0, and culling
+		/// skips LOD selection. Changing it recreates the feature's passes.
+		/// </summary>
+		PointLightLods = 1 << 18
 	}
 }
