@@ -123,7 +123,7 @@ namespace Saesentsessis.Fuluma.Editor.Build
 
 		public static readonly ShaderKeywordSchema PointLight = new("pointLight", PointLightShaderName, "Point Light Shader", new[]
 		{
-			DepthSource, NearPlaneFade, ScatteringPhase, DistanceFalloff, LampGlare, PointLightQuality
+			DepthSource, NearPlaneFade, ClipClass, ScatteringPhase, DistanceFalloff, LampGlare, GpuBufferType, PointLightQuality
 		});
 
 		public static readonly ShaderKeywordSchema LightBuffer = new("lightBuffer", LightBufferShaderName, "Light Buffer Shader", new[]

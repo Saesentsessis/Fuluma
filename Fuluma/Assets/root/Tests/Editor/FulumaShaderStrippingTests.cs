@@ -53,11 +53,11 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		// checkerboard only in
 		// the downsample pass and the
 		// camera depth texture in the downsample and depth-aware composite passes (2 x 2 + 1 + 2, in each of the light
-		// buffer's two SubShaders: gathers and loads). The point light shader: 5 depth sources x 2 phases x 2 falloffs x
-		// 2 glares x 2 qualities, times 2 in the inside pass (near fade): 160 + 80. Keeping one value per group keeps exactly
-		// one variant per pass.
+		// buffer's two SubShaders: gathers and loads). The point light shader: 5 depth sources x 6 clip classes x 2 phases
+		// x 2 falloffs x 2 glares x 3 GPU buffer types x 2 qualities, times 2 in the inside pass (near fade): 2880 + 1440.
+		// Keeping one value per group keeps exactly one variant per pass.
 		[TestCase("spotLight", 8640, 2)]
-		[TestCase("pointLight", 240, 2)]
+		[TestCase("pointLight", 4320, 2)]
 		[TestCase("lightBuffer", 14, 6)]
 		public void Preview_CountsEveryPassWithItsOwnGroups(string schemaId, long variants, long oneValueEach)
 		{
@@ -132,7 +132,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			{
 				var schema = FulumaShaderKeywords.PointLight;
 				var group = schema.IndexOf(FulumaShaderKeywords.PointLightQuality);
-				ulong Qualities() => schema.GetValues(FulumaShaderStrippingSource.PointLightPattern(feature), group);
+				ulong Qualities() => schema.GetValues(FulumaShaderStrippingSource.PointLightPattern(feature, null), group);
 
 				descriptor.SetLods(new[]
 				{
@@ -140,6 +140,10 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 					PointLightProxyDescriptor.Octahedron(0f, 1, LightQuality.Fast)
 				});
 				feature.PointLightDescriptor = descriptor;
+				feature.ScatteringPhase = ScatteringPhase.Isotropic;
+				Assert.AreEqual(0b01UL, Qualities(), "Isotropic: Fast LODs draw with the Accurate variant.");
+
+				feature.ScatteringPhase = ScatteringPhase.HenyeyGreenstein;
 				Assert.AreEqual(0b11UL, Qualities(), "LOD 1 is Fast.");
 
 				feature.UsePointLightLods = false;
@@ -162,7 +166,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			try
 			{
 				var schema = FulumaShaderKeywords.PointLight;
-				var pattern = FulumaShaderStrippingSource.PointLightPattern(feature);
+				var pattern = FulumaShaderStrippingSource.PointLightPattern(feature, null);
 
 				var expectedDepth = (1UL << FulumaShaderKeywords.DepthTexture) | (1UL << FulumaShaderKeywords.DepthLowResolution);
 #if UNITY_6000_6_OR_NEWER
@@ -170,19 +174,22 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 #endif
 				Assert.AreEqual(expectedDepth, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.DepthSource)));
 				Assert.AreEqual(0b10UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.NearPlaneFade)));
+				Assert.AreEqual(FulumaShaderKeywords.ClipClass.AllValues, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.ClipClass)));
 				Assert.AreEqual(0b01UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.ScatteringPhase)));
 				Assert.AreEqual(0b01UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.DistanceFalloff)));
 				Assert.AreEqual(0b01UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.LampGlare)));
 
 				feature.UseSceneDepth = false;
 				feature.UseNearPlaneFade = false;
+				feature.UseClipBoxes = false;
 				feature.ScatteringPhase = ScatteringPhase.HenyeyGreenstein;
 				feature.DistanceFalloff = DistanceFalloff.Unity;
 				feature.LampGlare = LampGlare.Point;
-				pattern = FulumaShaderStrippingSource.PointLightPattern(feature);
+				pattern = FulumaShaderStrippingSource.PointLightPattern(feature, null);
 
 				Assert.AreEqual(1UL << FulumaShaderKeywords.DepthNone, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.DepthSource)));
 				Assert.AreEqual(0b01UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.NearPlaneFade)));
+				Assert.AreEqual(0b01UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.ClipClass)));
 				Assert.AreEqual(0b10UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.ScatteringPhase)));
 				Assert.AreEqual(0b10UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.DistanceFalloff)));
 				Assert.AreEqual(0b10UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.LampGlare)));

@@ -35,7 +35,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 	{
 		private const string ShaderName = "Hidden/Fuluma/Analytical/SpotLight";
 
-		private const int TimingSceneSize = 128;
+		internal const int TimingSceneSize = 128;
 
 		// ---------- Helpers ----------
 
@@ -78,7 +78,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		/// Renders twice with <paramref name="timing"/> (LargeOnly needs a culled frame first) and checks where the buffer
 		/// was drawn.
 		/// </summary>
-		private static LightContribution RenderWithTiming(RenderScene scene, LightBufferTiming timing, bool expectBeforeOpaques)
+		internal static LightContribution RenderWithTiming(RenderScene scene, LightBufferTiming timing, bool expectBeforeOpaques)
 		{
 			// The pass is read after rendering: changing the renderer's settings makes URP rebuild the renderer, which
 			// recreates the feature's pass.
@@ -92,7 +92,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			return picture;
 		}
 
-		private static void AssertSamePicture(LightContribution reference, LightContribution test, string label)
+		internal static void AssertSamePicture(LightContribution reference, LightContribution test, string label)
 		{
 			double energy = 0, difference = 0;
 			for (var y = 0; y < TimingSceneSize; y++)
@@ -109,7 +109,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.Less(meanError, 0.01f, $"{label}: the picture differs from the reference.");
 		}
 
-		private static (Matrix4x4 placement, ClipBoxData box, ClipBoxRole role)[] ClipBoxSetup(string setup)
+		internal static (Matrix4x4 placement, ClipBoxData box, ClipBoxRole role)[] ClipBoxSetup(string setup)
 		{
 			// The beam: apex (0, -2.5, 6), axis up, range 8; the camera at the origin looks along +z.
 			static (Matrix4x4, ClipBoxData, ClipBoxRole) Box(Vector3 center, Vector3 size, ClipBoxRole role, float yaw = 0f)
@@ -180,7 +180,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		/// The light's region as the shader defines it: inside any keep box (or anywhere without keep boxes) and outside
 		/// every subtract box, with the boxes packed exactly as the store packs them.
 		/// </summary>
-		private static bool InClipRegion((Matrix4x4 placement, ClipBoxData box, ClipBoxRole role)[] boxes, Vector3 point)
+		internal static bool InClipRegion((Matrix4x4 placement, ClipBoxData box, ClipBoxRole role)[] boxes, Vector3 point)
 		{
 			var hasKeep = false;
 			var inKeep = false;
@@ -1124,16 +1124,16 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 					// Per class: the eight lights split 1 none / 2 one box / 2 keep minus subtract / 1 two keeps / 1 two
 					// subtracts / 1 general (three boxes).
-					var classes = new int[SpotLightClipClassJob.ClassCount];
+					var classes = new int[ClipClassJob.ClassCount];
 					var total = 0;
 					var culler = pass.Culler;
 
-					void Add(RangeInt range, SpotLightClipClassCounts counts)
+					void Add(RangeInt range, ClipClassCounts counts)
 					{
 						total += range.length;
-						for (var c = 0; c < SpotLightClipClassCounts.StoredCount; c++)
+						for (var c = 0; c < ClipClassCounts.StoredCount; c++)
 							classes[c] += counts[c];
-						classes[SpotLightClipClassJob.General] += range.length - counts.Stored;
+						classes[ClipClassJob.General] += range.length - counts.Stored;
 					}
 
 					Add(culler.InsideDraw(LightTransformMode.Static, out var inside), inside);
@@ -1727,7 +1727,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 					{
 						Assert.AreEqual(LightQuality.Fast, pass.LodQuality(pass.LodCount - 1), "The test descriptor wasn't applied.");
 						var anyFast = false;
-						for (var clipClass = 0; clipClass < SpotLightClipClassJob.ClassCount; clipClass++)
+						for (var clipClass = 0; clipClass < ClipClassJob.ClassCount; clipClass++)
 						{
 							var material = pass.StaticMaterial(LightQuality.Fast, clipClass);
 							anyFast |= material != null && material.IsKeywordEnabled("_FULUMA_ONE_SAMPLE");

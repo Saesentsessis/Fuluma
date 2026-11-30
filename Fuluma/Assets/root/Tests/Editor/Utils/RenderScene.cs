@@ -76,7 +76,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		private readonly List<(Vector3 position, Quaternion rotation, SpotLightData data)> _lightPlacements = new();
 		private readonly List<LightHandle> _lights = new();
 		private readonly List<ClipBoxReference[]> _lightBoxes = new();
-		private readonly List<(Vector3 position, PointLightData data)> _pointLightPlacements = new();
+		private readonly List<(Vector3 position, PointLightData data, ClipBoxReference[] boxes, bool dynamic)> _pointLightPlacements = new();
 		private bool _pointDescriptorReplaced;
 		private PointLightProxyArrayDescriptor _previousPointDescriptor;
 		private bool _pointLodsReplaced;
@@ -272,7 +272,20 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		/// </summary>
 		public void AddPointLight(Vector3 position) => AddPointLight(position, DefaultTestPointLight());
 
-		public void AddPointLight(Vector3 position, PointLightData data) => _pointLightPlacements.Add((position, data));
+		public void AddPointLight(Vector3 position, PointLightData data) => _pointLightPlacements.Add((position, data, null, false));
+
+		/// <summary>
+		/// A point light in the dynamic pool (following its own GameObject) whatever <see cref="UseDynamicLights"/> says, so
+		/// one render can mix both pools.
+		/// </summary>
+		public void AddDynamicPointLight(Vector3 position, PointLightData data)
+			=> _pointLightPlacements.Add((position, data, null, true));
+
+		/// <summary>
+		/// A point light limited by clip boxes (added with <see cref="AddClipBox"/>).
+		/// </summary>
+		public void AddPointLight(Vector3 position, PointLightData data, params ClipBoxReference[] boxes)
+			=> _pointLightPlacements.Add((position, data, boxes, false));
 
 		/// <summary>
 		/// The feature's point light proxy LODs until <see cref="Dispose"/> (null: the built-in set).
@@ -647,10 +660,10 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 					Assert.IsTrue(Feature.Store.SetClipBoxes(handle, _lightBoxes[i]), "Clip boxes of a test light.");
 			}
 
-			foreach (var (position, data) in _pointLightPlacements)
+			foreach (var (position, data, boxes, dynamic) in _pointLightPlacements)
 			{
 				LightHandle handle;
-				if (_dynamicLights)
+				if (_dynamicLights || dynamic)
 				{
 					var go = new GameObject("Fuluma Test Point Light") { hideFlags = HideFlags.HideAndDontSave };
 					go.transform.position = position;
@@ -663,6 +676,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 				}
 
 				_lights.Add(handle);
+
+				if (boxes != null)
+					Assert.IsTrue(Feature.Store.SetClipBoxes(handle, boxes), "Clip boxes of a test point light.");
 			}
 		}
 

@@ -87,11 +87,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private bool TryPrepareCamera(ref CameraData cameraData)
 		{
 			var context = CompatibilityContext;
-			if (context.IsCurrent(_preparedContext, _preparedGeneration))
+			if (context != null && context.IsCurrent(_preparedContext, _preparedGeneration))
 				return _preparedResult;
 
 			_preparedContext = context;
-			_preparedGeneration = context.Generation;
+			_preparedGeneration = context?.Generation ?? 0;
 			_preparedResult = TryBeginPreparingCamera(out var culledCamera);
 			if (_preparedResult)
 			{

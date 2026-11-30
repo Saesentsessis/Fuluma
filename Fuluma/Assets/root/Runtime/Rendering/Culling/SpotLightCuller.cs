@@ -81,11 +81,11 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		private readonly int[] _compactStarts = new int[SlotCount];
 		private readonly int[] _counts = new int[SlotCount];
 
-		// Clip class counts (SpotLightClipClassJob) per slot, as found and as kept; and per pool whether it had references
+		// Clip class counts (ClipClassJob) per slot, as found and as kept; and per pool whether it had references
 		// to order by (without, every light of it has no boxes).
 		private NativeArray<int> _regionStarts;
-		private NativeArray<SpotLightClipClassCounts> _foundClasses;
-		private readonly SpotLightClipClassCounts[] _classes = new SpotLightClipClassCounts[SlotCount];
+		private NativeArray<ClipClassCounts> _foundClasses;
+		private readonly ClipClassCounts[] _classes = new ClipClassCounts[SlotCount];
 		private readonly bool[] _poolHasReferences = new bool[PoolCount];
 
 		private GraphicsBuffer _buffer;
@@ -111,7 +111,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		{
 			_counters = new NativeArray<int>(SlotCount, Allocator.Persistent);
 			_regionStarts = new NativeArray<int>(SlotCount, Allocator.Persistent);
-			_foundClasses = new NativeArray<SpotLightClipClassCounts>(SlotCount, Allocator.Persistent);
+			_foundClasses = new NativeArray<ClipClassCounts>(SlotCount, Allocator.Persistent);
 		}
 
 		/// <summary>
@@ -167,7 +167,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		public int LowResolutionLights { get; private set; }
 
 		/// <summary>
-		/// Whether the last <see cref="Schedule"/> ordered each region by clip class (<see cref="SpotLightClipClassJob"/>;
+		/// Whether the last <see cref="Schedule"/> ordered each region by clip class (<see cref="ClipClassJob"/>;
 		/// see the draw ranges' <c>clipClasses</c>).
 		/// </summary>
 		public bool PartitionedByClipClass { get; private set; }
@@ -396,24 +396,24 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			=> SplitsLargeLights && (uint)lod < (uint)LodCount ? Draw(pool, 1 + LodCount + lod) : default;
 
 		/// <summary>
-		/// <see cref="InsideDraw(LightTransformMode)"/> and its clip classes (<see cref="SpotLightClipClassJob"/>): how many
-		/// of its lights fall into each class, in the order it lists them (<see cref="SpotLightClipClassCounts"/>); the rest
+		/// <see cref="InsideDraw(LightTransformMode)"/> and its clip classes (<see cref="ClipClassJob"/>): how many
+		/// of its lights fall into each class, in the order it lists them (<see cref="ClipClassCounts"/>); the rest
 		/// are general. All 0 unless <see cref="PartitionedByClipClass"/>.
 		/// </summary>
-		public RangeInt InsideDraw(LightTransformMode pool, out SpotLightClipClassCounts clipClasses)
+		public RangeInt InsideDraw(LightTransformMode pool, out ClipClassCounts clipClasses)
 			=> Draw(pool, SpotLightCullingJob.InsideBucket, out clipClasses);
 
 		/// <summary>
 		/// <see cref="OutsideDraw(LightTransformMode, int)"/> and its clip classes (as
-		/// <see cref="InsideDraw(LightTransformMode, out SpotLightClipClassCounts)"/>).
+		/// <see cref="InsideDraw(LightTransformMode, out ClipClassCounts)"/>).
 		/// </summary>
-		public RangeInt OutsideDraw(LightTransformMode pool, int lod, out SpotLightClipClassCounts clipClasses) => Draw(pool, 1 + lod, out clipClasses);
+		public RangeInt OutsideDraw(LightTransformMode pool, int lod, out ClipClassCounts clipClasses) => Draw(pool, 1 + lod, out clipClasses);
 
 		/// <summary>
 		/// <see cref="LargeDraw(LightTransformMode, int)"/> and its clip classes (as
-		/// <see cref="InsideDraw(LightTransformMode, out SpotLightClipClassCounts)"/>).
+		/// <see cref="InsideDraw(LightTransformMode, out ClipClassCounts)"/>).
 		/// </summary>
-		public RangeInt LargeDraw(LightTransformMode pool, int lod, out SpotLightClipClassCounts clipClasses)
+		public RangeInt LargeDraw(LightTransformMode pool, int lod, out ClipClassCounts clipClasses)
 		{
 			clipClasses = default;
 			return SplitsLargeLights && (uint)lod < (uint)LodCount ? Draw(pool, 1 + LodCount + lod, out clipClasses) : default;
@@ -468,14 +468,14 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		/// A slot's lights per clip class, within what <see cref="Complete"/> kept (the beginning of the region). Zero when
 		/// not partitioned: every light then counts as general.
 		/// </summary>
-		private SpotLightClipClassCounts KeptClasses(int pool, int slot)
+		private ClipClassCounts KeptClasses(int pool, int slot)
 		{
 			if (PartitionedByClipClass == false)
 				return default;
 
 			var kept = _counts[slot];
 			if (_poolHasReferences[pool] == false)
-				return new SpotLightClipClassCounts { NoBoxes = kept };
+				return new ClipClassCounts { NoBoxes = kept };
 
 			return _foundClasses[slot].Trimmed(kept);
 		}
@@ -489,7 +489,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			return new RangeInt(_compactStarts[slot], _counts[slot]);
 		}
 
-		private RangeInt Draw(LightTransformMode pool, int bucket, out SpotLightClipClassCounts clipClasses)
+		private RangeInt Draw(LightTransformMode pool, int bucket, out ClipClassCounts clipClasses)
 		{
 			clipClasses = (uint)bucket < (uint)BucketCount ? _classes[Slot((int)pool, bucket)] : default;
 			return Draw(pool, bucket);
@@ -538,7 +538,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			if (PartitionedByClipClass == false || references.IsCreated == false)
 				return culling;
 
-			return new SpotLightClipClassJob
+			return new ClipClassJob
 			{
 				References = references,
 				Indices = _indices,

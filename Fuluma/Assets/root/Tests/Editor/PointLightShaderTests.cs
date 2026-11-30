@@ -40,6 +40,13 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				var depthSources = new[] { null, "_DEPTH_AS_INPUT_ATTACHMENT", "_DEPTH_AS_INPUT_ATTACHMENT_MSAA", "_DEPTH_LOW_RES", "_DEPTH_NONE" };
 				var keywordSets = depthSources.Select(d => d == null ? Array.Empty<string>() : new[] { d }).ToList();
 
+				// Every GPU buffer type, with and without the light model's keywords.
+				foreach (var bufferType in new[] { "_FULUMA_STRUCTURED_BUFFERS", "_FULUMA_CONSTANT_BUFFERS", "_FULUMA_CONSTANT_BUFFERS_LARGE" })
+				{
+					keywordSets.Add(new[] { bufferType });
+					keywordSets.Add(new[] { bufferType, "_FULUMA_NEAR_FADE", "_FULUMA_PHASE_HG", "_FULUMA_FALLOFF_UNITY", "_FULUMA_ONE_SAMPLE" });
+				}
+
 				// Every light model and quality, with the default depth source and with the near fade.
 				foreach (var hg in new[] { false, true })
 				foreach (var unityFalloff in new[] { false, true })

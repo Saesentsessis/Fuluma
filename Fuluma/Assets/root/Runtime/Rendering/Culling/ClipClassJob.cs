@@ -13,7 +13,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 	/// arbitrary (blending is additive).
 	/// </summary>
 	[BurstCompile(FloatMode = FloatMode.Fast, CompileSynchronously = true)]
-	internal unsafe struct SpotLightClipClassJob : IJobParallelFor
+	internal unsafe struct ClipClassJob : IJobParallelFor
 	{
 		public const int NoBoxes = 0;
 		public const int OneBox = 1;
@@ -72,7 +72,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		/// Per slot: lights per class (the general class is the rest of the region).
 		/// </summary>
 		[NativeDisableParallelForRestriction, NativeDisableContainerSafetyRestriction]
-		public NativeArray<SpotLightClipClassCounts> ClassCounts;
+		public NativeArray<ClipClassCounts> ClassCounts;
 
 		/// <summary>
 		/// Slot of this pool's bucket 0.
@@ -125,8 +125,8 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 				}
 			}
 
-			var result = default(SpotLightClipClassCounts);
-			for (var clipClass = 0; clipClass < SpotLightClipClassCounts.StoredCount; clipClass++)
+			var result = default(ClipClassCounts);
+			for (var clipClass = 0; clipClass < ClipClassCounts.StoredCount; clipClass++)
 				result[clipClass] = counts[clipClass];
 
 			ClassCounts[slot] = result;

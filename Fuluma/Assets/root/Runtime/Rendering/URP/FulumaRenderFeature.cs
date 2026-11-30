@@ -222,7 +222,10 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				}
 
 				if ((changed & FidelityFeatures.ClipBoxes) != 0)
+				{
 					_spotLightRenderPass?.SetClipBoxes(IsUsing(FidelityFeatures.ClipBoxes), clipBoxPieceLimit);
+					_pointLightRenderPass?.SetClipBoxes(IsUsing(FidelityFeatures.ClipBoxes), clipBoxPieceLimit);
+				}
 
 				if ((changed & FidelityFeatures.NearPlaneFade) != 0)
 				{
@@ -254,6 +257,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			{
 				clipBoxPieceLimit = math.clamp(value, FulumaSpotLightRenderPass.MinClipBoxPieces, FulumaSpotLightRenderPass.MaxClipBoxPieces);
 				_spotLightRenderPass?.SetClipBoxes(IsUsing(FidelityFeatures.ClipBoxes), clipBoxPieceLimit);
+				_pointLightRenderPass?.SetClipBoxes(IsUsing(FidelityFeatures.ClipBoxes), clipBoxPieceLimit);
 			}
 		}
 
@@ -718,6 +722,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				_forceSmallConstantWindow = value;
 				if (_spotLightRenderPass != null)
 					_spotLightRenderPass.ForceSmallConstantWindow = value;
+
+				if (_pointLightRenderPass != null)
+					_pointLightRenderPass.ForceSmallConstantWindow = value;
 			}
 		}
 
@@ -733,6 +740,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				_forceGeneralClipVariant = value;
 				if (_spotLightRenderPass != null)
 					_spotLightRenderPass.ForceGeneralClipVariant = value;
+
+				if (_pointLightRenderPass != null)
+					_pointLightRenderPass.ForceGeneralClipVariant = value;
 			}
 		}
 
@@ -746,9 +756,10 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		internal FulumaLightBufferPass LightBufferPass => _lightBufferPass;
 
 		/// <summary>
-		/// (Re)creates the spot light pass from the current settings. URP calls it when the renderer is built and when
-		/// the feature changes in the inspector; in the Editor it also fills empty shader fields with the default shaders.
-		/// No pass is created when the spot light shader can't be found.
+		/// (Re)creates the spot light, point light and light buffer passes from the current settings. URP calls it when the
+		/// renderer is built and when the feature changes in the inspector; in the Editor it also fills empty shader fields
+		/// with the default shaders. A light pass whose shader can't be found logs an error and draws nothing; the light
+		/// buffer pass exists only below full resolution.
 		/// </summary>
 		public override void Create()
 		{
@@ -836,7 +847,10 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_lightBufferPass.ConfigureDepthSource(ref renderingData.cameraData);
 			renderer.EnqueuePass(_lightBufferPass);
 
-			if (_lightBufferPass.BeforeOpaquesPass != null)
+			// The early pass draws the buffer before the opaques: with an event at or before it, the light passes already
+			// run that early, and an early pass after them would draw the buffer twice (and on the Compatibility path
+			// composite the previous frame's).
+			if (_lightBufferPass.BeforeOpaquesPass != null && @event > RenderPassEvent.AfterRenderingPrePasses)
 			{
 				// Auto reads the renderer's settings; find them if this feature was created before its renderer was listed.
 				if (_lightBufferPass.RendererData == null && _rendererDataRetried == false)
@@ -849,7 +863,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// Disposes the spot light pass, which releases its materials, proxy mesh and its hold on the store's GPU buffers.
+		/// Disposes the light passes (their materials, proxy meshes and holds on the store's GPU buffers) and the light
+		/// buffer pass.
 		/// </summary>
 		protected override void Dispose(bool disposing)
 		{
@@ -921,11 +936,14 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			{
 				renderPassEvent = @event,
 				CompatibilityContext = _compatibilityContext,
-				MaxVisibleLights = maxPointLights
+				MaxVisibleLights = maxPointLights,
+				ForceSmallConstantWindow = _forceSmallConstantWindow,
+				ForceGeneralClipVariant = _forceGeneralClipVariant
 			};
 
 			_pointLightRenderPass.SetIntensity(lightIntensity);
 			_pointLightRenderPass.SetNearPlaneFade(IsUsing(FidelityFeatures.NearPlaneFade), nearPlaneFadeDistance);
+			_pointLightRenderPass.SetClipBoxes(IsUsing(FidelityFeatures.ClipBoxes), clipBoxPieceLimit);
 
 			if (lightBuffer != null)
 			{

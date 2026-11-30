@@ -31,7 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Renderer feature settings under **Point Lights**: **Point Light Descriptor** (proxy LODs, built-in set when
     empty), **Max Point Lights** (per camera, default 65536, extra lights skipped with a warning), **Point Light Buffer
     Size** (initial GPU capacity, with its memory readout) and the point light shader (filled in by the Editor). Fidelity
-    flag **Point Light LODs** (`FidelityFeatures.PointLightLods`, on by default; off draws every point light with LOD0).
+    flag **Point Light LODs** (`FidelityFeatures.PointLightLods`; off draws every point light with LOD0): on for new
+    render features, while features saved before this release keep their fidelity flags as they were, so tick Point
+    Light LODs on existing features.
   - A render pass for point lights next to the spot light one: both draw at the feature's event, share the store's GPU
     copy, the Scattering settings, Light Intensity, Scene Depth and the near-plane fade, and draw into the same
     downsampled light buffer (All or Large Only, either Light Buffer Timing).
@@ -39,8 +41,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     about 0.06-0.08 ms for 65536 lights with worker threads on a desktop CPU, 10-25% below spot lights.
   - Shader `Hidden/Fuluma/Analytical/PointLight`. Isotropic scattering is integrated exactly in closed form (no samples,
     so Accurate and Fast are the same); Henyey-Greenstein adds a 5-point (Accurate) or 3-point (Fast) estimate of its
-    deviation from isotropic. Shares the feature's Scattering settings, depth sources and near-plane fade with spot
-    lights. Clip boxes and OpenGL ES (constant buffers) come later.
+    deviation from isotropic; with isotropic scattering Fast LODs draw with the Accurate variant (the same result), so
+    only Henyey-Greenstein keeps Fast variants. Shares the feature's Scattering settings, depth sources and near-plane fade with spot
+    lights, and their clip boxes: each clipped piece of a view ray is integrated exactly, with the spot lights' six clip
+    classes (no boxes, one box, keep minus subtract, two keeps, two subtracts, general) and piece limit.
+  - OpenGL ES 3 (and every device where Fuluma uses constant buffers): point lights draw through constant buffers like
+    spot lights, two 16 B rows per visible light, clip boxes through the camera's box table.
   - Automatic shader stripping covers the point light shader (Project Settings > Fuluma: "Point Light Shader", with its
     own "Point Light Quality" group).
 - Profiler markers `Fuluma.PointLights.CullingJob`, `CullingSchedule`, `MaterialBinding`, `CullingWait` and
@@ -57,6 +63,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   release; the shader stripping group keeps its name, "Spot Light Quality").
 - The store's GPU copy holds every light type (spot lights, point lights, clip boxes). Spot lights draw, upload and
   cost the same as before.
+- Spot lights with clip boxes compute the view ray's length once per pixel instead of twice (one `rsqrt` less on
+  perspective cameras); unclipped spot lights compile to the same code as before.
 
 ## [0.3.0] - 2026-11-30
 

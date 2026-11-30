@@ -1,7 +1,10 @@
 using System;
 using Saesentsessis.Fuluma.Core;
+using Saesentsessis.Fuluma.Data;
 using Saesentsessis.Fuluma.Profiling;
+using Saesentsessis.Rendering.Buffers;
 using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
 using Unity.Jobs;
 using Unity.Mathematics;
 using UnityEngine;
@@ -15,7 +18,9 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 	/// then the kept lights of every slot back to back.
 	/// </summary>
 	/// <remarks>
-	/// No clip-class partition and no constant-buffer records yet (clip boxes and OpenGL ES come later for point lights).
+	/// Constant-buffer path (<see cref="UploadRecords"/>): every kept light's record (<see cref="PointLightRecords"/>) in the
+	/// draw layout, uploaded into a constant buffer the draws bind in windows, and with clip boxes the camera's box table.
+	/// With clip boxes each region is ordered by clip class (<see cref="ClipClassJob"/>), as for spot lights.
 	/// </remarks>
 	internal sealed class PointLightCuller : IDisposable
 	{
@@ -27,6 +32,35 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 
 		private static int ClampToCreated(int count, NativeArray<float4> spheres)
 			=> spheres.IsCreated ? math.clamp(count, 0, spheres.Length) : 0;
+
+		private static void DisposeIfCreated<T>(ref NativeArray<T> array) where T : struct
+		{
+			if (array.IsCreated)
+				array.Dispose();
+
+			array = default;
+		}
+
+		private static void EnsureRows<T>(ref NativeArray<T> array, int required) where T : struct
+		{
+			if (array.IsCreated && array.Length >= required)
+				return;
+
+			if (array.IsCreated)
+				array.Dispose();
+
+			array = new NativeArray<T>(math.ceilpow2(math.max(required, 256)), Allocator.Persistent,
+				NativeArrayOptions.UninitializedMemory);
+		}
+
+		private static void EnsureConstantBuffer(ref GraphicsBuffer buffer, int rows)
+		{
+			if (buffer != null && buffer.count >= rows)
+				return;
+
+			buffer?.Release();
+			buffer = new GraphicsBuffer(GraphicsBuffer.Target.Constant, math.ceilpow2(rows), PointLightRecords.RowBytes);
+		}
 
 		private NativeArray<uint> _indices;
 		private NativeArray<int> _counters;
@@ -41,18 +75,67 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		private readonly int[] _compactStarts = new int[SlotCount];
 		private readonly int[] _counts = new int[SlotCount];
 
+		// Clip class counts (ClipClassJob) per slot, as found and as kept; and per pool whether it had references to order
+		// by (without, every light of it has no boxes).
+		private NativeArray<int> _regionStarts;
+		private NativeArray<ClipClassCounts> _foundClasses;
+		private readonly ClipClassCounts[] _classes = new ClipClassCounts[SlotCount];
+		private readonly bool[] _poolHasReferences = new bool[PoolCount];
+
 		private GraphicsBuffer _buffer;
 		private JobHandle _handle;
+
+		// Constant-buffer path: per slot its compact start and kept count (the gather's map from light to pool), and the
+		// records on the CPU as raw bits and on the GPU.
+		private NativeArray<int2> _slotLayout;
+		private NativeArray<uint4> _records;
+		private GraphicsBuffer _recordBuffer;
+		private NativeArray<uint4> _boxTable;
+		private NativeArray<int> _boxRemap;
+		private NativeArray<int> _boxStats;
+		private GraphicsBuffer _boxTableBuffer;
+
+		// Stand-ins for a pool without lights or references (jobs can't take unassigned arrays).
+		private NativeArray<uint4> _noTransforms;
+		private NativeArray<uint2> _noPairs;
 
 		public PointLightCuller()
 		{
 			_counters = new NativeArray<int>(SlotCount, Allocator.Persistent);
+			_regionStarts = new NativeArray<int>(SlotCount, Allocator.Persistent);
+			_foundClasses = new NativeArray<ClipClassCounts>(SlotCount, Allocator.Persistent);
 		}
 
 		/// <summary>
 		/// Visible light indices of the last <see cref="Upload"/>, in the draw layout.
 		/// </summary>
 		public GraphicsBuffer Buffer => _buffer;
+
+		/// <summary>
+		/// Constant-buffer path: the records of the last <see cref="UploadRecords"/> (<see cref="PointLightRecords"/>), with
+		/// at least a window of rows past the last record, so every window bound from a record is fully backed.
+		/// </summary>
+		public GraphicsBuffer Records => _recordBuffer;
+
+		/// <summary>
+		/// Constant-buffer path: the camera's clip box table (a whole window); null until clip boxes were gathered.
+		/// </summary>
+		public GraphicsBuffer BoxTable => _boxTableBuffer;
+
+		/// <summary>
+		/// Constant-buffer path: lights the last <see cref="UploadRecords"/> skipped because the camera's clip box table
+		/// was full, and the distinct boxes its lights referenced.
+		/// </summary>
+		public int SkippedClipBoxLights { get; private set; }
+
+		/// <inheritdoc cref="SkippedClipBoxLights"/>
+		public int NeededClipBoxes { get; private set; }
+
+		/// <summary>
+		/// Whether the last <see cref="Schedule"/> ordered each region by clip class (see the draw ranges'
+		/// <c>clipClasses</c>).
+		/// </summary>
+		public bool PartitionedByClipClass { get; private set; }
 
 		/// <summary>
 		/// Visible lights past the cap of the last <see cref="Complete"/>, not drawn.
@@ -95,9 +178,16 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		/// Schedules culling of the first <paramref name="staticCount"/> static and <paramref name="dynamicCount"/> dynamic
 		/// point lights of <paramref name="store"/> (what its GPU mirror holds). Pair with <see cref="Complete"/>.
 		/// </summary>
-		public JobHandle Schedule(LightStore store, in PointLightCullingCamera camera, int staticCount, int dynamicCount)
+		/// <param name="partitionByClipClass">Also order each region by clip class (<see cref="PartitionedByClipClass"/>).</param>
+		public JobHandle Schedule(LightStore store, in PointLightCullingCamera camera, int staticCount, int dynamicCount,
+			bool partitionByClipClass = false)
 		{
 			_handle.Complete();
+
+			// Before the culling jobs: getting the references may first drop removed boxes from them, which waits for every
+			// reader of the store.
+			var staticReferences = partitionByClipClass ? store.GetPointLightClipBoxReferences(LightTransformMode.Static) : default;
+			var dynamicReferences = partitionByClipClass ? store.GetPointLightClipBoxReferences(LightTransformMode.Dynamic) : default;
 
 			store.GetPointLightCullingInput(LightTransformMode.Static, out var staticSpheres, out _);
 			store.GetPointLightCullingInput(LightTransformMode.Dynamic, out var dynamicSpheres, out var dynamicDependency);
@@ -111,17 +201,28 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			LayOutRegions(staticCount, dynamicCount);
 
 			for (var slot = 0; slot < SlotCount; slot++)
+			{
 				_counters[slot] = 0;
+				_foundClasses[slot] = default;
+			}
+
+			PartitionedByClipClass = partitionByClipClass;
+			_poolHasReferences[(int)LightTransformMode.Static] = staticReferences.IsCreated;
+			_poolHasReferences[(int)LightTransformMode.Dynamic] = dynamicReferences.IsCreated;
 
 			var handle = default(JobHandle);
 
 			if (staticCount > 0)
+			{
 				handle = ScheduleJob(staticSpheres, staticCount, camera, LightTransformMode.Static, default);
+				handle = SchedulePartition(staticReferences, LightTransformMode.Static, handle);
+			}
 
 			if (dynamicCount > 0)
 			{
+				var dynamicHandle = ScheduleJob(dynamicSpheres, dynamicCount, camera, LightTransformMode.Dynamic, dynamicDependency);
 				handle = JobHandle.CombineDependencies(handle,
-					ScheduleJob(dynamicSpheres, dynamicCount, camera, LightTransformMode.Dynamic, dynamicDependency));
+					SchedulePartition(dynamicReferences, LightTransformMode.Dynamic, dynamicHandle));
 			}
 
 			_handle = handle;
@@ -155,6 +256,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 				_compactStarts[slot] = kept;
 				budget -= _counts[slot];
 				kept += _counts[slot];
+				_classes[slot] = KeptClasses(pool, slot);
 
 				if (bucket == PointLightCullingJob.InsideBucket || IsLargeBucket(bucket))
 					lowResolution += _counts[slot];
@@ -163,6 +265,8 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			Visible = kept;
 			Dropped = visible - kept;
 			LowResolutionLights = SplitsLargeLights ? lowResolution : 0;
+			SkippedClipBoxLights = 0;
+			NeededClipBoxes = 0;
 			_compacted = false;
 		}
 
@@ -178,6 +282,82 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			EnsureBufferCapacity(Visible);
 			_buffer.SetData(_compactIndices, 0, 0, Visible);
 		}
+
+		/// <summary>
+		/// Constant-buffer path: gathers the kept lights' records in the draw layout (<see cref="PointLightRecords"/>) and
+		/// uploads them with one <c>SetData</c>; with <paramref name="clipBoxes"/> also the camera's clip box table, the
+		/// records' references rewritten to it. Call after <see cref="Complete"/>, once the store's dynamic lights and boxes are
+		/// synced for this frame.
+		/// </summary>
+		/// <param name="clipBoxes">Whether the records carry the lights' clip box references (else every slot is unused).</param>
+		/// <param name="windows">The windows the draws bind (1024 or 4096 rows each, as the shader declares).</param>
+		public void UploadRecords(LightStore store, bool clipBoxes, in ConstantBufferWindowLayout windows)
+		{
+			if (Visible == 0 || store == null || store.IsAllocated == false)
+				return;
+
+			Compact();
+			LayOutSlots();
+			var rows = Visible * PointLightRecords.Rows;
+			EnsureRows(ref _records, rows);
+
+			var gather = new PointLightRecordGatherJob
+			{
+				Indices = _compactIndices,
+				Slots = _slotLayout,
+				SlotsPerPool = SlotsPerPool,
+				StaticTransforms = Transforms(store.GetPointLightTransforms(LightTransformMode.Static)),
+				StaticLights = Lights(store.GetPointLights(LightTransformMode.Static)),
+				StaticReferences = References(store, LightTransformMode.Static, clipBoxes),
+				DynamicTransforms = Transforms(store.GetPointLightTransforms(LightTransformMode.Dynamic)),
+				DynamicLights = Lights(store.GetPointLights(LightTransformMode.Dynamic)),
+				DynamicReferences = References(store, LightTransformMode.Dynamic, clipBoxes),
+				Records = _records
+			};
+
+			var boxCapacity = PointLightRecords.BoxCapacity(windows.WindowRows);
+			var boxTable = clipBoxes ? CreateBoxTableJob(store, boxCapacity) : default;
+
+			// Up to one batch, the work is shorter than scheduling it and waiting for a worker: run it here (Burst).
+			if (Visible <= PointLightRecordGatherJob.BatchSize)
+			{
+				gather.RunBatch(Visible);
+				if (clipBoxes)
+					boxTable.Run();
+			}
+			else
+			{
+				var handle = gather.ScheduleBatch(Visible, PointLightRecordGatherJob.BatchSize);
+				if (clipBoxes)
+					handle = boxTable.Schedule(handle);
+
+				handle.Complete();
+			}
+
+			EnsureConstantBuffer(ref _recordBuffer, windows.BackingRows(rows));
+			_recordBuffer.SetData(_records, 0, 0, rows);
+
+			if (clipBoxes == false)
+				return;
+
+			SkippedClipBoxLights = _boxStats[PointLightClipBoxTableJob.SkippedLightsStat];
+			NeededClipBoxes = _boxStats[PointLightClipBoxTableJob.NeededBoxesStat];
+			var tableRows = boxCapacity * PointLightRecords.BoxRows;
+			if (_boxTableBuffer == null || _boxTableBuffer.count != tableRows)
+			{
+				_boxTableBuffer?.Release();
+				_boxTableBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Constant, tableRows, PointLightRecords.RowBytes);
+			}
+
+			var usedRows = _boxStats[PointLightClipBoxTableJob.UsedBoxesStat] * PointLightRecords.BoxRows;
+			if (usedRows > 0)
+				_boxTableBuffer.SetData(_boxTable, 0, 0, usedRows);
+		}
+
+		/// <summary>
+		/// Constant-buffer path: the first record row of the light at <paramref name="compactIndex"/> in the draw layout.
+		/// </summary>
+		public int RecordRow(int compactIndex) => PointLightRecords.Row(compactIndex);
 
 		/// <summary>
 		/// Lights of <paramref name="pool"/> the camera may be inside of: inside pass, LOD0.
@@ -197,6 +377,29 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		public RangeInt LargeDraw(LightTransformMode pool, int lod)
 			=> SplitsLargeLights && (uint)lod < (uint)LodCount ? Draw(pool, 1 + LodCount + lod) : default;
 
+		/// <summary>
+		/// <see cref="InsideDraw(LightTransformMode)"/> and its clip classes (<see cref="ClipClassJob"/>): how many of its
+		/// lights fall into each class, in the order it lists them; the rest are general. All 0 unless
+		/// <see cref="PartitionedByClipClass"/>.
+		/// </summary>
+		public RangeInt InsideDraw(LightTransformMode pool, out ClipClassCounts clipClasses)
+			=> Draw(pool, PointLightCullingJob.InsideBucket, out clipClasses);
+
+		/// <summary>
+		/// <see cref="OutsideDraw(LightTransformMode, int)"/> and its clip classes.
+		/// </summary>
+		public RangeInt OutsideDraw(LightTransformMode pool, int lod, out ClipClassCounts clipClasses)
+			=> Draw(pool, 1 + lod, out clipClasses);
+
+		/// <summary>
+		/// <see cref="LargeDraw(LightTransformMode, int)"/> and its clip classes.
+		/// </summary>
+		public RangeInt LargeDraw(LightTransformMode pool, int lod, out ClipClassCounts clipClasses)
+		{
+			clipClasses = default;
+			return SplitsLargeLights && (uint)lod < (uint)LodCount ? Draw(pool, 1 + LodCount + lod, out clipClasses) : default;
+		}
+
 		public void Dispose()
 		{
 			_handle.Complete();
@@ -210,6 +413,20 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 
 			if (_counters.IsCreated)
 				_counters.Dispose();
+
+			DisposeIfCreated(ref _slotLayout);
+			DisposeIfCreated(ref _records);
+			DisposeIfCreated(ref _boxTable);
+			DisposeIfCreated(ref _boxRemap);
+			DisposeIfCreated(ref _boxStats);
+			DisposeIfCreated(ref _regionStarts);
+			DisposeIfCreated(ref _foundClasses);
+			_boxTableBuffer?.Release();
+			_boxTableBuffer = null;
+			DisposeIfCreated(ref _noTransforms);
+			DisposeIfCreated(ref _noPairs);
+			_recordBuffer?.Release();
+			_recordBuffer = null;
 
 			_buffer?.Release();
 			_buffer = null;
@@ -233,7 +450,130 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			return new RangeInt(_compactStarts[slot], _counts[slot]);
 		}
 
+		private RangeInt Draw(LightTransformMode pool, int bucket, out ClipClassCounts clipClasses)
+		{
+			clipClasses = (uint)bucket < (uint)BucketCount ? _classes[Slot((int)pool, bucket)] : default;
+			return Draw(pool, bucket);
+		}
+
 		private bool IsLargeBucket(int bucket) => SplitsLargeLights && bucket > LodCount && bucket < BucketCount;
+
+		/// <summary>
+		/// A slot's lights per clip class, within what <see cref="Complete"/> kept (the beginning of the region). Zero when
+		/// not partitioned: every light then counts as general.
+		/// </summary>
+		private ClipClassCounts KeptClasses(int pool, int slot)
+		{
+			if (PartitionedByClipClass == false)
+				return default;
+
+			var kept = _counts[slot];
+			if (_poolHasReferences[pool] == false)
+				return new ClipClassCounts { NoBoxes = kept };
+
+			return _foundClasses[slot].Trimmed(kept);
+		}
+
+		/// <summary>
+		/// Orders one pool's regions by clip class once its culling job is done. Nothing to do without references.
+		/// </summary>
+		private JobHandle SchedulePartition(NativeArray<PackedClipBoxReferences> references, LightTransformMode pool,
+			JobHandle culling)
+		{
+			if (PartitionedByClipClass == false || references.IsCreated == false)
+				return culling;
+
+			return new ClipClassJob
+			{
+				References = references,
+				Indices = _indices,
+				Counters = _counters,
+				RegionStarts = _regionStarts,
+				ClassCounts = _foundClasses,
+				SlotStart = Slot((int)pool, 0)
+			}.Schedule(BucketCount, 1, culling);
+		}
+
+		private PointLightClipBoxTableJob CreateBoxTableJob(LightStore store, int capacity)
+		{
+			var storeBoxes = store.GetClipBoxes();
+			var boxCount = storeBoxes.IsCreated ? storeBoxes.Length : 0;
+
+			EnsureRows(ref _boxRemap, math.max(boxCount, 1));
+			EnsureRows(ref _boxTable, capacity * PointLightRecords.BoxRows);
+			if (_boxStats.IsCreated == false)
+				_boxStats = new NativeArray<int>(3, Allocator.Persistent);
+
+			return new PointLightClipBoxTableJob
+			{
+				LightCount = Visible,
+				StoreBoxes = boxCount > 0
+					? storeBoxes.Reinterpret<uint4>(UnsafeUtility.SizeOf<PackedClipBoxData>())
+					: Transforms(default),
+				Capacity = capacity,
+				Records = _records,
+				Remap = _boxRemap.GetSubArray(0, math.max(boxCount, 1)),
+				Table = _boxTable,
+				Stats = _boxStats
+			};
+		}
+
+		/// <summary>
+		/// Each slot's compact start and kept count, for the record gather.
+		/// </summary>
+		private void LayOutSlots()
+		{
+			if (_slotLayout.IsCreated == false)
+				_slotLayout = new NativeArray<int2>(SlotCount, Allocator.Persistent);
+
+			for (var slot = 0; slot < SlotCount; slot++)
+				_slotLayout[slot] = new int2(_compactStarts[slot], _counts[slot]);
+		}
+
+		/// <summary>
+		/// The packed transforms (16 B each) as rows of raw bits, or a stand-in when the pool has none.
+		/// </summary>
+		private NativeArray<uint4> Transforms(NativeArray<PackedPointTransformData> source)
+		{
+			if (source.IsCreated)
+				return source.Reinterpret<uint4>(UnsafeUtility.SizeOf<PackedPointTransformData>());
+
+			if (_noTransforms.IsCreated == false)
+				_noTransforms = new NativeArray<uint4>(1, Allocator.Persistent);
+
+			return _noTransforms;
+		}
+
+		/// <summary>
+		/// The packed light data (8 B each) as raw bits, or a stand-in when the pool has none.
+		/// </summary>
+		private NativeArray<uint2> Lights(NativeArray<PackedPointLightData> source)
+		{
+			if (source.IsCreated)
+				return source.Reinterpret<uint2>(UnsafeUtility.SizeOf<PackedPointLightData>());
+
+			return NoPairs();
+		}
+
+		/// <summary>
+		/// The pool's clip box references when <paramref name="clipBoxes"/>, else none (every light then reads unused slots).
+		/// </summary>
+		private NativeArray<uint2> References(LightStore store, LightTransformMode pool, bool clipBoxes)
+		{
+			var references = clipBoxes ? store.GetPointLightClipBoxReferences(pool) : default;
+			if (references.IsCreated)
+				return references.Reinterpret<uint2>(UnsafeUtility.SizeOf<PackedClipBoxReferences>());
+
+			return NoPairs();
+		}
+
+		private NativeArray<uint2> NoPairs()
+		{
+			if (_noPairs.IsCreated == false)
+				_noPairs = new NativeArray<uint2>(0, Allocator.Persistent);
+
+			return _noPairs;
+		}
 
 		/// <summary>
 		/// Gives each bucket of each pool room for the whole pool: static buckets first, then dynamic ones.
@@ -247,6 +587,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 				for (var bucket = 0; bucket < SlotsPerPool; bucket++)
 				{
 					_regions[Slot(pool, bucket)] = offset;
+					_regionStarts[Slot(pool, bucket)] = offset;
 					offset += bucket < BucketCount ? size : 0;
 				}
 			}

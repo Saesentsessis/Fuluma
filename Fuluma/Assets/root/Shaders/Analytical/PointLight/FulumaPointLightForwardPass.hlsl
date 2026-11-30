@@ -16,8 +16,34 @@ struct Varyings
     float4 positionCS : SV_POSITION;
     float3 viewVectorWS : TEXCOORD0;                        // world position minus camera position
     nointerpolation float4 lightToCameraRange : TEXCOORD1;  // xyz: camera position minus light position, w: range
-    nointerpolation float3 radiance : TEXCOORD2;
+    nointerpolation float4 radianceInverseRange2 : TEXCOORD2;   // xyz: radiance times the light's scale
+                                                                // (FulumaPointLightScale), w: 1 / range^2
+#if defined(_FULUMA_CLIP_BOX_SINGLE) || defined(_FULUMA_CLIP_BOXES)
+    nointerpolation uint2 clipBoxReferences : TEXCOORD3;    // the light's packed clip box references
+#endif
+#if defined(FULUMA_CLIP_BOX_VARYINGS)
+    // Per box, its ray in box space (FulumaClipBoxVaryings): a flat and an interpolated term. Pair variants: box 0 is
+    // the keep box (keep + subtract), box 1 the other.
+    nointerpolation float3 clipBox0Flat : TEXCOORD4;
+    float3 clipBox0Ray : TEXCOORD5;
+#endif
+#if defined(FULUMA_CLIP_BOX_PAIR_VARYINGS)
+    nointerpolation float3 clipBox1Flat : TEXCOORD6;
+    float3 clipBox1Ray : TEXCOORD7;
+#endif
+#if defined(FULUMA_CLIP_BOX_PACKED_VARYINGS)
+    // The four slots' terms, packed: 3 flat and 3 interpolated rows (FulumaPackClipBoxTerms).
+    nointerpolation float4 clipBoxFlatA : TEXCOORD4;
+    nointerpolation float4 clipBoxFlatB : TEXCOORD5;
+    nointerpolation float4 clipBoxFlatC : TEXCOORD6;
+    float4 clipBoxRayA : TEXCOORD7;
+    float4 clipBoxRayB : TEXCOORD8;
+    float4 clipBoxRayC : TEXCOORD9;
+#endif
 };
+
+// The clip box varyings and the region they give (needs Varyings above).
+#include "../ShaderLibrary/ClipBoxVaryings.hlsl"
 
 Varyings FulumaPointLightVertex(Attributes input)
 {
@@ -25,7 +51,8 @@ Varyings FulumaPointLightVertex(Attributes input)
     // (PointLightCullingMath.CameraNearProxy).
     FulumaPackedPointTransformData packedTransform;
     FulumaPackedPointLightData packedData;
-    FulumaLoadDrawPointLight(input.instanceID, packedTransform, packedData);
+    uint2 clipBoxReferences;
+    FulumaLoadDrawPointLight(input.instanceID, packedTransform, packedData, clipBoxReferences);
     FulumaPointLight light = FulumaDecodePointLight(packedTransform, packedData);
 
     // A sphere needs no orientation: the mesh is scaled by the range around the light.
@@ -36,19 +63,22 @@ Varyings FulumaPointLightVertex(Attributes input)
     output.positionCS = TransformWorldToHClip(positionWS);
     output.viewVectorWS = positionWS - cameraPosition;
     output.lightToCameraRange = float4(cameraPosition - light.position, light.range);
-    output.radiance = light.radiance;
+    output.radianceInverseRange2 = float4(light.radiance * FulumaPointLightScale(light.range),
+        rcp(light.range * light.range));
+    FulumaSetClipBoxVaryings(output, clipBoxReferences, cameraPosition);
     return output;
 }
 
 // View ray through this pixel, relative to the light (rayToLight: ray origin minus light position).
 // Perspective: from the camera. Orthographic: parallel rays starting on the camera plane.
-void FulumaGetPointViewRay(Varyings input, out float3 rayToLight, out float3 rayDirection)
+// inverseViewLength: 1 / |viewVectorWS| (shared with the clip boxes, FulumaClipToRegion).
+void FulumaGetPointViewRay(Varyings input, float inverseViewLength, out float3 rayToLight, out float3 rayDirection)
 {
     UNITY_BRANCH
     if (IsPerspectiveProjection())
     {
         rayToLight = input.lightToCameraRange.xyz;
-        rayDirection = normalize(input.viewVectorWS);
+        rayDirection = input.viewVectorWS * inverseViewLength;
     }
     else
     {
@@ -69,13 +99,33 @@ float FulumaPointNearFade(Varyings input)
 #endif
 }
 
-// The light's glow at this pixel; exactly 0 where the ray misses the sphere or the scene hides it.
+#if defined(FULUMA_CLIPPING)
+// Glow of the light along the region's pieces of [near, far] (FulumaClipToRegion).
+float FulumaPointLightScatteringInRegion(FulumaPointRay ray, float range2, float inverseRange2, FulumaClipRegion region,
+    float near, float far)
+{
+#if defined(_FULUMA_CLIP_BOX_EXCLUDE)
+    return FulumaPointLightScatteringThreePieces(ray, range2, inverseRange2, region.firstPiece, region.secondPiece,
+        region.thirdPiece);
+#elif defined(FULUMA_CLIP_BOX_VARYINGS)
+    return FulumaPointLightScatteringTwoPieces(ray, range2, inverseRange2, region.firstPiece, region.secondPiece);
+#else
+    return FulumaPointLightScatteringClipped(ray, range2, inverseRange2, region.intervals, near, far,
+        (uint)_FulumaClipPieceLimit);
+#endif
+}
+#endif
+
+// The light's glow at this pixel; exactly 0 where the ray misses the sphere, the scene hides it or clip boxes cut it
+// away.
 half4 FulumaPointLightGlow(Varyings input)
 {
+    float inverseViewLength = rsqrt(dot(input.viewVectorWS, input.viewVectorWS));
     float3 rayToLight, rayDirection;
-    FulumaGetPointViewRay(input, rayToLight, rayDirection);
+    FulumaGetPointViewRay(input, inverseViewLength, rayToLight, rayDirection);
 
     float range = input.lightToCameraRange.w;
+    float inverseRange2 = input.radianceInverseRange2.w;
     FulumaPointRay ray = FulumaMakePointRay(rayToLight, rayDirection);
 
     // The chord through the sphere, from the ray's origin on (a camera inside the light starts there).
@@ -92,8 +142,18 @@ half4 FulumaPointLightGlow(Varyings input)
     if (far <= near)
         return half4(0.0, 0.0, 0.0, 0.0);
 
-    float scattering = FulumaPointLightScattering(ray, range, near, far);
-    return half4(input.radiance * (scattering * FulumaPointNearFade(input)), 0.0);
+#if defined(FULUMA_CLIPPING)
+    // Clip boxes: rays that miss the light's region leave before the integration.
+    FulumaClipRegion region;
+    if (FulumaClipToRegion(input, inverseViewLength, near, far, region) == false)
+        return half4(0.0, 0.0, 0.0, 0.0);
+
+    float scattering = FulumaPointLightScatteringInRegion(ray, range2, inverseRange2, region, near, far);
+#else
+    float scattering = FulumaPointLightScattering(ray, range2, inverseRange2, near, far);
+#endif
+
+    return half4(input.radianceInverseRange2.xyz * (scattering * FulumaPointNearFade(input)), 0.0);
 }
 
 // Pixels without glow skip the blend (exact discard), as for spot lights.

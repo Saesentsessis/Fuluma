@@ -467,8 +467,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			_culler.Complete(maxLights);
 			Assert.IsTrue(_culler.PartitionedByClipClass);
 
-			var seen = new int[SpotLightClipClassJob.ClassCount];
-			void Check(RangeInt range, SpotLightClipClassCounts clipClasses, string name)
+			var seen = new int[ClipClassJob.ClassCount];
+			void Check(RangeInt range, ClipClassCounts clipClasses, string name)
 			{
 				Assert.LessOrEqual(clipClasses.Stored, range.length, name);
 				var indices = _culler.GetIndices(range);
@@ -476,7 +476,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				{
 					// The class whose run holds position i (past every stored run: general).
 					var expected = 0;
-					for (var run = clipClasses[0]; expected < SpotLightClipClassJob.General && i >= run; run += clipClasses[expected])
+					for (var run = clipClasses[0]; expected < ClipClassJob.General && i >= run; run += clipClasses[expected])
 						expected++;
 					Assert.AreEqual(expected, classes[indices[i]], $"{name}: light {indices[i]} at {i} of {indices.Length} ({clipClasses}).");
 					seen[expected]++;

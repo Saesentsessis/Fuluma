@@ -122,39 +122,176 @@ float FulumaPointPhaseQuadrature(FulumaPointRay ray, float H, float halfWidth, f
 }
 #endif
 
-// The glow of one light (before its radiance) along the ray from t = near to t = far (near < far, both inside the sphere).
-float FulumaPointLightScattering(FulumaPointRay ray, float range, float near, float far)
+// atan2(y, x) for y >= 0, in [0, pi], with the 5-term polynomial FXC's own atan2 uses (FulumaAtan2NonNegativeY's 4 terms,
+// ~1e-4 rad, were magnified to 1.3-1.5% by the closed form's cancellation; measured 2026-11-30), without the general
+// atan2's sign handling.
+float FulumaPointAtan2NonNegativeY(float y, float x)
+{
+    float ax = abs(x);
+    float r = min(ax, y) / max(max(ax, y), 1.0e-30);
+    float r2 = r * r;
+    float p = r * (0.999866 + r2 * (-0.3302995 + r2 * (0.180141 + r2 * (-0.085133 + r2 * 0.0208351))));
+    p = y > ax ? HALF_PI - p : p;
+    return x < 0.0 ? PI - p : p;
+}
+
+// The light's scale without the 1 / H every ray adds: range / (4 pi), or 1 for URP's falloff. Per light: the vertex stage
+// folds it into the radiance.
+float FulumaPointLightScale(float range)
+{
+#if defined(_FULUMA_FALLOFF_UNITY)
+    return 1.0;
+#else
+    return range * (0.25 / PI);
+#endif
+}
+
+// What every piece of one ray shares: the padded distance H from the lamp and the range terms. The pieces' integrals are
+// multiplied by inverseH (and the light's scale, FulumaPointLightScale).
+struct FulumaPointConstants
+{
+    float inverseH;
+    float H;
+    float inverseRange2;
+    float a;        // h^2 / range^2
+    float b;        // H^2 / range^2
+};
+
+// inverseRange2: 1 / range^2 (per light, from the vertex stage).
+FulumaPointConstants FulumaMakePointConstants(FulumaPointRay ray, float range2, float inverseRange2)
 {
 #if defined(_FULUMA_POINT_LAMP)
-    float minimumH = FULUMA_POINT_LAMP_MIN_H * range;
-    float paddedH2 = max(ray.h2, minimumH * minimumH);
+    float paddedH2 = max(ray.h2, FULUMA_POINT_LAMP_MIN_H * FULUMA_POINT_LAMP_MIN_H * range2);
 #else
-    float epsilon = FULUMA_SOURCE_RADIUS * range;
-    float paddedH2 = ray.h2 + epsilon * epsilon;
+    float paddedH2 = ray.h2 + FULUMA_SOURCE_RADIUS * FULUMA_SOURCE_RADIUS * range2;
 #endif
-    float inverseH = rsqrt(paddedH2);
-    float H = paddedH2 * inverseH;
-    float inverseRange2 = rcp(range * range);
 
-    float u0 = (near - ray.tClosest) * inverseH;
-    float u1 = (far - ray.tClosest) * inverseH;
-    float dphi = atan2(u1 - u0, 1.0 + u0 * u1);
+    FulumaPointConstants constants;
+    constants.inverseH = rsqrt(paddedH2);
+    constants.H = paddedH2 * constants.inverseH;
+    constants.inverseRange2 = inverseRange2;
+    constants.a = ray.h2 * inverseRange2;
+    constants.b = paddedH2 * inverseRange2;
+    return constants;
+}
 
-    float integral = FulumaPointWindowIntegral(u0, u1, dphi, ray.h2 * inverseRange2, paddedH2 * inverseRange2);
+// The integral of window^2 * phase dphi over the ray from t = near to t = far (near < far, both inside the sphere),
+// before the scale.
+float FulumaPointPiece(FulumaPointRay ray, FulumaPointConstants constants, float near, float far)
+{
+    float u0 = (near - ray.tClosest) * constants.inverseH;
+    float u1 = (far - ray.tClosest) * constants.inverseH;
+
+    // u1 >= u0 (far > near): the angle is in [0, pi], without the general atan2's sign handling.
+    float dphi = FulumaPointAtan2NonNegativeY(u1 - u0, 1.0 + u0 * u1);
+
+    float integral = FulumaPointWindowIntegral(u0, u1, dphi, constants.a, constants.b);
 
 #if defined(_FULUMA_PHASE_HG)
     // The center's tangent without trigonometry: tan((phi0 + phi1) / 2) = (sin0 + sin1) / (cos0 + cos1).
     float cos0 = rsqrt(1.0 + u0 * u0);
     float cos1 = rsqrt(1.0 + u1 * u1);
     float tanCenter = (u0 * cos0 + u1 * cos1) / (cos0 + cos1);
-    integral += FulumaPointPhaseQuadrature(ray, H, 0.5 * dphi, tanCenter, inverseRange2);
+    integral += FulumaPointPhaseQuadrature(ray, constants.H, 0.5 * dphi, tanCenter, constants.inverseRange2);
 #endif
 
-#if defined(_FULUMA_FALLOFF_UNITY)
-    return integral * inverseH;
-#else
-    return integral * inverseH * range * (0.25 / PI);
-#endif
+    return integral;
 }
+
+// The glow of one light (before its radiance and FulumaPointLightScale) along the ray from t = near to t = far
+// (near < far, both inside the sphere).
+float FulumaPointLightScattering(FulumaPointRay ray, float range2, float inverseRange2, float near, float far)
+{
+    FulumaPointConstants constants = FulumaMakePointConstants(ray, range2, inverseRange2);
+    return FulumaPointPiece(ray, constants, near, far) * constants.inverseH;
+}
+
+#if defined(FULUMA_CLIP_BOXES_INCLUDED)
+// The glow along at most two pieces of the ray (the one- and two-box variants; an empty piece has end <= start), each
+// integrated exactly (isotropic) on its own. One copy of the integration in a loop, as for spot lights: flattened ifs
+// integrated empty pieces too (a keep box's second piece always is).
+float FulumaPointLightScatteringTwoPieces(FulumaPointRay ray, float range2, float inverseRange2, float2 firstPiece,
+    float2 secondPiece)
+{
+    FulumaPointConstants constants = FulumaMakePointConstants(ray, range2, inverseRange2);
+
+    float value = 0.0;
+    float2 piece = firstPiece;
+
+    UNITY_LOOP
+    for (uint i = 0; i < 2; i++)
+    {
+        if (piece.y > piece.x)
+            value += FulumaPointPiece(ray, constants, piece.x, piece.y);
+
+        piece = secondPiece;
+    }
+
+    return value * constants.inverseH;
+}
+
+// The same for three pieces (two subtract boxes).
+float FulumaPointLightScatteringThreePieces(FulumaPointRay ray, float range2, float inverseRange2, float2 firstPiece,
+    float2 secondPiece, float2 thirdPiece)
+{
+    FulumaPointConstants constants = FulumaMakePointConstants(ray, range2, inverseRange2);
+
+    float value = 0.0;
+    float2 piece = firstPiece;
+
+    UNITY_LOOP
+    for (uint i = 0; i < 3; i++)
+    {
+        if (piece.y > piece.x)
+            value += FulumaPointPiece(ray, constants, piece.x, piece.y);
+
+        piece = i == 0 ? secondPiece : thirdPiece;
+    }
+
+    return value * constants.inverseH;
+}
+
+// The glow along the parts of [near, far] in the light's region (the general variant: up to four boxes), walked
+// breakpoint by breakpoint as for spot lights (FulumaSpotLightScatteringClipped): at most pieceLimit pieces, past which
+// the last one stays open over the gaps.
+float FulumaPointLightScatteringClipped(FulumaPointRay ray, float range2, float inverseRange2, FulumaClipIntervals clip,
+    float near, float far, uint pieceLimit)
+{
+    FulumaPointConstants constants = FulumaMakePointConstants(ray, range2, inverseRange2);
+
+    float value = 0.0;
+    float t = near;
+    bool open = false;
+    float pieceStart = near;
+    float lastInside = near;
+    uint closed = 0;
+
+    UNITY_LOOP
+    for (uint step = 0; step < 2 * FULUMA_CLIP_BOX_SLOTS + 1 && t < far; step++)
+    {
+        float next = FulumaClipNextBreakpoint(clip, t, far);
+        bool inside = FulumaClipInside(clip, 0.5 * (t + next));
+
+        if (inside)
+        {
+            pieceStart = open ? pieceStart : t;
+            open = true;
+            lastInside = next;
+        }
+
+        bool final = next >= far;
+        if (open && ((inside == false && closed + 1 < pieceLimit) || final))
+        {
+            value += FulumaPointPiece(ray, constants, pieceStart, lastInside);
+            closed++;
+            open = false;
+        }
+
+        t = next;
+    }
+
+    return value * constants.inverseH;
+}
+#endif
 
 #endif // FULUMA_POINT_LIGHT_SCATTERING_INCLUDED

@@ -49,8 +49,13 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			else
 				return;
 
-			RecordFullResolutionPass(renderGraph, frameData.Get<UniversalResourceData>(),
-				frameData.Get<UniversalCameraData>().camera, drawSet);
+			// A full-resolution fallback next to a buffer that couldn't be drawn (All mode) may need URP's depth texture,
+			// which this pass didn't request then.
+			var resources = frameData.Get<UniversalResourceData>();
+			if (_useSceneDepth && _depthAsInputAttachment == false && HasNeededDepthTexture(true, resources.cameraDepthTexture.IsValid()) == false)
+				return;
+
+			RecordFullResolutionPass(renderGraph, resources, frameData.Get<UniversalCameraData>().camera, drawSet);
 		}
 
 		/// <summary>
@@ -115,7 +120,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				? math.max(1, (int)renderGraph.GetTextureDesc(resources.activeDepthTexture).msaaSamples)
 				: math.max(1, cameraData.cameraTargetDescriptor.msaaSamples);
 
-			if (HasNeededDepthTexture(resources.cameraDepthTexture.IsValid()) == false)
+			if (HasNeededDepthTexture(false, resources.cameraDepthTexture.IsValid()) == false)
 				return false;
 
 			FinishPreparingCamera(msaaSamples, cameraData.camera, culledCamera, cameraData.GetViewMatrix(),

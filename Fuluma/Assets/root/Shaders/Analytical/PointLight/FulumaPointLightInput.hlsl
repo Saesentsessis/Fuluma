@@ -23,21 +23,16 @@ struct FulumaPackedPointLightData
     uint packedHalves;      // low 16 bits: half intensity, high 16 bits: reserved (0)
 };
 
-// ---------------------------------------------------------------------------------------------------------------------
-// Storage: structured buffers (the constant-buffer path for OpenGL ES comes later for point lights).
+// Clip box variants (one per clip class) and the clip box library.
+#include "../ShaderLibrary/ClipBoxVariants.hlsl"
 
-// One pair per light pool (static or dynamic), bound on that pool's materials once per camera.
-StructuredBuffer<FulumaPackedPointTransformData> _FulumaPointTransforms;
-StructuredBuffer<FulumaPackedPointLightData> _FulumaPointLights;
-
-// Visible lights of this draw, from CPU culling (PointLightCuller): dense indices into the two buffers above. Each draw
-// reads its own list, starting at _FulumaVisibleOffset.
-StructuredBuffer<uint> _FulumaVisiblePointLights;
-uint _FulumaVisibleOffset;
+// Storage of the drawn lights, per GPU buffer type.
+#include "FulumaPointLightStorage.hlsl"
 
 CBUFFER_START(UnityPerMaterial)
     float _Intensity;
     float _FulumaNearFadeDistance;  // _FULUMA_NEAR_FADE: eye-depth distance past the near plane over which the glow fades in
+    float _FulumaClipPieceLimit;    // _FULUMA_CLIP_BOXES: most pieces of a ray integrated (3 to 5), the rest merge
     float4 _FulumaPhase;            // _FULUMA_PHASE_HG: (a, b, m) of the phase function, see FulumaPhaseHG
 CBUFFER_END
 
@@ -50,13 +45,6 @@ struct FulumaPointLight
     float range;
     float3 radiance;    // linear color * intensity * alpha * material intensity
 };
-
-void FulumaLoadDrawPointLight(uint instanceID, out FulumaPackedPointTransformData transform, out FulumaPackedPointLightData data)
-{
-    uint lightIndex = _FulumaVisiblePointLights[_FulumaVisibleOffset + instanceID];
-    transform = _FulumaPointTransforms[lightIndex];
-    data = _FulumaPointLights[lightIndex];
-}
 
 FulumaPointLight FulumaDecodePointLight(FulumaPackedPointTransformData transform, FulumaPackedPointLightData data)
 {

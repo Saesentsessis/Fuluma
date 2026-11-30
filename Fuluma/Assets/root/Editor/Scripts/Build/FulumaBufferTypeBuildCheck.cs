@@ -25,7 +25,7 @@ namespace Saesentsessis.Fuluma.Editor.Build
 	internal sealed class FulumaBufferTypeBuildCheck : IPreprocessBuildWithReport
 	{
 		internal const string StrippedVariantsMessage =
-			"Custom shader variant stripping removes the {0} spot light variants for {1} on {2}, but {3} can draw with them " +
+			"Custom shader variant stripping removes the {0} {4} variants for {1} on {2}, but {3} can draw with them " +
 			"on some {2} devices; such a device would draw with another variant (wrong or no glow). Keep them in Project " +
 			"Settings > Fuluma (Shader Variant Stripping), or use Automatic.";
 
@@ -46,8 +46,6 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			if (features.Count == 0)
 				return;
 
-			var schema = FulumaShaderKeywords.SpotLight;
-			var group = schema.IndexOf(FulumaShaderKeywords.GpuBufferType);
 			var webGL = target == BuildTarget.WebGL;
 			var platformApis = new List<GraphicsDeviceType>();
 			foreach (var api in graphicsApis)
@@ -59,13 +57,28 @@ namespace Saesentsessis.Fuluma.Editor.Build
 				// The stripping keeps one pattern per compiler platform: the union of its APIs' selections.
 				ApisOf(graphicsApis, platform, platformApis);
 				var context = buildContext.ForPlatform(platform, platformApis.ToArray());
-				var kept = FulumaShaderStrippingSource.VariantsOf(schema.GetValues(settings.GetCustomPattern(schema, context), group));
+				CheckSchema(FulumaShaderKeywords.SpotLight, "spot light", settings, context, api, webGL, features, warnings);
+				CheckSchema(FulumaShaderKeywords.PointLight, "point light", settings, context, api, webGL, features, warnings);
+			}
+		}
 
-				foreach (var used in features)
+		/// <summary>
+		/// One warning per feature whose reachable GPU buffer type variants of <paramref name="schema"/>'s shader the Custom
+		/// selection for <paramref name="context"/> strips.
+		/// </summary>
+		private static void CheckSchema(ShaderKeywordSchema schema, string lightName, ShaderStrippingSettings settings,
+			StrippingContext context, GraphicsDeviceType api, bool webGL, List<UsedFeature> features, List<string> warnings)
+		{
+			var group = schema.IndexOf(FulumaShaderKeywords.GpuBufferType);
+			var kept = FulumaShaderStrippingSource.VariantsOf(schema.GetValues(settings.GetCustomPattern(schema, context), group));
+
+			foreach (var used in features)
+			{
+				var missing = GpuBufferTypes.Reachable(used.Feature.GpuBufferType, api, webGL) & ~kept;
+				if (missing != GpuBufferVariants.None)
 				{
-					var missing = GpuBufferTypes.Reachable(used.Feature.GpuBufferType, api, webGL) & ~kept;
-					if (missing != GpuBufferVariants.None)
-						warnings.Add(string.Format(StrippedVariantsMessage, NamesOf(missing), context.TargetName, api, used.Name));
+					warnings.Add(string.Format(StrippedVariantsMessage, NamesOf(missing), context.TargetName, api, used.Name,
+						lightName));
 				}
 			}
 		}

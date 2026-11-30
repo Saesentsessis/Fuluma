@@ -58,19 +58,25 @@ namespace Saesentsessis.Fuluma.Editor.Build
 		}
 
 		/// <summary>
-		/// The point light variants <paramref name="feature"/> can draw with (structured buffers only, no clip boxes yet).
+		/// The point light variants <paramref name="feature"/> can draw with on <paramref name="context"/>'s platform (every
+		/// platform when it has none).
 		/// </summary>
-		internal static VariantBits PointLightPattern(FulumaRenderFeature feature)
+		internal static VariantBits PointLightPattern(FulumaRenderFeature feature, StrippingContext context)
 		{
 			var schema = FulumaShaderKeywords.PointLight;
 			var pattern = schema.AllValues;
 
 			pattern = schema.WithValues(pattern, FulumaShaderKeywords.DepthSource, DepthSources(feature));
 			pattern = schema.WithValue(pattern, FulumaShaderKeywords.NearPlaneFade, feature.UseNearPlaneFade ? 1 : 0);
+			if (feature.UseClipBoxes == false)
+				pattern = schema.WithValue(pattern, FulumaShaderKeywords.ClipClass, 0);
+
 			pattern = schema.WithValue(pattern, FulumaShaderKeywords.ScatteringPhase,
 				feature.ScatteringPhase == ScatteringPhase.HenyeyGreenstein ? 1 : 0);
 			pattern = schema.WithValue(pattern, FulumaShaderKeywords.DistanceFalloff, feature.DistanceFalloff == DistanceFalloff.Unity ? 1 : 0);
 			pattern = schema.WithValue(pattern, FulumaShaderKeywords.LampGlare, feature.LampGlare == LampGlare.Point ? 1 : 0);
+			pattern = schema.WithValues(pattern, FulumaShaderKeywords.GpuBufferType,
+				KeywordValues(ReachableVariants(feature, context)));
 			pattern = schema.WithValues(pattern, FulumaShaderKeywords.PointLightQuality, PointQualities(feature));
 			return pattern;
 		}
@@ -78,12 +84,13 @@ namespace Saesentsessis.Fuluma.Editor.Build
 		/// <summary>
 		/// The <see cref="FulumaShaderKeywords.PointLightQuality"/> values <paramref name="feature"/> can draw with: Accurate
 		/// always, Fast when one of the point LODs it draws uses it (as <see cref="Qualities"/> for spot lights; the built-in
-		/// point LODs are all Accurate).
+		/// point LODs are all Accurate) and the scattering is Henyey-Greenstein (isotropic point lights draw every LOD with
+		/// the Accurate variant: Fast would be the same code).
 		/// </summary>
 		internal static ulong PointQualities(FulumaRenderFeature feature)
 		{
 			var descriptor = feature.PointLightDescriptor;
-			if (descriptor == null || descriptor.LodCount == 0)
+			if (descriptor == null || descriptor.LodCount == 0 || feature.ScatteringPhase != ScatteringPhase.HenyeyGreenstein)
 				return 1UL << FulumaShaderKeywords.QualityAccurate;
 
 			var lods = descriptor.Lods;
@@ -91,7 +98,7 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			var values = 1UL << FulumaShaderKeywords.QualityAccurate;
 			for (var i = 0; i < count; i++)
 			{
-				if (lods[i].Quality == LightQuality.Fast)
+				if (lods[i] != null && lods[i].Quality == LightQuality.Fast)
 					values |= 1UL << FulumaShaderKeywords.QualityFast;
 			}
 
@@ -279,7 +286,7 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			foreach (var used in features)
 			{
 				var pattern = spotLight ? SpotLightPattern(used.Feature, context)
-					: pointLight ? PointLightPattern(used.Feature)
+					: pointLight ? PointLightPattern(used.Feature, context)
 					: LightBufferPattern(used.Feature);
 				if (patterns.Contains(pattern) == false)
 					patterns.Add(pattern);

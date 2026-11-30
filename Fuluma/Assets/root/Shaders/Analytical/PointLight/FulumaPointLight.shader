@@ -3,14 +3,16 @@
 // sphere already inflated to enclose the unit sphere; inside-pass lights always use LOD0).
 //
 // Layout follows the spot light shader:
-//   FulumaPointLightInput.hlsl        GPU data layouts and buffers, material constants, decoding
+//   FulumaPointLightInput.hlsl        GPU data layouts, material constants, decoding
+//   FulumaPointLightStorage.hlsl      where a drawn light's data comes from, per GPU buffer type
 //   FulumaPointLightScattering.hlsl   in-scattering: closed form for isotropic scattering, plus a Gauss-Legendre estimate
 //                                     of Henyey-Greenstein's deviation from it
 //   FulumaPointLightForwardPass.hlsl  vertex/fragment programs
 //   ../ShaderLibrary/FulumaLightCommon.hlsl  light model constants, color decoding, phase function (shared)
 //   ../ShaderLibrary/FulumaSceneDepth.hlsl   scene depth and the distance to it along a ray (shared)
-//
-// Not yet for point lights: clip boxes and the constant-buffer path (OpenGL ES).
+//   ../ShaderLibrary/ClipBoxVariants.hlsl    clip box variants, one per clip class (shared)
+//   ../ShaderLibrary/ClipBoxes.hlsl          clip box intervals along the ray (shared, clip box variants only)
+//   ../ShaderLibrary/ClipBoxVaryings.hlsl    vertex-side clip boxes and the region they give a ray (shared)
 Shader "Hidden/Fuluma/Analytical/PointLight"
 {
     Properties
@@ -19,6 +21,7 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
         _FulumaNearFadeDistance("Near Fade Distance", Float) = 0.5
         // Depth test of the outside pass: LessEqual, or Always when the feature doesn't use scene depth.
         [Enum(UnityEngine.Rendering.CompareFunction)] _FulumaOutsideZTest("Outside Pass Depth Test", Float) = 4
+        _FulumaClipPieceLimit("Clip Box Piece Limit", Float) = 3
         _FulumaPhase("Phase Constants", Vector) = (1, 1, 0, 0)
     }
 
@@ -48,7 +51,11 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
             Cull Front
 
             HLSLPROGRAM
-            #pragma target 4.5
+            // GPU buffer type, set by FulumaPointLightRenderPass (FulumaRenderFeature.GpuBufferType): structured buffers in
+            // the vertex stage (shader model 4.5), or constant buffers in 16 or 64 KB windows (OpenGL ES 3.0).
+            #pragma multi_compile_local _FULUMA_STRUCTURED_BUFFERS _FULUMA_CONSTANT_BUFFERS _FULUMA_CONSTANT_BUFFERS_LARGE
+            #pragma target 3.5
+            #pragma target 4.5 _FULUMA_STRUCTURED_BUFFERS
 
             #pragma vertex FulumaPointLightVertex
             #pragma fragment FulumaPointLightFragment
@@ -65,8 +72,12 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
             #pragma multi_compile_local _ _FULUMA_POINT_LAMP
 
             // Shading quality of the drawn LOD (PointLightProxyDescriptor.Quality): Fast = 3 instead of 5 phase samples.
-            // Only Henyey-Greenstein uses samples; isotropic scattering is exact either way.
+            // Only Henyey-Greenstein uses samples; isotropic scattering is exact either way, so the pass sets it only
+            // with Henyey-Greenstein (isotropic Fast LODs draw with the Accurate variant).
             #pragma multi_compile_local _ _FULUMA_ONE_SAMPLE
+
+            // Lights limited by clip boxes, one variant per clip class (feature setting; only while the store uses boxes).
+            #pragma multi_compile_local _ _FULUMA_CLIP_BOX_SINGLE _FULUMA_CLIP_BOX_PAIR _FULUMA_CLIP_BOX_UNION _FULUMA_CLIP_BOX_EXCLUDE _FULUMA_CLIP_BOXES
 
             #include "FulumaPointLightInput.hlsl"
             #include "FulumaPointLightForwardPass.hlsl"
@@ -86,7 +97,11 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
             Cull Back
 
             HLSLPROGRAM
-            #pragma target 4.5
+            // GPU buffer type, set by FulumaPointLightRenderPass (FulumaRenderFeature.GpuBufferType): structured buffers in
+            // the vertex stage (shader model 4.5), or constant buffers in 16 or 64 KB windows (OpenGL ES 3.0).
+            #pragma multi_compile_local _FULUMA_STRUCTURED_BUFFERS _FULUMA_CONSTANT_BUFFERS _FULUMA_CONSTANT_BUFFERS_LARGE
+            #pragma target 3.5
+            #pragma target 4.5 _FULUMA_STRUCTURED_BUFFERS
 
             #pragma vertex FulumaPointLightVertex
             #pragma fragment FulumaPointLightFragment
@@ -98,6 +113,9 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
             #pragma multi_compile_local _ _FULUMA_POINT_LAMP
 
             #pragma multi_compile_local _ _FULUMA_ONE_SAMPLE
+
+            // Lights limited by clip boxes, one variant per clip class (feature setting; only while the store uses boxes).
+            #pragma multi_compile_local _ _FULUMA_CLIP_BOX_SINGLE _FULUMA_CLIP_BOX_PAIR _FULUMA_CLIP_BOX_UNION _FULUMA_CLIP_BOX_EXCLUDE _FULUMA_CLIP_BOXES
 
             #include "FulumaPointLightInput.hlsl"
             #include "FulumaPointLightForwardPass.hlsl"
