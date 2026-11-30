@@ -33,7 +33,7 @@ The old path is called the **compatibility path** below, whichever Unity version
 | 6. Test projects (URP asset with the feature in all four), CI matrix | Done |
 | Backbuffer depth load (URP, RenderGraph): RenderGraph's extra fragment threads explained | Done, see "Cost on phones" |
 | Efficiency fixes: no light buffer without lights, no needless depth copy, depth-only cameras, cached device queries | Done, see "Efficiency fixes" |
-| Composite merge experiment (RenderGraph) | Kept on branch `dev/urp_compatibility_mode_composite_merge` (`5ba5116`), not merged (user's choice): it removes RenderGraph's extra LargeOnly reload but not its cost; see "Cost on phones" |
+| Composite merge experiment (RenderGraph) | Archived in `Fuluma/Assets/Archive/CompositeMerge/` (was branch `dev/urp_compatibility_mode_composite_merge`, `5ba5116`), not merged (user's choice): it removes RenderGraph's extra LargeOnly reload but not its cost; see "Cost on phones" |
 | 7. Release 0.2.0: installer, docs, CHANGELOG | Done (2026-11-26): version 0.2.0, CHANGELOG, README (Requirements, Platform Support, Core Features, install snippets; roadmap item removed), `Documentation~/FulumaRenderFeature.md` (Render paths section), Installer on 2022.3.62f3 (test framework 1.1.33; 13 tests pass, export works), `release.yml` installer version and test matrix |
 | Profiling project on 2022.3 (git-ignored), players, phone measurements | After the suite passes on 2022.3 and 6000.0 |
 
@@ -96,7 +96,7 @@ player per mode) and the dev project (6000.7.0b4). No throttling (thermal status
   LargeOnly both make the copy (the small full-resolution lights read it).
   - In a scene with transparent objects both paths begin that pass, so the difference shows only when the
     transparents pass is empty.
-  - Tried on branch `dev/urp_compatibility_mode_composite_merge` (`5ba5116`, not merged): where URP makes
+  - Tried in `5ba5116` (not merged; archived in `Fuluma/Assets/Archive/CompositeMerge/`): where URP makes
     `_CameraDepthTexture` anyway (MSAA, LargeOnly without depth input attachment) the downsample and the depth-aware
     composite read the copy, and the composite keeps the camera's depth attached read-only. RenderGraph can't merge a
     pass into one that sampled its target (`PassBreakReason.NextPassTargetsTexture` in Core 17.0), so this lets it
