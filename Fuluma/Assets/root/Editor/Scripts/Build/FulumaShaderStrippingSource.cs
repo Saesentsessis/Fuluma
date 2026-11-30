@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using Saesentsessis.Fuluma.Editor.Core;
+using Saesentsessis.Fuluma.Rendering.Proxy;
 using Saesentsessis.Fuluma.Rendering.URP;
 using Saesentsessis.Shaders.Stripping;
 using UnityEditor;
@@ -49,7 +50,32 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			pattern = schema.WithValue(pattern, FulumaShaderKeywords.LampGlare, feature.LampGlare == LampGlare.Point ? 1 : 0);
 			pattern = schema.WithValues(pattern, FulumaShaderKeywords.GpuBufferType,
 				KeywordValues(ReachableVariants(feature, context)));
+			pattern = schema.WithValues(pattern, FulumaShaderKeywords.SpotLightQuality, Qualities(feature));
 			return pattern;
+		}
+
+		/// <summary>
+		/// The <see cref="FulumaShaderKeywords.SpotLightQuality"/> values <paramref name="feature"/> can draw with: Accurate
+		/// always (the built-in LODs, which an invalid descriptor falls back to at runtime, are all Accurate), and Fast when
+		/// one of the LODs it draws uses it: its descriptor's first <see cref="SpotLightProxyArrayDescriptor.MaxLodCount"/>,
+		/// only LOD 0 without LODs.
+		/// </summary>
+		internal static ulong Qualities(FulumaRenderFeature feature)
+		{
+			var descriptor = feature.SpotLightDescriptor;
+			if (descriptor == null || descriptor.LodCount == 0)
+				return 1UL << FulumaShaderKeywords.QualityAccurate;
+
+			var lods = descriptor.Lods;
+			var count = feature.UseSpotLightLods ? System.Math.Min(lods.Length, SpotLightProxyArrayDescriptor.MaxLodCount) : 1;
+			var values = 1UL << FulumaShaderKeywords.QualityAccurate;
+			for (var i = 0; i < count; i++)
+			{
+				if (lods[i] != null && lods[i].Quality == SpotLightQuality.Fast)
+					values |= 1UL << FulumaShaderKeywords.QualityFast;
+			}
+
+			return values;
 		}
 
 		/// <summary>

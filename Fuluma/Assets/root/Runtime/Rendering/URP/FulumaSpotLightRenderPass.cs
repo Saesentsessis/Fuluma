@@ -123,12 +123,23 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private const string PhaseHenyeyGreensteinKeywordName = "_FULUMA_PHASE_HG";
 		private const string FalloffUnityKeywordName = "_FULUMA_FALLOFF_UNITY";
 		private const string PointLampKeywordName = "_FULUMA_POINT_LAMP";
+		private const string OneSampleKeywordName = "_FULUMA_ONE_SAMPLE";
 
 		/// <summary>
 		/// Clip classes drawn with their own material (<see cref="SpotLightClipClassJob"/>): no boxes, one box, keep minus
 		/// subtract, two keeps, two subtracts, general.
 		/// </summary>
 		private const int ClipClassCount = SpotLightClipClassJob.ClassCount;
+
+		/// <summary>
+		/// Shading qualities (<see cref="SpotLightQuality"/>): each has its own material per pool and clip class.
+		/// </summary>
+		private const int QualityCount = 2;
+
+		/// <summary>
+		/// Materials per pool and resolution: one per quality and clip class (<see cref="MaterialIndex"/>).
+		/// </summary>
+		private const int MaterialSetSize = QualityCount * ClipClassCount;
 
 		private static readonly int ClipBoxesId = Shader.PropertyToID("_FulumaClipBoxes");
 		private static readonly int ClipBoxReferencesId = Shader.PropertyToID("_FulumaSpotClipBoxReferences");
@@ -264,28 +275,44 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			var small = data.DrawSet != DrawSet.Large;
 			var large = data.DrawSet != DrawSet.Small;
 			var lodCount = math.min(culler.LodCount, data.LodShapes.Length);
+			var lodQualities = data.LodQualities;
 
-			// Material by material (clip class), then region by region: blending is additive, so the order is free, and
-			// each material is set once per shader pass instead of once per region.
+			// Material by material (quality, clip class), then region by region: blending is additive, so the order is
+			// free, and each material is set once per shader pass instead of once per region. Each LOD draws with its own
+			// quality; the inside pass always uses LOD0, and so LOD0's quality.
 			var materials = pool == LightTransformMode.Static ? data.StaticMaterials : data.DynamicMaterials;
 			var classCount = data.ClipClasses ? ClipClassCount : 1;
-			for (var clipClass = 0; clipClass < classCount; clipClass++)
+			for (var quality = 0; quality < QualityCount; quality++)
 			{
-				var material = materials[clipClass];
+				if ((data.QualityMask & (1 << quality)) == 0)
+					continue;
 
-				if (large)
-					Draw(cmd, data, material, clipClass, InsidePass, 0, culler.InsideDraw(pool, out var clipClasses), clipClasses);
-
-				for (var lod = 0; lod < lodCount; lod++)
+				for (var clipClass = 0; clipClass < classCount; clipClass++)
 				{
-					if (small)
-						Draw(cmd, data, material, clipClass, OutsidePass, lod, culler.OutsideDraw(pool, lod, out var clipClasses), clipClasses);
+					var material = materials[MaterialIndex((SpotLightQuality)quality, clipClass)];
 
-					if (large)
-						Draw(cmd, data, material, clipClass, OutsidePass, lod, culler.LargeDraw(pool, lod, out var clipClasses), clipClasses);
+					if (large && (int)lodQualities[0] == quality)
+						Draw(cmd, data, material, clipClass, InsidePass, 0, culler.InsideDraw(pool, out var clipClasses), clipClasses);
+
+					for (var lod = 0; lod < lodCount; lod++)
+					{
+						if ((int)lodQualities[lod] != quality)
+							continue;
+
+						if (small)
+							Draw(cmd, data, material, clipClass, OutsidePass, lod, culler.OutsideDraw(pool, lod, out var clipClasses), clipClasses);
+
+						if (large)
+							Draw(cmd, data, material, clipClass, OutsidePass, lod, culler.LargeDraw(pool, lod, out var clipClasses), clipClasses);
+					}
 				}
 			}
 		}
+
+		/// <summary>
+		/// A material's index in its set: by quality, then clip class.
+		/// </summary>
+		private static int MaterialIndex(SpotLightQuality quality, int clipClass) => (int)quality * ClipClassCount + clipClass;
 
 		/// <summary>
 		/// One clip class's lights of one region. Each class draws with its own variant: lights only pay for the clipping
@@ -414,18 +441,20 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private LocalKeyword _clipBoxExcludeKeyword;
 
 		/// <summary>
-		/// The materials each pool draws with, by clip class (<see cref="SpotLightClipClassJob"/>): [0] no boxes, [1] one box
-		/// (<c>_FULUMA_CLIP_BOX_SINGLE</c>), [2] keep minus subtract (<c>_FULUMA_CLIP_BOX_PAIR</c>), [3] two keeps
-		/// (<c>_FULUMA_CLIP_BOX_UNION</c>), [4] two subtracts (<c>_FULUMA_CLIP_BOX_EXCLUDE</c>), [5] the rest
-		/// (<c>_FULUMA_CLIP_BOXES</c>). Each pool needs its own set because the pool's buffers are bound on the materials.
-		/// The static set's [0] is <see cref="_material"/> / <see cref="_lowResolutionMaterial"/> itself (the settings
-		/// holders); every other entry is a copy, created on first use (clip classes only while clip boxes are active, the
-		/// dynamic set only once the dynamic pool has lights) and synced from the holder per camera.
+		/// The materials each pool draws with, by quality (<see cref="SpotLightQuality"/>; Fast adds
+		/// <c>_FULUMA_ONE_SAMPLE</c>) and then clip class (<see cref="SpotLightClipClassJob"/>): no boxes, one box
+		/// (<c>_FULUMA_CLIP_BOX_SINGLE</c>), keep minus subtract (<c>_FULUMA_CLIP_BOX_PAIR</c>), two keeps
+		/// (<c>_FULUMA_CLIP_BOX_UNION</c>), two subtracts (<c>_FULUMA_CLIP_BOX_EXCLUDE</c>), the rest
+		/// (<c>_FULUMA_CLIP_BOXES</c>); see <see cref="MaterialIndex"/>. Each pool needs its own set because the pool's
+		/// buffers are bound on the materials. The static set's [0] (Accurate, no boxes) is <see cref="_material"/> /
+		/// <see cref="_lowResolutionMaterial"/> itself (the settings holders); every other entry is a copy, created on first
+		/// use (qualities only when a LOD uses them, clip classes only while clip boxes are active, the dynamic set only
+		/// once the dynamic pool has lights) and synced from the holder per camera.
 		/// </summary>
-		private readonly Material[] _staticMaterials = new Material[SpotLightClipClassJob.ClassCount];
-		private readonly Material[] _staticLowResolutionMaterials = new Material[SpotLightClipClassJob.ClassCount];
-		private readonly Material[] _dynamicMaterials = new Material[SpotLightClipClassJob.ClassCount];
-		private readonly Material[] _dynamicLowResolutionMaterials = new Material[SpotLightClipClassJob.ClassCount];
+		private readonly Material[] _staticMaterials = new Material[MaterialSetSize];
+		private readonly Material[] _staticLowResolutionMaterials = new Material[MaterialSetSize];
+		private readonly Material[] _dynamicMaterials = new Material[MaterialSetSize];
+		private readonly Material[] _dynamicLowResolutionMaterials = new Material[MaterialSetSize];
 
 		/// <summary>
 		/// Bumped whenever a holder (<see cref="_material"/>, <see cref="_lowResolutionMaterial"/>) changes: a copy is
@@ -433,10 +462,10 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// per camera on a Mali-G52 phone).
 		/// </summary>
 		private int _holderVersion = 1;
-		private readonly int[] _staticSyncedVersions = new int[SpotLightClipClassJob.ClassCount];
-		private readonly int[] _staticLowResolutionSyncedVersions = new int[SpotLightClipClassJob.ClassCount];
-		private readonly int[] _dynamicSyncedVersions = new int[SpotLightClipClassJob.ClassCount];
-		private readonly int[] _dynamicLowResolutionSyncedVersions = new int[SpotLightClipClassJob.ClassCount];
+		private readonly int[] _staticSyncedVersions = new int[MaterialSetSize];
+		private readonly int[] _staticLowResolutionSyncedVersions = new int[MaterialSetSize];
+		private readonly int[] _dynamicSyncedVersions = new int[MaterialSetSize];
+		private readonly int[] _dynamicLowResolutionSyncedVersions = new int[MaterialSetSize];
 
 		/// <summary>
 		/// Whether this pass draws lights limited by their clip boxes (the Clip Boxes fidelity feature).
@@ -458,6 +487,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private LocalKeyword _phaseHenyeyGreensteinKeyword;
 		private LocalKeyword _falloffUnityKeyword;
 		private LocalKeyword _pointLampKeyword;
+		private LocalKeyword _oneSampleKeyword;
 
 		/// <summary>
 		/// Null at full resolution.
@@ -482,6 +512,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		// Per LOD, for culling: switch sizes, and the shape the inside/outside test checks the camera against.
 		private float[] _lodScreenSizes;
 		private SpotLightProxyShape[] _lodProxyShapes;
+
+		/// <summary>
+		/// Each LOD's shading quality (the inside pass uses LOD0's), and a bit per quality any LOD uses.
+		/// </summary>
+		private SpotLightQuality[] _lodQualities;
+		private int _qualityMask;
 
 		private SpotLightCuller _culler;
 
@@ -772,6 +808,18 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		internal int LodCount => _lodShapes?.Length ?? 0;
 
+		/// <summary>
+		/// The shading quality LOD <paramref name="lod"/> draws with.
+		/// </summary>
+		internal SpotLightQuality LodQuality(int lod) => _lodQualities[lod];
+
+		/// <summary>
+		/// The material the static pool's lights of a quality and clip class drew with at full resolution, or null if
+		/// none was needed yet (tests).
+		/// </summary>
+		internal Material StaticMaterial(SpotLightQuality quality, int clipClass) =>
+			_staticMaterials[MaterialIndex(quality, clipClass)];
+
 		internal SpotLightCuller Culler => _culler;
 
 		/// <summary>
@@ -988,7 +1036,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			}
 
 			// [0] of the static sets is the holder destroyed above; every other entry is a copy.
-			for (var i = 0; i < SpotLightClipClassJob.ClassCount; i++)
+			for (var i = 0; i < MaterialSetSize; i++)
 			{
 				if (i > 0)
 				{
@@ -1104,6 +1152,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			data.ConstantWindows = _constantWindows;
 			data.Mesh = _proxyMesh;
 			data.LodShapes = _lodShapes;
+			data.LodQualities = _lodQualities;
+			data.QualityMask = _qualityMask;
 			data.StaticMaterials = lowResolution ? _staticLowResolutionMaterials : _staticMaterials;
 			data.DynamicMaterials = lowResolution ? _dynamicLowResolutionMaterials : _dynamicMaterials;
 			data.ClipClasses = _clipBoxesActive;
@@ -1151,6 +1201,10 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			}
 
 			_lodProxyShapes = lods.Shapes;
+			_lodQualities = lods.Qualities;
+			_qualityMask = 0;
+			foreach (var quality in _lodQualities)
+				_qualityMask |= 1 << (int)quality;
 
 			_material = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
 
@@ -1170,6 +1224,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_phaseHenyeyGreensteinKeyword = new LocalKeyword(shader, PhaseHenyeyGreensteinKeywordName);
 			_falloffUnityKeyword = new LocalKeyword(shader, FalloffUnityKeywordName);
 			_pointLampKeyword = new LocalKeyword(shader, PointLampKeywordName);
+			_oneSampleKeyword = new LocalKeyword(shader, OneSampleKeywordName);
 			SetBufferTypeKeyword(_material);
 		}
 
@@ -1289,45 +1344,55 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			var transforms = dynamic ? _mirror.DynamicTransforms : _mirror.StaticTransforms;
 			var lights = dynamic ? _mirror.DynamicLights : _mirror.StaticLights;
 
-			for (var clipClass = 0; clipClass < classCount; clipClass++)
+			for (var quality = 0; quality < QualityCount; quality++)
 			{
-				var material = MaterialFor(holder, materials, syncedVersions, clipClass, dynamic);
-				if (_mirror.ConstantBuffers)
+				if ((_qualityMask & (1 << quality)) == 0)
+					continue;
+
+				for (var clipClass = 0; clipClass < classCount; clipClass++)
 				{
-					// Records and the box table are bound per draw (ExecuteDraws, DrawLightWindows).
+					var material = MaterialFor(holder, materials, syncedVersions, (SpotLightQuality)quality, clipClass, dynamic);
+					if (_mirror.ConstantBuffers)
+					{
+						// Records and the box table are bound per draw (ExecuteDraws, DrawLightWindows).
+						material.SetInteger(MsaaSampleCountId, msaaSamples);
+						continue;
+					}
+
+					material.SetBuffer(TransformsId, transforms);
+					material.SetBuffer(LightsId, lights);
 					material.SetInteger(MsaaSampleCountId, msaaSamples);
-					continue;
+
+					if (_clipBoxesActive == false)
+						continue;
+
+					material.SetBuffer(ClipBoxesId, _mirror.ClipBoxes);
+					material.SetBuffer(ClipBoxReferencesId, dynamic ? _mirror.DynamicClipBoxReferences : _mirror.StaticClipBoxReferences);
 				}
-
-				material.SetBuffer(TransformsId, transforms);
-				material.SetBuffer(LightsId, lights);
-				material.SetInteger(MsaaSampleCountId, msaaSamples);
-
-				if (_clipBoxesActive == false)
-					continue;
-
-				material.SetBuffer(ClipBoxesId, _mirror.ClipBoxes);
-				material.SetBuffer(ClipBoxReferencesId, dynamic ? _mirror.DynamicClipBoxReferences : _mirror.StaticClipBoxReferences);
 			}
 		}
 
 		/// <summary>
-		/// A pool's material for a clip class, created on first use and synced from the holder when the holder changed
-		/// since (<see cref="_holderVersion"/>): the static set's plain material is the holder itself; every other one copies
-		/// the holder's properties and keywords (the camera's depth keywords included) and adds its clip class keyword.
+		/// A pool's material for a quality and clip class, created on first use and synced from the holder when the holder
+		/// changed since (<see cref="_holderVersion"/>): the static set's Accurate plain material is the holder itself; every
+		/// other one copies the holder's properties and keywords (the camera's depth keywords included) and adds its quality
+		/// and clip class keywords.
 		/// </summary>
-		private Material MaterialFor(Material holder, Material[] materials, int[] syncedVersions, int clipClass, bool dynamic)
+		private Material MaterialFor(Material holder, Material[] materials, int[] syncedVersions, SpotLightQuality quality,
+			int clipClass, bool dynamic)
 		{
-			if (clipClass == SpotLightClipClassJob.NoBoxes && dynamic == false)
+			if (quality == SpotLightQuality.Accurate && clipClass == SpotLightClipClassJob.NoBoxes && dynamic == false)
 				return materials[0] = holder;
 
-			var material = materials[clipClass];
-			if (material != null && syncedVersions[clipClass] == _holderVersion)
+			var index = MaterialIndex(quality, clipClass);
+			var material = materials[index];
+			if (material != null && syncedVersions[index] == _holderVersion)
 				return material;
 
-			material = materials[clipClass] ??= new Material(holder.shader) { hideFlags = HideFlags.HideAndDontSave };
-			syncedVersions[clipClass] = _holderVersion;
+			material = materials[index] ??= new Material(holder.shader) { hideFlags = HideFlags.HideAndDontSave };
+			syncedVersions[index] = _holderVersion;
 			material.CopyPropertiesFromMaterial(holder);
+			material.SetKeyword(_oneSampleKeyword, quality == SpotLightQuality.Fast);
 			material.SetKeyword(_clipBoxSingleKeyword, clipClass == SpotLightClipClassJob.OneBox);
 			material.SetKeyword(_clipBoxPairKeyword, clipClass == SpotLightClipClassJob.KeepMinusSubtract);
 			material.SetKeyword(_clipBoxUnionKeyword, clipClass == SpotLightClipClassJob.TwoKeeps);
@@ -1467,10 +1532,17 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			public DrawSet DrawSet;
 			public Mesh Mesh;
 			public Vector4[] LodShapes;
+			public SpotLightQuality[] LodQualities;
 
 			/// <summary>
-			/// Each pool's materials by clip class (bound per camera, <see cref="BindMaterials"/>); only [0] is used while
-			/// <see cref="ClipClasses"/> is false.
+			/// A bit per quality some LOD uses: only those materials are bound.
+			/// </summary>
+			public int QualityMask;
+
+			/// <summary>
+			/// Each pool's materials by quality and clip class (bound per camera, <see cref="BindMaterials"/>; see
+			/// <see cref="MaterialIndex"/>); only each quality's plain material is used while <see cref="ClipClasses"/> is
+			/// false.
 			/// </summary>
 			public Material[] StaticMaterials;
 			public Material[] DynamicMaterials;

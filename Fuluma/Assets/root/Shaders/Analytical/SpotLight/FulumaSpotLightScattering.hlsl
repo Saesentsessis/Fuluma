@@ -299,16 +299,92 @@ float FulumaSpotQuadraturePiece(FulumaSpotRay ray, FulumaSpotSampleConstants con
     return value;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// One sample per segment (_FULUMA_ONE_SAMPLE, SpotLightQuality.Fast; docs/dev/CheapSpotLight.md).
+//
+// The whole segment [near, far] (no split at the inner cone) is one sample at its midpoint in the airlight angle:
+//   integral ~ (1 / H) (phi1 - phi0) window(d)^2 profile(x) phase,
+// with x = (cos - cosOuter) * angleScale the angular falloff's argument at the sample. Between two ends on the outer cone
+// the argument is close to a parabola in phi, 0 at both ends and x in the middle, so the angular falloff saturate(x)^2
+// is replaced by its mean along that parabola (FulumaSpotFalloffProfile): no inner cone, no seam at it. Ends that are not
+// on the cone (scene depth, clip box faces, a camera inside the cone) break that assumption: the glow there is too dim
+// (up to ~33% next to a depth cut, smoothly; 23-40% overall from inside the cone).
+
+// Mean of saturate(x (1 - w^2))^2 over w in [0, 1]. Below x = 1 it is 8/15 x^2; above, the clamped part
+// w < w1 = sqrt(1 - 1/x) counts 1. Branch-free.
+float FulumaSpotFalloffProfile(float x)
+{
+    x = max(x, 0.0);
+    float w1 = sqrt(saturate(1.0 - rcp(max(x, 1.0))));
+    float w2 = w1 * w1;
+    float primitive = w1 * (1.0 - w2 * (2.0 / 3.0) + w2 * w2 * 0.2);
+    return w1 + x * x * ((8.0 / 15.0) - primitive);
+}
+
+// atan2(y, x) for y >= 0, in [0, pi]: odd polynomial on [0, 1] (max error ~1e-4 rad) and two reflections, without the
+// general atan2's sign handling.
+float FulumaAtan2NonNegativeY(float y, float x)
+{
+    float ax = abs(x);
+    float r = min(ax, y) * rcp(max(max(ax, y), 1.0e-30));
+    float r2 = r * r;
+    float p = r * (0.9998660 + r2 * (-0.3302995 + r2 * (0.1801410 + r2 * -0.0851330)));
+    p = y > ax ? HALF_PI - p : p;
+    return x < 0.0 ? PI - p : p;
+}
+
+// The segment [near, far]'s integral times H with one sample (near <= far). The caller scales it like
+// FulumaSpotQuadrature does (FulumaSpotScale).
+float FulumaSpotOneSample(FulumaSpotRay ray, FulumaSpotSampleConstants constants, float inverseH, float near, float far)
+{
+    FulumaSpotSegmentEnd start = FulumaMakeSpotSegmentEnd(ray, near, inverseH);
+    FulumaSpotSegmentEnd end = FulumaMakeSpotSegmentEnd(ray, far, inverseH);
+
+    // Width and midpoint in phi, as in FulumaSpotQuadratureSegment (u1 >= u0, so the cheaper atan2 applies).
+    float width = FulumaAtan2NonNegativeY(end.u - start.u, 1.0 + start.u * end.u);
+    float s = constants.h * (start.u * start.cosPhi + end.u * end.cosPhi) / (start.cosPhi + end.cosPhi);
+
+    float d2 = ray.h2 + s * s;
+#if defined(_FULUMA_FALLOFF_UNITY)
+    float range2 = d2 * constants.inverseRange2;
+    float window = saturate(1.0 - range2 * range2);
+#else
+    float window = saturate(1.0 - d2 * constants.inverseRange2);
+#endif
+
+    float inverseD = rsqrt(max(d2, 1.0e-12));
+    float x = (ray.axialClosest + s * ray.axialSlope) * inverseD * constants.angleScale - constants.falloffBias;
+    float value = width * window * window * FulumaSpotFalloffProfile(x);
+
+#if defined(_FULUMA_PHASE_HG)
+    // The phase at the sample: it may peak inside a long segment, like the angular falloff.
+    value *= FulumaSpotPhase(-s * inverseD);
+#endif
+
+    return value;
+}
+
+// One piece of the ray inside the light's region, with the variant's integrator: one sample (_FULUMA_ONE_SAMPLE, the
+// inner cone's arguments unused) or the quadrature split at the inner cone.
+float FulumaSpotPiece(FulumaSpotRay ray, FulumaSpotSampleConstants constants, float inverseH, float near, float far,
+    float innerNear, float innerFar, bool innerHit)
+{
+#if defined(_FULUMA_ONE_SAMPLE)
+    return FulumaSpotOneSample(ray, constants, inverseH, near, far);
+#else
+    return FulumaSpotQuadraturePiece(ray, constants, inverseH, near, far, innerNear, innerFar, innerHit);
+#endif
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+
 #if defined(FULUMA_CLIP_BOXES_INCLUDED)
 // Glow of one light along a ray limited to its clip boxes: walks the ray's [near, far] breakpoint by breakpoint and
 // integrates each piece of the region as it closes. At most pieceLimit pieces: once pieceLimit - 1 are closed, the last
-// one stays open to the last inside point, merging the remaining pieces (their gaps glow).
-float FulumaSpotLightScatteringClipped(float3 rayToLight, float3 rayDirection, FulumaConeRay coneRay,
-    FulumaSpotLight light, FulumaClipIntervals clip, float near, float far, float innerNear, float innerFar,
-    bool innerHit, uint pieceLimit)
+// one stays open to the last inside point, merging the remaining pieces (their gaps glow). ray: FulumaMakeSpotRay.
+float FulumaSpotLightScatteringClipped(FulumaSpotRay ray, FulumaSpotLight light, FulumaClipIntervals clip, float near,
+    float far, float innerNear, float innerFar, bool innerHit, uint pieceLimit)
 {
-    FulumaSpotRay ray = FulumaMakeSpotRay(rayToLight, rayDirection, coneRay);
-
     float inverseH;
     FulumaSpotSampleConstants constants = FulumaMakeSpotSampleConstants(ray, light, inverseH);
 
@@ -339,7 +415,7 @@ float FulumaSpotLightScatteringClipped(float3 rayToLight, float3 rayDirection, F
         bool final = next >= far;
         if (open && ((inside == false && closed + 1 < pieceLimit) || final))
         {
-            value += FulumaSpotQuadraturePiece(ray, constants, inverseH, pieceStart, lastInside, innerNear, innerFar, innerHit);
+            value += FulumaSpotPiece(ray, constants, inverseH, pieceStart, lastInside, innerNear, innerFar, innerHit);
             closed++;
             open = false;
         }
@@ -351,12 +427,10 @@ float FulumaSpotLightScatteringClipped(float3 rayToLight, float3 rayDirection, F
 }
 
 // Glow of one light along at most two pieces of the ray (the one- and two-box variants; an empty piece has
-// end <= start). One copy of the quadrature, run once per non-empty piece.
-float FulumaSpotLightScatteringTwoPieces(float3 rayToLight, float3 rayDirection, FulumaConeRay coneRay,
-    FulumaSpotLight light, float2 firstPiece, float2 secondPiece, float innerNear, float innerFar, bool innerHit)
+// end <= start). One copy of the quadrature, run once per non-empty piece. ray: FulumaMakeSpotRay.
+float FulumaSpotLightScatteringTwoPieces(FulumaSpotRay ray, FulumaSpotLight light, float2 firstPiece, float2 secondPiece,
+    float innerNear, float innerFar, bool innerHit)
 {
-    FulumaSpotRay ray = FulumaMakeSpotRay(rayToLight, rayDirection, coneRay);
-
     float inverseH;
     FulumaSpotSampleConstants constants = FulumaMakeSpotSampleConstants(ray, light, inverseH);
 
@@ -367,7 +441,7 @@ float FulumaSpotLightScatteringTwoPieces(float3 rayToLight, float3 rayDirection,
     for (uint i = 0; i < 2; i++)
     {
         if (piece.y > piece.x)
-            value += FulumaSpotQuadraturePiece(ray, constants, inverseH, piece.x, piece.y, innerNear, innerFar, innerHit);
+            value += FulumaSpotPiece(ray, constants, inverseH, piece.x, piece.y, innerNear, innerFar, innerHit);
 
         piece = secondPiece;
     }
@@ -376,13 +450,10 @@ float FulumaSpotLightScatteringTwoPieces(float3 rayToLight, float3 rayDirection,
 }
 
 // Glow of one light along at most three pieces of the ray (the two-subtract variant). One copy of the quadrature, run
-// once per non-empty piece.
-float FulumaSpotLightScatteringThreePieces(float3 rayToLight, float3 rayDirection, FulumaConeRay coneRay,
-    FulumaSpotLight light, float2 firstPiece, float2 secondPiece, float2 thirdPiece, float innerNear, float innerFar,
-    bool innerHit)
+// once per non-empty piece. ray: FulumaMakeSpotRay.
+float FulumaSpotLightScatteringThreePieces(FulumaSpotRay ray, FulumaSpotLight light, float2 firstPiece,
+    float2 secondPiece, float2 thirdPiece, float innerNear, float innerFar, bool innerHit)
 {
-    FulumaSpotRay ray = FulumaMakeSpotRay(rayToLight, rayDirection, coneRay);
-
     float inverseH;
     FulumaSpotSampleConstants constants = FulumaMakeSpotSampleConstants(ray, light, inverseH);
 
@@ -393,7 +464,7 @@ float FulumaSpotLightScatteringThreePieces(float3 rayToLight, float3 rayDirectio
     for (uint i = 0; i < 3; i++)
     {
         if (piece.y > piece.x)
-            value += FulumaSpotQuadraturePiece(ray, constants, inverseH, piece.x, piece.y, innerNear, innerFar, innerHit);
+            value += FulumaSpotPiece(ray, constants, inverseH, piece.x, piece.y, innerNear, innerFar, innerHit);
 
         piece = i == 0 ? secondPiece : thirdPiece;
     }

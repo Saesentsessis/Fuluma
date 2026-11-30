@@ -6,8 +6,9 @@ acceptable, close to the cost of a bare Fresnel rim plus 15-20 multiplies? That 
 shaders or art was looked at or copied (its inspector, shared by the user, is discussed in section 6).
 
 > [!NOTE]
-> **Nothing here is in the package.** The prototypes live in the dev project, `Fuluma/Assets/DevTools/CheapSpotLight/`
-> (its README explains how to rerun everything), until the user approves a design.
+> **The `LEAN` prototype shipped** as `SpotLightQuality.Fast` (section 11). The prototypes were dev-project code
+> (`Fuluma/Assets/DevTools/CheapSpotLight/`, commit `5c22651`) and were removed after that: the rejected fragment programs
+> are archived in `Fuluma/Assets/Archive/SpotLightSampling/` (section 12). Tool names in sections 4-7 refer to them.
 
 Measured:
 - static cost;
@@ -492,16 +493,15 @@ How it would fit:
 | Discard | Exact discard (glow exactly 0) in every shader; no threshold, no early bound. Default shader: done, "for now" (`FulumaSpotLightForwardPass.hlsl`, CHANGELOG [Unreleased]). |
 | Fresnel-style mode | Of interest. It may not fit Fuluma, but worth a try: a design of its own, later. |
 | Results | Stay where they are (this doc, the dev-project prototypes); the work moves to its own branch. |
-| Cleanup | Deferred: the prototype's `Resources` material, the `-fulumaCheapPrototype` stress-test switch, the prototype folder. Unused APK copies removed. |
+| Cleanup | Deferred, then done (user, 2026-11-30): prototype folder, its `Resources` material and the `-fulumaCheapPrototype` stress-test switch deleted; the rejected fragment programs archived (not the empty `FLOOR` one); the prototype APK and `cheap_matrix.sh` deleted. Unused APK copies removed. |
 
 What these decisions imply for the implementation (not started):
 - **Per-LOD quality: a `SpotLightQuality` on each LOD entry** (decided). The pass already draws every LOD separately,
   so the quality only picks that draw's material (with or without `_FULUMA_ONE_SAMPLE`) on the CPU: a material set per
   quality, no extra draw, nothing on the GPU or in culling.
   - The inside pass always uses LOD0, so the camera-inside lights get LOD0's quality.
-  - Still open:
-    - the built-in LODs' qualities (used when no descriptor is assigned): all Accurate, or Fast on the coarse ones?
-    - whether an odd order (an Accurate LOD after a Fast one) gets a validation warning or is simply allowed (harmless).
+  - Decided (user, 2026-11-30): the built-in LODs and a new descriptor asset's LODs are all Accurate; an odd order (an
+    Accurate LOD after a Fast one) is allowed silently.
 - **Clip boxes in Fast:**
   - One sample per piece of the ray. Each piece costs about one `LEAN` sample (Δφ + A(x)).
   - A(x) assumes both ends of a piece lie on the cone, which is wrong at box faces, as at a depth cut (up to −33% next
@@ -516,16 +516,118 @@ What these decisions imply for the implementation (not started):
 - **Wide cones:** the stable discriminant needs the ray's moment terms (`FulumaConeRay`'s `momentLengthSquared`,
   `momentAxialDot`), a few ops, under `_FULUMA_WIDE_CONES` only.
 
-## 11. Files
+## 11. Implementation (2026-11-30, branch `dev/spot_light_quality`)
 
-- Prototypes and how to rerun the dump and the render tests: `Fuluma/Assets/DevTools/CheapSpotLight/README.md`.
-  - The temporary tests that produced sections 4 and 5 were removed from the package's test assembly. A copy is kept
-    there as `CheapSpotLightPrototypeTests.cs.txt`.
-  - The discard test of section 7 was deleted with the removed options.
-- Phones:
-  - The stress test's `-fulumaCheapPrototype` switch (`Fuluma/Assets/Profiling/SpotLightStressTest.cs`).
-  - `Builds/Profiling/cheap_matrix.sh` (git-ignored).
-  - Logs and screenshots in `Captures/Android/<model>/fm_cheap_*` and `fm_discard_*`.
+What shipped in the package, following section 10:
+- **Data:** `SpotLightQuality { Accurate, Fast }` (`Runtime/Rendering/Proxy`), a `quality` field on
+  `SpotLightProxyDescriptor` (default Accurate; constructor overload with the quality), carried by
+  `SpotLightProxyArrayData` (a fourth native array; values outside the enum read as Accurate) into
+  `SpotLightProxyLods.Qualities`. The built-in LODs are all Accurate.
+- **Pass:** the material sets gained a quality dimension (`MaterialIndex` = quality × clip class); a copy for Fast adds
+  `_FULUMA_ONE_SAMPLE`. `DrawPool` draws quality by quality, each LOD with its own quality, the inside pass with LOD 0's.
+  Only qualities some LOD uses are bound per camera (`_qualityMask`). No extra draws: every LOD was a draw already.
+- **Shader:** `#pragma multi_compile_local _ _FULUMA_ONE_SAMPLE` in both passes, `FULUMA_INSIDE_PASS` defined in pass 0.
+  - `FulumaSpotLightGlowOneSample` (forward pass): `LEAN`'s ray ends (perspective terms from the vertex stage, which
+    passes dot(o, axis) and |o|² instead of cosInner and the inner-cone flag), with the coarse-LOD entry fix in both
+    passes (the inside pass starts at the camera instead of the fragment; it no longer clamps the far end to the back
+    face, which lies outside the volume anyway).
+  - Wide cones: the cancellation-free quarter discriminant from the ray's moment, under `_FULUMA_WIDE_CONES`.
+  - `FulumaSpotOneSample` (scattering): Δφ with the y ≥ 0 `atan2`, the φ-midpoint sample, the falloff profile
+    `FulumaSpotFalloffProfile`, every light model (Unity window, point-lamp H floor through
+    `FulumaMakeSpotSampleConstants`, Henyey-Greenstein's phase at the sample).
+  - Clip boxes: the clip block of the accurate fragment moved into `FulumaClipToRegion` (+ `FulumaClipRegion`) and
+    `FulumaSpotLightScatteringInRegion`, shared by both qualities; the piece integrator is `FulumaSpotPiece` (one
+    sample, or the quadrature split at the inner cone). The clipped scattering functions take a `FulumaSpotRay`.
+  - The near fade is `FulumaNearFade`, shared. Accurate's compiled fragment is unchanged (509 instructions).
+- **Stripping:** keyword group `spotLightQuality` ("Spot Light Quality": Accurate / Fast). Automatic keeps Accurate
+  always (the built-in LODs an invalid descriptor falls back to) and Fast when a LOD the feature draws is Fast
+  (`FulumaShaderStrippingSource.Qualities`). Custom-mode total: 4320 → 8640 spot light variants.
+- **Variants compiled** (D3D11 every quality × clip class × light model × wide cones; depth sources and GPU buffer types
+  on D3D11, Vulkan and GLES3x): all pass except D3D11 + constant buffers + MSAA input attachment ("Unsized MSAA
+  textures aren't supported on this target"), which fails for Accurate as well (not reachable: D3D11 uses structured
+  buffers).
+
+### Cost (dxbc_cost.py, outside pass fragment, longest path desktop / mobile)
+
+| Variant | Accurate | Fast | Change |
+|---|---|---|---|
+| No boxes | 509 instr, 498 / 618 | 157 instr, 163 / 205 | −67% |
+| One box | 554, 567 / 699 | 195, 230 / 284 | −59% |
+| Keep − subtract | 577, 599 / 740 | 220, 262 / 325 | −56% |
+| Two keeps | 572, 609 / 750 | 214, 272 / 335 | −55% |
+| Two subtracts | 576, 611 / 752 | 219, 274 / 337 | −55% |
+| General (3-4 boxes) | 661, 823 / 982 | 306, 486 / 567 | −41% |
+
+Vertex: 117 → 107 instructions (no inner-cone test).
+
+### Desktop benchmark (RTX 3060, 2026-11-30)
+
+Profiling player built from the branch, 4K fullscreen, 16,384 frozen lights (6,321 drawn), 300 occluders, MSAA off,
+4 interleaved rounds (`Builds/Profiling/quality_matrix.sh` in the worktree, stress switch `-fulumaFastFromLod <n>`: the
+built-in LODs, Fast from LOD n; logs `Captures/Desktop/slq_rtx3060_*`). GPU frame time (FrameTimingManager), spread
+between rounds ≤ 1.6%:
+
+| Configuration | Accurate | Fast, every LOD | Fast from LOD 1 |
+|---|---|---|---|
+| Full resolution | 22.15 ms | 10.49 ms (−53%) | 18.94 ms (−15%) |
+| Full resolution, rooms + cut-outs (`-fulumaClipRooms 12 -fulumaClipCutOuts`) | 25.64 ms | 15.09 ms (−41%) | - |
+| Light buffer 0.5 | 6.44 ms | 3.77 ms (−42%) | 5.73 ms (−11%) |
+
+Culling and draw CPU unchanged (the qualities add no draws). "Fast from LOD 1" saves less: lights per LOD are
+645 / 5036 / 640, so LOD 0 has a tenth of the lights but, being the largest on screen, most of the shaded pixels.
+
+### Phones (Mali, Vulkan, 2026-11-30)
+
+Profiling APK built from the branch with `-fulumaMatrixVariants` (Vulkan only, the matrix's variants only: 4 min
+instead of most of an hour), `Builds/Profiling/quality_android.sh` (stress scene, 1024 frozen lights, 433 drawn, 300
+occluders, MSAA off, 2 interleaved rounds of 22 s, spread ≤ 1.8%; then one run with 2048 Fast lights, 849 drawn). GPU
+active Mcycles per frame, last 3 s:
+
+| Configuration | 15C (G52) Accurate | Fast | Fast from LOD 1 | 11T (G77) Accurate | Fast | Fast from LOD 1 |
+|---|---|---|---|---|---|---|
+| Full resolution | 39.9 | 17.9 (−55%) | 31.7 (−20%) | 9.0 | 5.0 (−45%) | 7.6 (−16%) |
+| Light buffer 0.5 | 18.9 | 12.7 (−33%) | 16.5 (−13%) | 5.0 | 4.0 (−20%) | 4.6 (−7%) |
+| 2048 Fast lights, full resolution | | 35.0 (−12% vs 1024 Accurate) | | | 9.4 (+4% vs 1024 Accurate) | |
+
+Same as the `LEAN` prototype (39.3 → 17.7 and 9.0 → 4.8, section 4): the port lost nothing. Twice the lights drawn
+Fast cost about what the Accurate lights did. Logs and screenshots: `Captures/Android/<model>/fm_quality_*`.
+
+### Accuracy (render tests against the brute-force integral, 48², worst pixel / mean)
+
+| Case | Accurate | Fast |
+|---|---|---|
+| Side, along the beam, far, coarsest LOD, orthographic | ≤ 1.8% / ≤ 0.4% | 8-11% / 3.5-5% |
+| Camera inside the cone | 0.7% / 0.2% | 26% / 23% (dimmer) |
+| Clip boxes (9 setups, perspective) | ≤ 1.2% / ≤ 0.2% | 8-56% / 2-43% (TwoRoomsApart: 56 / 43%) |
+| Clip boxes, orthographic (4 setups) | ≤ 0.7% / ≤ 0.2% | 2-49% / 1-13% |
+| Wide cones 170-179.8° (7 views) | ≤ 2.1% / ≤ 0.8% | 6.5-38% / 6-25% |
+| Henyey-Greenstein g 0.7, side / along | ≤ 1.7% / ≤ 0.3% | 9-11% / 4% |
+| Henyey-Greenstein facing the lamp (+ Unity, point) | ≤ 1.7% / ≤ 0.1% | 34-43% / 16-26% |
+| Unity falloff side / along | ≤ 2.4% / ≤ 0.5% | 14-22% / 4-13% |
+| Point lamp side | 0.9% / 0.1% | 8% / 3.6% |
+
+Where Fast is far off, a ray's piece doesn't end on the cone's side, so the profile's assumption (falloff 0 at both
+ends) fails: box faces, the range cap (wide cones: most rays end there), the camera inside the cone. Henyey-Greenstein
+toward the lamp peaks inside the piece, between samples. The errors are smooth (no seams). Their sign (the worst
+pixels of each test): dimmer from inside the cone, next to box faces and toward the lamp with Henyey-Greenstein;
+brighter for wide cones (rays ending on the range cap) and a little brighter from the side. The Fast tests pin each
+case's tolerance a little above these numbers (`Render_Fast*` in `FulumaSpotLightRenderPassTests`).
+
+**Decision (user, 2026-11-30): Fast may be inaccurate with clip boxes; that's its trade-off.** No end-aware profile
+for box faces.
+
+## 12. Files
+
+- Archived prototypes: `Fuluma/Assets/Archive/SpotLightSampling/FulumaSpotLightOneSamplePrototypes.hlsl` (every
+  prototype fragment program but the empty `FLOOR` one), described in that folder's README. Not compiled or included.
+- Deleted with the cleanup (2026-11-30; in git history at `5c22651`): the dev shader
+  `Hidden/Fuluma/Dev/SpotLightCheap`, `CheapSpotLightDump`, `CheapSpotLightPrototypeTests.cs.txt` (the render test of
+  sections 4 and 5), the `Resources` material, the stress test's `-fulumaCheapPrototype` switch and the git-ignored
+  `Builds/Profiling/cheap_matrix.sh`. The discard test of section 7 was deleted earlier with the removed options.
+- Fast (section 11): stress switch `-fulumaFastFromLod <n>`, profiling build switch `-fulumaMatrixVariants` and the
+  Vulkan-only Android build; git-ignored scripts `Builds/Profiling/quality_matrix.sh` (desktop) and `quality_android.sh`
+  (phones).
+- Phone logs and screenshots: `Captures/Android/<model>/fm_cheap_*`, `fm_discard_*`, `fm_quality_*`.
 - Outside the repository, in the shared notes folder of this investigation (`side-session-notes/.../cheap-spot-light/`):
   - `cheap-prototypes.png`: the contact sheet. Rows top to bottom: orthographic, inside above a floor, wall, wide,
     narrow, facing, far, inside, along, side. Columns: brute force, current, then the prototypes in the test's order.

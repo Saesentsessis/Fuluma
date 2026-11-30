@@ -1,10 +1,16 @@
 #ifndef FULUMA_SPOT_LIGHT_CHEAP_FORWARD_PASS_INCLUDED
 #define FULUMA_SPOT_LIGHT_CHEAP_FORWARD_PASS_INCLUDED
 
-// Prototype fragment programs for a cheap spot light variant (docs/dev/CheapSpotLight.md). Not part of the package: the
-// vertex stage, data access and helpers come from the package's forward pass unchanged; only the fragment differs.
+// ARCHIVED (2026-11-30), not compiled or included anywhere: the one-sample prototypes of docs/dev/CheapSpotLight.md, as
+// they were at commit 5c22651 (branch dev/spot_light_quality), written against the package's forward pass of that time.
+// LEAN shipped as SpotLightQuality.Fast (_FULUMA_ONE_SAMPLE); the others were rejected (see README.md here). The empty
+// floor fragment, the dev shader that wired these keywords (Hidden/Fuluma/Dev/SpotLightCheap), its dump tool, render test
+// and the stress-test switch were deleted; git history has them.
 //
-// Global keywords pick the prototype (CheapSpotLightPrototypeTests / CheapSpotLightDump set them):
+// Prototype fragment programs for a cheap spot light variant. Not part of the package: the vertex stage, data access and
+// helpers came from the package's forward pass unchanged; only the fragment differed.
+//
+// Global keywords picked the prototype (CheapSpotLightPrototypeTests / CheapSpotLightDump set them):
 //   FULUMA_CHEAP_ONE_SAMPLE     exact outer cone + cap, no inner cone; one sample at the airlight-angle midpoint times
 //                               the closed-form inverse-square integral, angular falloff averaged by FulumaCheapProfile.
 //   FULUMA_CHEAP_ONE_SAMPLE_ENDS  the same, but where the ray starts inside the cone (camera) or ends inside it (scene
@@ -14,7 +20,6 @@
 //   FULUMA_CHEAP_ONE_SEGMENT    the current 3-point quadrature on one segment (no split at the inner cone).
 //   FULUMA_CHEAP_LEAN           proxy ends, one sample + profile, perspective terms from the vertex stage, cheaper atan2.
 //   FULUMA_CHEAP_MIXED          lean in the outside pass, one 3-point segment over the proxy ends in the inside pass.
-//   FULUMA_CHEAP_FLOOR          a fragment program that does nothing (fixed cost of rasterization and blending).
 //   none                        the package's fragment program (for side-by-side dumps).
 
 #include "Assets/root/Shaders/Analytical/SpotLight/FulumaSpotLightForwardPass.hlsl"
@@ -291,10 +296,7 @@ half4 FulumaSpotLightCheapFragment(Varyings input) : SV_Target
 
 half4 FulumaSpotLightCheapShade(Varyings input)
 {
-#if defined(FULUMA_CHEAP_FLOOR)
-    // The fixed cost: rasterization, blending and the vertex stage, with a fragment program that does nothing.
-    return half4(input.lightRadianceAngleScale.xyz * 1.0e-6, 0.0);
-#elif defined(FULUMA_CHEAP_LEAN) || defined(FULUMA_CHEAP_MIXED)
+#if defined(FULUMA_CHEAP_LEAN) || defined(FULUMA_CHEAP_MIXED)
     return FulumaCheapLeanFragment(input);
 #elif !defined(FULUMA_CHEAP_ONE_SAMPLE) && !defined(FULUMA_CHEAP_ONE_SAMPLE_ENDS) && !defined(FULUMA_CHEAP_PROXY_ENDS) \
     && !defined(FULUMA_CHEAP_ONE_SEGMENT)

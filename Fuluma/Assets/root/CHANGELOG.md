@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Spot light quality per proxy LOD** (`SpotLightQuality`: Accurate, Fast; `SpotLightProxyDescriptor.Quality`). Fast
+  shades a light with one sample per view ray (per clip box piece) and a closed-form average of the angular falloff, at
+  about half the pixel cost of Accurate. It supports everything Accurate does: clip boxes, every light model, Wide Cone
+  Precision, the near-plane fade, every depth source and GPU buffer type. Typical use: Fast on the coarse LODs, so far
+  lights get cheaper while close ones keep the accurate path; Fast on LOD 0 makes every light Fast. Lights the camera
+  is inside or near always use LOD 0's quality. The built-in LODs and new descriptor assets stay Accurate.
+- Shader keyword `_FULUMA_ONE_SAMPLE` (the Fast variants). Automatic stripping keeps them only for features whose
+  descriptor has a Fast LOD among the LODs it draws; Project Settings > Fuluma lists them as "Spot Light Quality".
+
 ### Changed
 
 - Spot light pixels without any glow (the ray misses the light's volume, or the scene hides it) are discarded

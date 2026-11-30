@@ -77,6 +77,8 @@ are on the [roadmap](#upcoming-changes).
     variant.
   - Fidelity features to trade quality against cost: scene depth, clip boxes, near-plane fade, wide cone precision
     (exact glow near the axis of cones wider than about 160°) and proxy LODs.
+  - Shading quality per proxy LOD: Accurate, or Fast (one sample per view ray, about half the pixel cost), so far
+    lights can take the cheap path while close ones stay accurate.
 - **Light buffer**
   - Shade the lights at a fraction of the camera resolution (0.01 to 1) and upscale them bilinearly or depth-aware.
   - Optionally only large lights go through the buffer; small ones stay at full resolution.
@@ -364,6 +366,8 @@ and, for Wide Cone Precision, on a desktop GPU; values on other hardware and in 
 - **Spot Light LODs**: each light is drawn with a proxy mesh LOD picked by its size on screen. Off, every light uses
   the finest LOD (and culling takes a faster path). In the stress scene, turning them off cost +2% on a Mali-G52
   and under 1% on a Mali-G77, at full resolution and with a 0.5 buffer; culling time didn't change measurably.
+  Each LOD also picks its shading quality (Accurate or Fast) in the
+  [Spot Light Proxy Array](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/SpotLightProxyArrayDescriptor.md#quality).
 
 ### Shader Variant Stripping
 

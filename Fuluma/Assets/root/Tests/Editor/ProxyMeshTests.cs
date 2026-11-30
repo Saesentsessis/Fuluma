@@ -108,6 +108,42 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		}
 
 		[Test]
+		public void ProxyLods_CarryEachLodsQuality()
+		{
+			var descriptor = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();
+			descriptor.SetLods(new[]
+			{
+				new SpotLightProxyDescriptor(0.2f, SpotLightQuality.Fast, 8, 4),
+				new SpotLightProxyDescriptor(0.1f, 6, 4),
+				new SpotLightProxyDescriptor(0f, (SpotLightQuality)7, 4)
+			});
+
+			var lods = SpotLightProxyMeshBuilder.CreateLods(descriptor);
+			var builtIn = SpotLightProxyMeshBuilder.CreateLods(null);
+			var single = SpotLightProxyMeshBuilder.CreateLods(descriptor, 1);
+			var fresh = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();
+
+			try
+			{
+				CollectionAssert.AreEqual(new[] { SpotLightQuality.Fast, SpotLightQuality.Accurate, SpotLightQuality.Accurate }, lods.Qualities,
+					"An unknown value reads as Accurate.");
+				CollectionAssert.AreEqual(new[] { SpotLightQuality.Accurate, SpotLightQuality.Accurate, SpotLightQuality.Accurate }, builtIn.Qualities,
+					"The built-in LODs are all Accurate.");
+				CollectionAssert.AreEqual(new[] { SpotLightQuality.Fast }, single.Qualities);
+				foreach (var lod in fresh.Lods)
+					Assert.AreEqual(SpotLightQuality.Accurate, lod.Quality, "A new descriptor's LODs are Accurate.");
+			}
+			finally
+			{
+				Object.DestroyImmediate(lods.Mesh);
+				Object.DestroyImmediate(builtIn.Mesh);
+				Object.DestroyImmediate(single.Mesh);
+				Object.DestroyImmediate(fresh);
+				Object.DestroyImmediate(descriptor);
+			}
+		}
+
+		[Test]
 		public void ProxyLods_OneSubmeshPerLod_MatchingTheSingleLodMeshes()
 		{
 			var descriptor = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();

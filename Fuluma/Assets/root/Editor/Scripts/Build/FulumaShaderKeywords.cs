@@ -78,6 +78,18 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			KeywordValue.Of("_FULUMA_POINT_LAMP", "Point")
 		});
 
+		public const int QualityAccurate = 0;
+		public const int QualityFast = 1;
+
+		/// <summary>
+		/// The shading quality of a proxy LOD (<c>SpotLightProxyDescriptor.Quality</c>).
+		/// </summary>
+		public static readonly KeywordGroup SpotLightQuality = new("spotLightQuality", "Spot Light Quality", new[]
+		{
+			KeywordValue.None("Accurate"),
+			KeywordValue.Of("_FULUMA_ONE_SAMPLE", "Fast")
+		});
+
 		public static readonly KeywordGroup Upsample = new("upsample", "Light Buffer Upsample", new[]
 		{
 			KeywordValue.None("Bilinear"),
@@ -95,7 +107,8 @@ namespace Saesentsessis.Fuluma.Editor.Build
 
 		public static readonly ShaderKeywordSchema SpotLight = new("spotLight", SpotLightShaderName, "Spot Light Shader", new[]
 		{
-			DepthSource, NearPlaneFade, ClipClass, WideConePrecision, ScatteringPhase, DistanceFalloff, LampGlare, GpuBufferType
+			DepthSource, NearPlaneFade, ClipClass, WideConePrecision, ScatteringPhase, DistanceFalloff, LampGlare, GpuBufferType,
+			SpotLightQuality
 		});
 
 		public static readonly ShaderKeywordSchema LightBuffer = new("lightBuffer", LightBufferShaderName, "Light Buffer Shader", new[]

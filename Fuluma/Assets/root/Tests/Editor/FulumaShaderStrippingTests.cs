@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using NUnit.Framework;
 using Saesentsessis.Fuluma.Editor.Build;
+using Saesentsessis.Fuluma.Rendering.Proxy;
 using Saesentsessis.Fuluma.Rendering.URP;
 using Saesentsessis.Shaders.Stripping;
 using UnityEditor;
@@ -47,12 +48,13 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		}
 
 		// Custom mode keeping everything counts every variant of every pass: the near fade group only exists in the inside
-		// pass (960 + 480 per GPU buffer type for the spot light shader, not 2 x 960; 3 types), the checkerboard only in
+		// pass (960 + 480 per GPU buffer type and quality for the spot light shader, not 2 x 960; 3 types, 2 qualities), the
+		// checkerboard only in
 		// the downsample pass and the
 		// camera depth texture in the downsample and depth-aware composite passes (2 x 2 + 1 + 2, in each of the light
 		// buffer's two SubShaders: gathers and loads). Keeping one value per
 		// group keeps exactly one variant per pass.
-		[TestCase("spotLight", 4320, 2)]
+		[TestCase("spotLight", 8640, 2)]
 		[TestCase("lightBuffer", 14, 6)]
 		public void Preview_CountsEveryPassWithItsOwnGroups(string schemaId, long variants, long oneValueEach)
 		{
@@ -72,6 +74,45 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 			var one = StrippingPreview.Create(source, settings, StrippingMode.Custom, schema, EditorUserBuildSettings.activeBuildTarget);
 			Assert.AreEqual(oneValueEach, one.Counts.Kept);
+		}
+
+		/// <summary>
+		/// Fast is kept only when a LOD the feature draws uses it; Accurate always (the built-in LODs an invalid descriptor
+		/// falls back to).
+		/// </summary>
+		[Test]
+		public void Feature_KeepsTheQualitiesItsLodsUse()
+		{
+			var feature = ScriptableObject.CreateInstance<FulumaRenderFeature>();
+			var descriptor = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();
+			try
+			{
+				var schema = FulumaShaderKeywords.SpotLight;
+				var group = schema.IndexOf(FulumaShaderKeywords.SpotLightQuality);
+				ulong Qualities() => schema.GetValues(FulumaShaderStrippingSource.SpotLightPattern(feature, null), group);
+
+				descriptor.SetLods(new[]
+				{
+					new SpotLightProxyDescriptor(0.2f, SpotLightQuality.Accurate, 8, 4),
+					new SpotLightProxyDescriptor(0f, SpotLightQuality.Fast, 4)
+				});
+				feature.SpotLightDescriptor = descriptor;
+				Assert.AreEqual(0b11UL, Qualities(), "LOD 1 is Fast.");
+
+				feature.UseSpotLightLods = false;
+				Assert.AreEqual(0b01UL, Qualities(), "Without LODs only LOD 0 draws.");
+
+				descriptor.SetLods(new[] { new SpotLightProxyDescriptor(0f, SpotLightQuality.Fast, 8, 4) });
+				Assert.AreEqual(0b11UL, Qualities(), "Accurate stays for the built-in fallback.");
+
+				feature.SpotLightDescriptor = null;
+				Assert.AreEqual(0b01UL, Qualities());
+			}
+			finally
+			{
+				Object.DestroyImmediate(feature);
+				Object.DestroyImmediate(descriptor);
+			}
 		}
 
 		[Test]
@@ -95,6 +136,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				Assert.AreEqual(0b01UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.ScatteringPhase)));
 				Assert.AreEqual(0b01UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.DistanceFalloff)));
 				Assert.AreEqual(0b01UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.LampGlare)));
+				Assert.AreEqual(0b01UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.SpotLightQuality)),
+					"The built-in LODs are all Accurate.");
 
 				var lightBuffer = FulumaShaderKeywords.LightBuffer;
 				Assert.AreEqual(0b10UL, lightBuffer.GetValues(FulumaShaderStrippingSource.LightBufferPattern(feature), 0), "Depth aware.");

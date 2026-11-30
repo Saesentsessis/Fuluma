@@ -22,7 +22,9 @@ struct Varyings
     nointerpolation float4 lightDirectionCosOuter : TEXCOORD2;      // xyz: axis, w: cos(outer half-angle)
     nointerpolation float4 lightRadianceAngleScale : TEXCOORD3;     // xyz: radiance, w: angleScale
     nointerpolation float3 lightCosInnerCameraInside : TEXCOORD4;   // x: cos(inner half-angle); y, z: the camera is
-                                                                    // inside the outer / inner capped cone (1 or 0)
+                                                                    // inside the outer / inner capped cone (1 or 0).
+                                                                    // _FULUMA_ONE_SAMPLE: x = dot(camera - light,
+                                                                    // axis), z = |camera - light|^2 (no inner cone)
 #if defined(_FULUMA_CLIP_BOX_SINGLE) || defined(_FULUMA_CLIP_BOXES)
     nointerpolation uint2 clipBoxReferences : TEXCOORD5;            // the light's packed clip box references
 #endif
@@ -181,7 +183,6 @@ Varyings FulumaSpotLightVertex(Attributes input)
     float3 positionWS = light.position + tangent * local.x + bitangent * local.y + forward * local.z;
     float3 cameraPosition = GetCameraPositionWS();
     float3 lightToCamera = cameraPosition - light.position;
-    float cosInner = FulumaSpotCosInner(light);
 
     // Whether the camera is inside each capped cone: what a perspective ray's origin test gives for every pixel.
     FulumaConeRay cameraRay = FulumaMakeConeRayRelative(lightToCamera, light.direction, light.direction);
@@ -193,9 +194,17 @@ Varyings FulumaSpotLightVertex(Attributes input)
     output.lightToCameraRange = float4(lightToCamera, light.range);
     output.lightDirectionCosOuter = float4(light.direction, light.cosOuter);
     output.lightRadianceAngleScale = float4(light.radiance, light.angleScale);
+#if defined(_FULUMA_ONE_SAMPLE)
+    // No inner cone: the camera's terms of a perspective ray instead (FulumaSpotLightGlowOneSample).
+    output.lightCosInnerCameraInside = float3(cameraRay.rayToConeAxialDot,
+        FulumaIsInsideCappedCone(cameraRay, light.range, light.cosOuter) ? 1.0 : 0.0,
+        cameraRay.rayToConeLengthSquared);
+#else
+    float cosInner = FulumaSpotCosInner(light);
     output.lightCosInnerCameraInside = float3(cosInner,
         FulumaIsInsideCappedCone(cameraRay, light.range, light.cosOuter) ? 1.0 : 0.0,
         FulumaIsInsideCappedCone(cameraRay, light.range, cosInner) ? 1.0 : 0.0);
+#endif
 
 #if defined(_FULUMA_CLIP_BOX_SINGLE) || defined(_FULUMA_CLIP_BOXES)
     output.clipBoxReferences = clipBoxReferences;
@@ -296,9 +305,222 @@ float FulumaSceneDistance(float2 positionCS, float3 rayDirection)
 #endif
 }
 
+#if defined(FULUMA_CLIPPING)
+// The parts of a ray's [near, far] inside the light's region (FulumaClipToRegion): up to two or three pieces from the
+// vertex-side boxes, or the four slots' intervals for the general walk. An empty piece has end <= start.
+struct FulumaClipRegion
+{
+#if defined(FULUMA_CLIP_BOX_VARYINGS)
+    float2 firstPiece;
+    float2 secondPiece;
+#if defined(_FULUMA_CLIP_BOX_EXCLUDE)
+    float2 thirdPiece;
+#endif
+#else
+    FulumaClipIntervals intervals;
+#endif
+};
+
+// Limits [near, far] to the light's clip box region. Returns false when nothing of it is left: the caller returns before
+// the inner cone and the integration.
+bool FulumaClipToRegion(Varyings input, float near, float far, out FulumaClipRegion region)
+{
+    region = (FulumaClipRegion)0;
+    float inverseViewLength = rsqrt(dot(input.viewVectorWS, input.viewVectorWS));
+
+#if defined(FULUMA_CLIP_BOX_VARYINGS)
+    // One or two boxes, from the vertex stage (no loads, no matrix math).
+    float2 box0 = FulumaClipBoxIntervalFromVaryings(input.clipBox0Flat, input.clipBox0Ray, inverseViewLength);
+
+#if defined(_FULUMA_CLIP_BOX_SINGLE)
+    // The box's interval (keep) or the ray around it (subtract).
+    uint reference = input.clipBoxReferences.x & 0xFFFFu;
+    bool subtract = reference != FULUMA_CLIP_BOX_NONE && (reference & FULUMA_CLIP_BOX_SUBTRACT) != 0;
+    return FulumaClipSingleBoxPieces(box0, subtract, near, far, region.firstPiece, region.secondPiece);
+#elif defined(_FULUMA_CLIP_BOX_PAIR)
+    // The room (box 0) minus the cut-out (box 1). Where a whole warp misses the room, the cut-out's slab is skipped.
+    if (FulumaClipRoomMissed(box0, near, far))
+        return false;
+
+    float2 box1 = FulumaClipBoxIntervalFromVaryings(input.clipBox1Flat, input.clipBox1Ray, inverseViewLength);
+    return FulumaClipKeepMinusSubtractPieces(box0, box1, near, far, region.firstPiece, region.secondPiece);
+#elif defined(_FULUMA_CLIP_BOX_UNION)
+    // Two keeps: the union of two rooms.
+    float2 box1 = FulumaClipBoxIntervalFromVaryings(input.clipBox1Flat, input.clipBox1Ray, inverseViewLength);
+    return FulumaClipKeepUnionPieces(box0, box1, near, far, region.firstPiece, region.secondPiece);
+#else
+    // Two subtracts: the ray minus both boxes, up to three pieces.
+    float2 box1 = FulumaClipBoxIntervalFromVaryings(input.clipBox1Flat, input.clipBox1Ray, inverseViewLength);
+    return FulumaClipExcludeTwoPieces(box0, box1, near, far, region.firstPiece, region.secondPiece, region.thirdPiece);
+#endif
+#else
+    // Several boxes (or any lights, when culling didn't sort them by clip class): the four slots' intervals, walked
+    // breakpoint by breakpoint when integrating.
+    float3 flat0, flat1, flat2, flat3, ray0, ray1, ray2, ray3;
+    FulumaUnpackClipBoxTerms(input.clipBoxFlatA, input.clipBoxFlatB, input.clipBoxFlatC, flat0, flat1, flat2, flat3);
+    FulumaUnpackClipBoxTerms(input.clipBoxRayA, input.clipBoxRayB, input.clipBoxRayC, ray0, ray1, ray2, ray3);
+    float2 slot0 = FulumaClipBoxIntervalFromVaryings(flat0, ray0, inverseViewLength);
+    float2 slot1 = FulumaClipBoxIntervalFromVaryings(flat1, ray1, inverseViewLength);
+    float2 slot2 = FulumaClipBoxIntervalFromVaryings(flat2, ray2, inverseViewLength);
+    float2 slot3 = FulumaClipBoxIntervalFromVaryings(flat3, ray3, inverseViewLength);
+    region.intervals = FulumaClipIntervalsFromSlots(input.clipBoxReferences,
+        float4(slot0.x, slot1.x, slot2.x, slot3.x), float4(slot0.y, slot1.y, slot2.y, slot3.y), near, far);
+
+    return FulumaClipAnyInside(region.intervals);
+#endif
+}
+
+// Glow of the light along the region's pieces of [near, far] (FulumaClipToRegion), each integrated by FulumaSpotPiece.
+float FulumaSpotLightScatteringInRegion(FulumaSpotRay ray, FulumaSpotLight light, FulumaClipRegion region, float near,
+    float far, float innerNear, float innerFar, bool innerHit)
+{
+#if defined(_FULUMA_CLIP_BOX_EXCLUDE)
+    return FulumaSpotLightScatteringThreePieces(ray, light, region.firstPiece, region.secondPiece, region.thirdPiece,
+        innerNear, innerFar, innerHit);
+#elif defined(FULUMA_CLIP_BOX_VARYINGS)
+    return FulumaSpotLightScatteringTwoPieces(ray, light, region.firstPiece, region.secondPiece, innerNear, innerFar,
+        innerHit);
+#else
+    return FulumaSpotLightScatteringClipped(ray, light, region.intervals, near, far, innerNear, innerFar, innerHit,
+        (uint)_FulumaClipPieceLimit);
+#endif
+}
+#endif
+
+// The near-plane fade (_FULUMA_NEAR_FADE): the proxy fragment's eye depth (the view vector along the camera's forward
+// axis, perspective and orthographic alike) gives 0 where the near plane cuts the proxy, 1 from the fade distance on,
+// so the cut leaves no hard edge.
+float FulumaNearFade(Varyings input)
+{
+#if defined(_FULUMA_NEAR_FADE)
+    float proxyDepth = dot(input.viewVectorWS, GetViewForwardDir());
+    return saturate((proxyDepth - _ProjectionParams.y) / _FulumaNearFadeDistance);
+#else
+    return 1.0;
+#endif
+}
+
+#if defined(_FULUMA_ONE_SAMPLE)
+// SpotLightQuality.Fast: the ray's ends from the outer cone's roots and the range sphere without the capped-cone
+// intersection's validity tests, then one sample per piece (FulumaSpotOneSample). Perspective per-light terms come from
+// the vertex stage. docs/dev/CheapSpotLight.md ("LEAN").
+half4 FulumaSpotLightGlowOneSample(Varyings input)
+{
+    FulumaSpotLight light = FulumaUnpackSpotLightVaryings(input);
+    float3 view = input.viewVectorWS;
+    float3 forward = GetViewForwardDir();
+
+    // The ray relative to the light: origin o (ray origin minus light), direction d, and the proxy fragment's distance.
+    float3 rayToLight, rayDirection;
+    float fragment;
+    FulumaConeRay coneRay;
+
+    UNITY_BRANCH
+    if (IsPerspectiveProjection())
+    {
+        float viewLength2 = dot(view, view);
+        float inverseLength = rsqrt(viewLength2);
+        rayDirection = view * inverseLength;
+        rayToLight = input.lightToCameraRange.xyz;
+        fragment = viewLength2 * inverseLength;
+        coneRay.rayToConeAxialDot = input.lightCosInnerCameraInside.x;
+        coneRay.rayToConeLengthSquared = input.lightCosInnerCameraInside.z;
+    }
+    else
+    {
+        rayDirection = forward;
+        fragment = dot(view, forward);
+        rayToLight = input.lightToCameraRange.xyz + view - forward * fragment;
+        coneRay.rayToConeAxialDot = dot(rayToLight, light.direction);
+        coneRay.rayToConeLengthSquared = dot(rayToLight, rayToLight);
+    }
+
+    coneRay.directionDot = dot(rayDirection, light.direction);
+    coneRay.rayDirectionRayToCone = dot(rayToLight, rayDirection);
+#if defined(_FULUMA_WIDE_CONES)
+    float3 moment = cross(rayToLight, rayDirection);
+    coneRay.momentLengthSquared = dot(moment, moment);
+    coneRay.momentAxialDot = dot(moment, light.direction);
+#endif
+
+    float da = coneRay.directionDot;
+    float oa = coneRay.rayToConeAxialDot;
+    float od = coneRay.rayDirectionRayToCone;
+    float oo = coneRay.rayToConeLengthSquared;
+    float cos2 = light.cosOuter * light.cosOuter;
+
+    // Cone roots r1 <= r2 (a t^2 + 2 halfB t + c = 0) and the range sphere.
+    float a = da * da - cos2;
+    a = abs(a) < 1.0e-6 ? -1.0e-6 : a;
+    float halfB = da * oa - cos2 * od;
+#if defined(_FULUMA_WIDE_CONES)
+    // Cancellation-free quarter discriminant (FulumaAccumulateConeSurfaceHits).
+    float quarterDiscriminant = cos2 * (coneRay.momentLengthSquared * (1.0 - cos2)
+        - coneRay.momentAxialDot * coneRay.momentAxialDot);
+#else
+    float quarterDiscriminant = halfB * halfB - a * (oa * oa - cos2 * oo);
+#endif
+    float rootOffset = sqrt(max(quarterDiscriminant, 0.0));
+    float inverseA = rcp(a);
+    float rootA = (-halfB - rootOffset) * inverseA;
+    float rootB = (-halfB + rootOffset) * inverseA;
+    float r1 = min(rootA, rootB);
+    float r2 = max(rootA, rootB);
+    float sphereOffset = sqrt(max(od * od - oo + light.range * light.range, 0.0));
+    float sphereNear = -od - sphereOffset;
+    float sphereFar = sphereOffset - od;
+
+    // a < 0: the cone is between the roots; a > 0: outside them (the ray is steeper than the cone's surface), the lit
+    // nappe before r1 or after r2. The entry is the cone's or the sphere's, whichever is later, and never before where the
+    // ray can start: the proxy's front face (outside pass; coarse LODs sit well outside the cone) or the camera.
+#if defined(FULUMA_INSIDE_PASS)
+    float earliest = 0.0;
+#else
+    float earliest = fragment;
+#endif
+    bool insideBeforeR1 = a > 0.0 && oa + r1 * da > 0.0 && earliest < r1;
+    float coneEntry = a < 0.0 ? r1 : (insideBeforeR1 ? -FULUMA_INTERSECTION_NO_HIT : r2);
+    float near = max(earliest, max(coneEntry, sphereNear));
+#if defined(FULUMA_INSIDE_PASS)
+    near = input.lightCosInnerCameraInside.y > 0.5 && IsPerspectiveProjection() ? 0.0 : near;
+#endif
+    float far = min(a < 0.0 ? r2 : (near < r1 ? r1 : sphereFar), sphereFar);
+    if (far <= near)
+        return half4(0.0, 0.0, 0.0, 0.0);
+
+    // Stop at the first opaque surface along the ray.
+    float tScene = FulumaSceneDistance(input.positionCS.xy, rayDirection);
+    if (tScene <= near)
+        return half4(0.0, 0.0, 0.0, 0.0);
+
+    far = min(far, tScene);
+
+#if defined(FULUMA_CLIPPING)
+    FulumaClipRegion region;
+    if (FulumaClipToRegion(input, near, far, region) == false)
+        return half4(0.0, 0.0, 0.0, 0.0);
+#endif
+
+    FulumaSpotRay ray = FulumaMakeSpotRay(rayToLight, rayDirection, coneRay);
+
+#if defined(FULUMA_CLIPPING)
+    float scattering = FulumaSpotLightScatteringInRegion(ray, light, region, near, far, 0.0, 0.0, false);
+#else
+    float inverseH;
+    FulumaSpotSampleConstants constants = FulumaMakeSpotSampleConstants(ray, light, inverseH);
+    float scattering = FulumaSpotOneSample(ray, constants, inverseH, near, far) * FulumaSpotScale(light, inverseH);
+#endif
+
+    return half4(light.radiance * (scattering * FulumaNearFade(input)), 0.0);
+}
+#endif
+
 // The light's glow at this pixel; exactly 0 where the ray misses the volume, the scene hides it or clip boxes cut it away.
 half4 FulumaSpotLightGlow(Varyings input)
 {
+#if defined(_FULUMA_ONE_SAMPLE)
+    return FulumaSpotLightGlowOneSample(input);
+#else
     FulumaSpotLight light = FulumaUnpackSpotLightVaryings(input);
     float cosInner = input.lightCosInnerCameraInside.x;
 
@@ -320,56 +542,11 @@ half4 FulumaSpotLightGlow(Varyings input)
     if (tScene <= outerNear)
         return half4(0.0, 0.0, 0.0, 0.0);
 
-#if defined(FULUMA_CLIP_BOX_VARYINGS)
-    // One or two boxes, from the vertex stage (no loads, no matrix math): rays that miss the region leave before the
-    // inner cone.
+#if defined(FULUMA_CLIPPING)
+    // Clip boxes: rays that miss the light's region leave before the inner cone.
     float clippedFar = min(outerFar, tScene);
-    float inverseViewLength = rsqrt(dot(input.viewVectorWS, input.viewVectorWS));
-    float2 box0 = FulumaClipBoxIntervalFromVaryings(input.clipBox0Flat, input.clipBox0Ray, inverseViewLength);
-    float2 firstPiece, secondPiece;
-    bool inRegion;
-
-#if defined(_FULUMA_CLIP_BOX_SINGLE)
-    // The box's interval (keep) or the ray around it (subtract).
-    uint reference = input.clipBoxReferences.x & 0xFFFFu;
-    bool subtract = reference != FULUMA_CLIP_BOX_NONE && (reference & FULUMA_CLIP_BOX_SUBTRACT) != 0;
-    inRegion = FulumaClipSingleBoxPieces(box0, subtract, outerNear, clippedFar, firstPiece, secondPiece);
-#elif defined(_FULUMA_CLIP_BOX_PAIR)
-    // The room (box 0) minus the cut-out (box 1). Where a whole warp misses the room, the cut-out's slab is skipped.
-    if (FulumaClipRoomMissed(box0, outerNear, clippedFar))
-        return half4(0.0, 0.0, 0.0, 0.0);
-
-    float2 box1 = FulumaClipBoxIntervalFromVaryings(input.clipBox1Flat, input.clipBox1Ray, inverseViewLength);
-    inRegion = FulumaClipKeepMinusSubtractPieces(box0, box1, outerNear, clippedFar, firstPiece, secondPiece);
-#elif defined(_FULUMA_CLIP_BOX_UNION)
-    // Two keeps: the union of two rooms.
-    float2 box1 = FulumaClipBoxIntervalFromVaryings(input.clipBox1Flat, input.clipBox1Ray, inverseViewLength);
-    inRegion = FulumaClipKeepUnionPieces(box0, box1, outerNear, clippedFar, firstPiece, secondPiece);
-#else
-    // Two subtracts: the ray minus both boxes, up to three pieces.
-    float2 box1 = FulumaClipBoxIntervalFromVaryings(input.clipBox1Flat, input.clipBox1Ray, inverseViewLength);
-    float2 thirdPiece;
-    inRegion = FulumaClipExcludeTwoPieces(box0, box1, outerNear, clippedFar, firstPiece, secondPiece, thirdPiece);
-#endif
-
-    if (inRegion == false)
-        return half4(0.0, 0.0, 0.0, 0.0);
-#elif defined(_FULUMA_CLIP_BOXES)
-    // Several boxes (or any lights, when culling didn't sort them by clip class): the volume along the ray limited to
-    // the light's region, walked breakpoint by breakpoint. Rays that miss the region leave before the inner cone.
-    float clippedFar = min(outerFar, tScene);
-    float inverseViewLength = rsqrt(dot(input.viewVectorWS, input.viewVectorWS));
-    float3 flat0, flat1, flat2, flat3, ray0, ray1, ray2, ray3;
-    FulumaUnpackClipBoxTerms(input.clipBoxFlatA, input.clipBoxFlatB, input.clipBoxFlatC, flat0, flat1, flat2, flat3);
-    FulumaUnpackClipBoxTerms(input.clipBoxRayA, input.clipBoxRayB, input.clipBoxRayC, ray0, ray1, ray2, ray3);
-    float2 slot0 = FulumaClipBoxIntervalFromVaryings(flat0, ray0, inverseViewLength);
-    float2 slot1 = FulumaClipBoxIntervalFromVaryings(flat1, ray1, inverseViewLength);
-    float2 slot2 = FulumaClipBoxIntervalFromVaryings(flat2, ray2, inverseViewLength);
-    float2 slot3 = FulumaClipBoxIntervalFromVaryings(flat3, ray3, inverseViewLength);
-    FulumaClipIntervals clip = FulumaClipIntervalsFromSlots(input.clipBoxReferences,
-        float4(slot0.x, slot1.x, slot2.x, slot3.x), float4(slot0.y, slot1.y, slot2.y, slot3.y), outerNear, clippedFar);
-
-    if (FulumaClipAnyInside(clip) == false)
+    FulumaClipRegion region;
+    if (FulumaClipToRegion(input, outerNear, clippedFar, region) == false)
         return half4(0.0, 0.0, 0.0, 0.0);
 #endif
 
@@ -377,28 +554,17 @@ half4 FulumaSpotLightGlow(Varyings input)
     bool innerHit = FulumaRayCappedConeOfPair(coneRay, cap, light.range, cosInner, insideInner, innerNear, innerFar);
     innerHit = FulumaNestInnerSegment(innerHit, outerNear, outerFar, innerNear, innerFar);
 
-#if defined(_FULUMA_CLIP_BOX_EXCLUDE)
-    float scattering = FulumaSpotLightScatteringThreePieces(rayToLight, rayDirection, coneRay, light, firstPiece,
-        secondPiece, thirdPiece, innerNear, innerFar, innerHit);
-#elif defined(FULUMA_CLIP_BOX_VARYINGS)
-    float scattering = FulumaSpotLightScatteringTwoPieces(rayToLight, rayDirection, coneRay, light, firstPiece,
-        secondPiece, innerNear, innerFar, innerHit);
-#elif defined(_FULUMA_CLIP_BOXES)
-    float scattering = FulumaSpotLightScatteringClipped(rayToLight, rayDirection, coneRay, light, clip, outerNear,
-        clippedFar, innerNear, innerFar, innerHit, (uint)_FulumaClipPieceLimit);
+#if defined(FULUMA_CLIPPING)
+    FulumaSpotRay ray = FulumaMakeSpotRay(rayToLight, rayDirection, coneRay);
+    float scattering = FulumaSpotLightScatteringInRegion(ray, light, region, outerNear, clippedFar, innerNear, innerFar,
+        innerHit);
 #else
     float scattering = FulumaSpotLightScattering(rayToLight, rayDirection, coneRay, tScene, light,
         outerNear, outerFar, innerNear, innerFar, innerHit);
 #endif
 
-#if defined(_FULUMA_NEAR_FADE)
-    // The proxy fragment's eye depth (the view vector along the camera's forward axis, perspective and orthographic
-    // alike): 0 where the near plane cuts the proxy, 1 from the fade distance on, so the cut leaves no hard edge.
-    float proxyDepth = dot(input.viewVectorWS, GetViewForwardDir());
-    scattering *= saturate((proxyDepth - _ProjectionParams.y) / _FulumaNearFadeDistance);
+    return half4(light.radiance * (scattering * FulumaNearFade(input)), 0.0);
 #endif
-
-    return half4(light.radiance * scattering, 0.0);
 }
 
 // Pixels without glow skip the blend (exact discard: no visual change). A threshold discard of faint pixels and an early
