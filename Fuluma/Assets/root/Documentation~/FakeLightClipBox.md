@@ -25,6 +25,13 @@ for another, for example a room that keeps its own lamp in and cuts out a neighb
 > **Disabled and duplicate boxes.** A disabled box (or one on an inactive GameObject) is ignored until it is enabled
 > again. A box in two slots of one light counts once.
 
+> [!WARNING]
+> **Box limit with constant buffers** (the render feature's GPU Buffer Type Constant, or Auto on OpenGL ES 3, OpenGL
+> Core and WebGL): the lights a camera sees can use at most 341 distinct boxes, or 1,365 on devices that bind 64 KB
+> constant buffers. Lights whose boxes don't fit are not drawn (never drawn without their boxes), and a warning is
+> logged once. Share boxes between lights to stay far below it: one Keep box per room for all of its lamps, one Subtract
+> box per pillar. See [GPU Buffer Type](FulumaRenderFeature.md#properties).
+
 The box's shape is a **Center** and **Size** in its Transform's space, so it follows the Transform's position,
 rotation and scale. In the Scene view, a selected box shows a box handle to resize it; other boxes show a wire gizmo.
 The inspector starts with a status box saying where the box is registered and which renderers draw its store, with a

@@ -439,19 +439,23 @@ that Unity version's URP doesn't offer the render path to renderer features.
 
 ### Platforms
 
-| Platform                                      | Status                  |
-|-----------------------------------------------|-------------------------|
-| Windows, Direct3D 12 (Editor and player)      | Verified                |
-| Windows, Direct3D 11 (Editor)                 | Verified                |
-| Android, Vulkan (Mali-G52, Mali-G77)          | Verified                |
-| Web, WebGPU (Chrome on Windows, Unity 6000.0) | Verified                |
-| Android, OpenGL ES 3.x                        | Not supported (planned) |
-| iOS and macOS, Metal                          | Untested                |
-| Consoles                                      | Untested                |
+| Platform                                      | Status   |
+|-----------------------------------------------|----------|
+| Windows, Direct3D 12 (Editor and player)      | Verified |
+| Windows, Direct3D 11 (Editor)                 | Verified |
+| Android, Vulkan (Mali-G52, Mali-G77)          | Verified |
+| Android, OpenGL ES 3.2 (Mali-G52, Mali-G77)   | Verified |
+| Android, OpenGL ES 3.0, 3.1                   | Expected |
+| Web, WebGPU (Chrome on Windows, Unity 6000.0) | Verified |
+| Web, WebGL 2                                  | Untested |
+| Desktop, OpenGL Core                          | Untested |
+| iOS and macOS, Metal                          | Untested |
+| Consoles                                      | Untested |
 
-Some OpenGL ES 3.x drivers, Mali's among them, give vertex shaders no structured buffers, which Fuluma needs (see
-[Hardware Requirements](#hardware-requirements)); there the render feature logs an error and draws nothing. A path
-through constant buffers is planned.
+On OpenGL ES, OpenGL Core and WebGL the light data reaches the shader through constant buffers (**GPU Buffer Type**
+Auto, as URP does for its own lights): many OpenGL ES drivers, Mali's among them, give vertex shaders no structured
+buffers. OpenGL ES 3.0 and 3.1 need GPU instancing, which Unity turns off on some older GPUs such as the Adreno 3xx:
+there the render feature logs an error and draws nothing (see [Hardware Requirements](#hardware-requirements)).
 
 ### Unity Versions
 
@@ -470,9 +474,16 @@ How the two render paths differ: [Render paths](https://github.com/Saesentsessis
 
 ## Hardware Requirements
 
-The GPU must support compute shaders and structured buffers in the vertex stage
-(`SystemInfo.supportsComputeShaders` and `SystemInfo.maxComputeBufferInputsVertex` of at least 1); without them the
-render feature logs an error and draws nothing.
+The GPU must support GPU instancing (`SystemInfo.supportsInstancing`) and one of the two ways the light data can reach
+the shader (the render feature's **GPU Buffer Type**):
+
+- structured buffers in the vertex stage, at least 5 (`SystemInfo.supportsComputeShaders` and
+  `SystemInfo.maxComputeBufferInputsVertex`);
+- or constant buffers bound at an offset, at least 16 KB (`SystemInfo.supportsSetConstantBuffer` and
+  `SystemInfo.maxConstantBufferSize`).
+
+Without them the render feature logs what's missing and draws nothing. The light buffer doesn't need float render
+targets: without them, its glow uses the camera's color format.
 
 As a practical floor, Fuluma is profiled on a budget phone with a Mali-G51 GPU (Honor 8X), Mali-G52 MC2 GPU
 (Xiaomi Redmi 15C) and on a Mali-G77 phone (Xiaomi 11T); on desktop, on an RTX 3060 with an i5-11400F.
@@ -563,7 +574,7 @@ https://github.com/Saesentsessis/unity-shaderworks.git?path=unity-shaderworks/As
 Rough sketches, not commitments — anything here may change shape or not ship at all.
 
 - [ ] **Fake point lights**, with `LinkedFakeLight` following Unity point lights too.
-- [ ] **OpenGL ES 3.x support**, reading light data through constant buffers or data-textures.
+- [ ] **Data textures**, for devices without constant buffer offsets.
 - [ ] **Per-light styling and more light models**, beyond the Scattering settings shared by every light of a feature.
 - [ ] **More shaping and clipping features** beyond oriented clip boxes.
 - [ ] **Samples**: showcase scenes for each feature, and the benchmark scene behind the performance numbers.

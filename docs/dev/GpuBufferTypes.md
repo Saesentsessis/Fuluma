@@ -1,7 +1,7 @@
 # GPU buffer types: structured buffers, constant buffers (data textures later)
 
 Branch `dev/gles_3_x_support` (from `dev/main` at `38dd256`, with `dev/main` merged in at `0827860`). Status:
-**implemented** except the steps listed as remaining (L3 packing, the Vulkan comparison); the
+**implemented** except the step listed as remaining (the Vulkan comparison); the
 sections below started as the proposal and now describe the code. Background: `docs/dev/Backlog.md`, "OpenGL ES 3.x: light
 data through constant buffers".
 
@@ -21,7 +21,7 @@ it.
 | No instancing | `SystemInfo.supportsInstancing == false`: the pass logs an error and draws nothing (no non-instanced fallback) |
 | Keywords | `_FULUMA_STRUCTURED_BUFFERS` / `_FULUMA_CONSTANT_BUFFERS` (+ `_FULUMA_CONSTANT_BUFFERS_LARGE`, section 5; `_FULUMA_DATA_TEXTURES` later) |
 | Shader layout | `FulumaSpotLightStorage.hlsl` owns every data declaration and the loaders |
-| Light records | Start with **L1**, then switch to **L3** and measure the difference (section 4a) |
+| Light records | Start with **L1**, then switch to **L3** and measure the difference (section 4a). Measured 2026-11-30: no gain, **L1 kept**, L3 archived (user) |
 | Clip boxes | **B2**: per-camera table of the boxes the visible lights reference (section 4b). Expected content: mostly shared room boxes |
 | Box overflow | **O1**: lights whose boxes don't fit the table are skipped, with a warning naming the limit; the limits are documented for users (section 9). Paging (O4) later only if needed |
 | Light buffer on GLES 3.0 | A second SubShader at target 3.5 with per-texel loads instead of `GATHER_RED` (section 7) |
@@ -95,7 +95,7 @@ it.
   - The `StructuredBuffer`s move there from `FulumaSpotLightInput.hlsl`, under `_FULUMA_STRUCTURED_BUFFERS`.
   - `FULUMA_CONSTANT_WINDOW_ROWS` is 1024, or 4096 with the large keyword. It sizes both cbuffers: the records window
     and the box table.
-  - The record layout (L1, later L3) lives behind two functions: the first row of a light, and its references.
+  - The record layout (L1) lives behind two functions: the first row of a light, and its references.
   - `_FulumaVisibleOffset` stays the per-draw integer: the first record row inside the bound window.
   - The fragment stage is unchanged.
 
@@ -147,6 +147,13 @@ a window has 1024 rows (16 KB) or 4096 (64 KB).
 L3's layout is compile-time per clip keyword, and each class is its own draw, so the switch from L1 touches only the
 two layout functions (shader) and the gather's per-class writer (C#). Measure L1 vs L3 on both phones: draws per frame,
 CPU of the draw loop, GPU cycles.
+
+**Result (2026-11-30): L1 kept, L3 archived** (user's decision) in the dev project's
+`Fuluma/Assets/Archive/RecordLayoutL3/` (README with the numbers, the changed files, a patch that re-applies it).
+Measured with OpenGL ES players of the same commit on the 15C and the 11T (1024 lights / 433 drawn and 4096 / 1759
+drawn, clip-class configurations, 3 rounds): GPU cycles equal within noise; draw loop CPU equal; record gather + upload
+slightly slower with L3 (+0.01–0.03 ms on the 11T, up to +0.1 ms on the 15C at 1759 lights). Its only gain, more lights
+per window, means fewer draws only on 16 KB devices or past 1365 visible clip lights per window; both phones bind 64 KB.
 
 ### 4b. Clip boxes: B2
 
@@ -369,7 +376,7 @@ player to structured buffers. GPU active cycles per frame (Mali counters), media
 - **`Documentation~/FulumaRenderFeature.md`:**
   - The GPU Buffer Type setting, what `Auto` picks per platform, and `ActiveGpuBufferType`.
   - A limits table for the constant path:
-    - lights per draw (512 / 341 at 16 KB, 2048 / 1365 at 64 KB, until L3);
+    - lights per draw (512 / 341 at 16 KB, 2048 / 1365 at 64 KB);
     - visible clip boxes per camera (341 or 1365) and what happens past it (lights skipped, a warning);
     - the window size chosen from `maxConstantBufferSize`.
   - The instancing requirement and its error.

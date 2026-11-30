@@ -1,0 +1,96 @@
+using Unity.Burst;
+using Unity.Collections;
+using Unity.Jobs;
+using Unity.Mathematics;
+
+namespace Saesentsessis.Fuluma.Rendering.Culling
+{
+	/// <summary>
+	/// Constant-buffer path: copies every kept visible light's packed transform and light data into its record rows, and
+	/// the box references of each block into the block's references row (<see cref="SpotLightRecords"/>), batch by batch
+	/// over the compact draw layout. Rows are raw bits (<c>uint4</c>): colors, halves and references would be NaNs as
+	/// floats.
+	/// </summary>
+	/// <remarks>
+	/// A block's lights can fall into two batches, so only the batch holding a block's first light writes its references
+	/// row, reading the whole block's references itself.
+	/// </remarks>
+	[BurstCompile(FloatMode = FloatMode.Fast, CompileSynchronously = true)]
+	internal struct SpotLightRecordGatherJob : IJobParallelForBatch
+	{
+		public const int BatchSize = 256;
+
+		/// <summary>
+		/// Visible light indices in the compact draw layout.
+		/// </summary>
+		[ReadOnly] public NativeArray<uint> Indices;
+
+		/// <summary>
+		/// Per slot and clip class, in draw order: compact start, kept count, first record row, clip class.
+		/// </summary>
+		[ReadOnly] public NativeArray<int4> Classes;
+
+		/// <summary>
+		/// Entries of <see cref="Classes"/> per slot.
+		/// </summary>
+		public int ClassesPerSlot;
+
+		/// <summary>
+		/// Slots per pool: slots below it are static lights, the rest dynamic.
+		/// </summary>
+		public int SlotsPerPool;
+
+		[ReadOnly] public NativeArray<uint4> StaticTransforms;
+		[ReadOnly] public NativeArray<uint4> StaticLights;
+		[ReadOnly] public NativeArray<uint2> StaticReferences;
+		[ReadOnly] public NativeArray<uint4> DynamicTransforms;
+		[ReadOnly] public NativeArray<uint4> DynamicLights;
+		[ReadOnly] public NativeArray<uint2> DynamicReferences;
+
+		[NativeDisableParallelForRestriction] public NativeArray<uint4> Records;
+
+		public void Execute(int startIndex, int count)
+		{
+			var segment = 0;
+			for (var i = startIndex; i < startIndex + count; i++)
+			{
+				while (i >= Classes[segment].x + Classes[segment].y)
+					segment++;
+
+				var layout = Classes[segment];
+				var local = i - layout.x;
+				var clipClass = layout.w;
+				var dynamic = segment / ClassesPerSlot >= SlotsPerPool;
+				var index = (int)Indices[i];
+				var row = layout.z + SpotLightRecords.LightRow(clipClass, local);
+
+				Records[row] = dynamic ? DynamicTransforms[index] : StaticTransforms[index];
+				Records[row + 1] = dynamic ? DynamicLights[index] : StaticLights[index];
+
+				var perBlock = SpotLightRecords.LightsPerBlock(clipClass);
+				if (SpotLightRecords.ReferenceBits(clipClass) == 0 || local % perBlock != 0)
+					continue;
+
+				var inBlock = math.min(perBlock, layout.y - local);
+				Records[layout.z + SpotLightRecords.BlockRow(clipClass, local)] = BlockReferences(clipClass, i, inBlock, dynamic);
+			}
+		}
+
+		/// <summary>
+		/// The references row of the block whose first light is at <paramref name="first"/> in the draw layout.
+		/// </summary>
+		private uint4 BlockReferences(int clipClass, int first, int inBlock, bool dynamic)
+		{
+			var references = dynamic ? DynamicReferences : StaticReferences;
+			var row = SpotLightRecords.NoReferences;
+			for (var k = 0; k < inBlock; k++)
+			{
+				var index = (int)Indices[first + k];
+				var packed = index < references.Length ? references[index] : new uint2(uint.MaxValue, uint.MaxValue);
+				row = SpotLightRecords.WithReferences(clipClass, row, k, packed);
+			}
+
+			return row;
+		}
+	}
+}

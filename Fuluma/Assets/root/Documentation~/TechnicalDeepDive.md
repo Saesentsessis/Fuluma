@@ -129,5 +129,36 @@ each class is drawn with a shader variant specialized for it. Box transforms are
 the vertex shader, packed tightly enough to fit the 15 interpolator rows that OpenGL ES devices guarantee. Lights
 without boxes keep using the plain shader, so boxes cost only on the lights that use them.
 
+## 5. Constant Buffers (OpenGL ES)
+
+**Why.** Many OpenGL ES drivers, Mali's among them, give vertex shaders no structured buffers, and WebGL 2 has none.
+Devices with GPU instancing can bind constant buffers, so there the light data goes through them instead (**GPU Buffer
+Type**). Auto picks them on OpenGL ES 3, OpenGL Core and Switch, as URP does for its own lights, because they are
+usually faster there; each type falls back to the other where a device lacks it.
+
+**Records per camera.** After culling, a job gathers each visible light's packed transform and data, and for lights
+with clip boxes their box references, into records in draw order (two or three 16-byte rows per light), and uploads
+them with one call.
+
+**Windows.** A constant buffer binding is limited (16 KB is the OpenGL ES 3.0 minimum; 64 KB is common), so each draw
+binds a window of the records at an aligned offset and draws as many lights as fit; more lights take more draws. The
+64 KB window is a shader variant, picked at runtime when the device binds that much.
+
+**Clip boxes.** Per camera, the boxes the visible lights reference are copied into a table of one window's size (341
+or 1,365 boxes) and the lights' references rewritten to table indices. A light whose boxes don't fit is skipped,
+never drawn without them.
+
+**OpenGL ES 3.0.** The light buffer's shader has a second SubShader that reads texels one by one instead of with
+texture gathers. Rendering to float formats is optional on OpenGL ES 3.0, so the low-resolution depth is a 32-bit
+integer target holding the float's bits on every device (measured: no cost), and a device that can't blend into float
+formats gets the glow in the camera's color format.
+
+**Stripping.** Builds keep, per graphics API, only the buffer types its devices can pick: structured buffers alone on
+Direct3D 12 and Metal, constant buffers alone on WebGL and OpenGL Core, all of them where devices differ.
+
+**Rejected: tighter records.** Packing the clip box references of several lights into one row fits more lights in a
+window. On both phones it changed neither the GPU cost nor the draw loop, and the gather got slightly slower: the extra
+lights per window only save draws on 16 KB devices with many clipped lights.
+
 **What's next.** The analytical model is single-scattering for one cone shape today; more light models, point
 lights, more shaping and clipping features, and GPU culling are on the [roadmap](../README.md#upcoming-changes).
