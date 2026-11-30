@@ -85,8 +85,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				FulumaProfiling.DownsampleDepthSampler);
 
 			builder.UseTexture(cameraDepth);
-			builder.SetRenderAttachment(targets.RawDepth, 0, AccessFlags.Write);
-			builder.SetRenderAttachmentDepth(targets.Depth, AccessFlags.Write);
+			// WriteAll: the pass overwrites every texel of both (full-screen, ZTest Always, no discard). A plain Write is a
+			// partial write, for which RenderGraph clears a texture created this frame on its first use: a wasted clear, and
+			// on OpenGL ES / WebGL an invalid one, since a float clear of the R32_UInt target is rejected whole.
+			builder.SetRenderAttachment(targets.RawDepth, 0, AccessFlags.WriteAll);
+			builder.SetRenderAttachmentDepth(targets.Depth, AccessFlags.WriteAll);
 			builder.AllowGlobalStateModification(false);
 
 			// Pass data is pooled: every field is set, or a composite's old handles would reach Blit.
