@@ -84,7 +84,7 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 			var count = math.clamp(math.min(data.Length, maxLodCount), 1, SpotLightProxyArrayDescriptor.MaxLodCount);
 			var lods = new BuiltLod[count];
 			var screenSizes = new float[count];
-			var qualities = new SpotLightQuality[count];
+			var qualities = new LightQuality[count];
 
 			for (var lod = 0; lod < count; lod++)
 			{

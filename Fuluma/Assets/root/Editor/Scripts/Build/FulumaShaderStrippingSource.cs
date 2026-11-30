@@ -71,7 +71,7 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			var values = 1UL << FulumaShaderKeywords.QualityAccurate;
 			for (var i = 0; i < count; i++)
 			{
-				if (lods[i] != null && lods[i].Quality == SpotLightQuality.Fast)
+				if (lods[i] != null && lods[i].Quality == LightQuality.Fast)
 					values |= 1UL << FulumaShaderKeywords.QualityFast;
 			}
 

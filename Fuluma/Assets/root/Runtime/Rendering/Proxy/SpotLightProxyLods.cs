@@ -28,9 +28,9 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 		/// <summary>
 		/// How accurately each LOD's lights are shaded.
 		/// </summary>
-		public readonly SpotLightQuality[] Qualities;
+		public readonly LightQuality[] Qualities;
 
-		public SpotLightProxyLods(Mesh mesh, SpotLightProxyShape[] shapes, float[] screenSizes, SpotLightQuality[] qualities)
+		public SpotLightProxyLods(Mesh mesh, SpotLightProxyShape[] shapes, float[] screenSizes, LightQuality[] qualities)
 		{
 			Mesh = mesh;
 			Shapes = shapes;

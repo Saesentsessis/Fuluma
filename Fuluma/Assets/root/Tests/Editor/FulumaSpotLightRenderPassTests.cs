@@ -1680,7 +1680,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		/// <summary>
 		/// A descriptor with the built-in LODs' bands and screen sizes, every LOD drawn with <paramref name="quality"/>.
 		/// </summary>
-		private static SpotLightProxyArrayDescriptor BuiltInLodsWith(SpotLightQuality quality)
+		private static SpotLightProxyArrayDescriptor BuiltInLodsWith(LightQuality quality)
 		{
 			var descriptor = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();
 			descriptor.SetLods(new[]
@@ -1704,18 +1704,18 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			float outerAngle = 60f, bool wideConePrecision = false, LightModel model = default, float featureIntensity = 1f)
 		{
 			var ownDescriptor = descriptor == null;
-			descriptor ??= BuiltInLodsWith(SpotLightQuality.Fast);
+			descriptor ??= BuiltInLodsWith(LightQuality.Fast);
 
 			try
 			{
 				CompareWithBruteForce(lx, ly, lz, dx, dy, dz, fieldOfView, tolerance, descriptor,
 					pass =>
 					{
-						Assert.AreEqual(SpotLightQuality.Fast, pass.LodQuality(pass.LodCount - 1), "The test descriptor wasn't applied.");
+						Assert.AreEqual(LightQuality.Fast, pass.LodQuality(pass.LodCount - 1), "The test descriptor wasn't applied.");
 						var anyFast = false;
 						for (var clipClass = 0; clipClass < SpotLightClipClassJob.ClassCount; clipClass++)
 						{
-							var material = pass.StaticMaterial(SpotLightQuality.Fast, clipClass);
+							var material = pass.StaticMaterial(LightQuality.Fast, clipClass);
 							anyFast |= material != null && material.IsKeywordEnabled("_FULUMA_ONE_SAMPLE");
 						}
 
@@ -1754,8 +1754,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var descriptor = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();
 			descriptor.SetLods(new[]
 			{
-				new SpotLightProxyDescriptor(float.MaxValue, SpotLightQuality.Fast, 16, 12, 9, 7, 4),
-				new SpotLightProxyDescriptor(0f, SpotLightQuality.Fast, 3)
+				new SpotLightProxyDescriptor(float.MaxValue, LightQuality.Fast, 16, 12, 9, 7, 4),
+				new SpotLightProxyDescriptor(0f, LightQuality.Fast, 3)
 			});
 
 			try
@@ -1864,11 +1864,11 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var mixed = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();
 			mixed.SetLods(new[]
 			{
-				new SpotLightProxyDescriptor(1.0f, SpotLightQuality.Accurate, 16, 12, 9, 7, 4),
-				new SpotLightProxyDescriptor(0f, SpotLightQuality.Fast, 10, 7, 4)
+				new SpotLightProxyDescriptor(1.0f, LightQuality.Accurate, 16, 12, 9, 7, 4),
+				new SpotLightProxyDescriptor(0f, LightQuality.Fast, 10, 7, 4)
 			});
-			var accurate = BuiltInLodsWith(SpotLightQuality.Accurate);
-			var fast = BuiltInLodsWith(SpotLightQuality.Fast);
+			var accurate = BuiltInLodsWith(LightQuality.Accurate);
+			var fast = BuiltInLodsWith(LightQuality.Fast);
 
 			try
 			{
@@ -1887,15 +1887,15 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 				var both = Render(mixed, true, true, pass =>
 				{
-					Assert.AreEqual(SpotLightQuality.Accurate, pass.LodQuality(0));
-					Assert.AreEqual(SpotLightQuality.Fast, pass.LodQuality(1));
+					Assert.AreEqual(LightQuality.Accurate, pass.LodQuality(0));
+					Assert.AreEqual(LightQuality.Fast, pass.LodQuality(1));
 					TestContext.WriteLine($"LOD 0: {pass.Culler.OutsideDraw(LightTransformMode.Static, 0).length}, " +
 					                      $"LOD 1: {pass.Culler.OutsideDraw(LightTransformMode.Static, 1).length}, " +
 					                      $"inside: {pass.Culler.InsideDraw(LightTransformMode.Static, out _).length}");
 					Assert.AreEqual(1, pass.Culler.OutsideDraw(LightTransformMode.Static, 0).length, "The near light should use LOD 0.");
 					Assert.AreEqual(1, pass.Culler.OutsideDraw(LightTransformMode.Static, 1).length, "The far light should use LOD 1.");
-					Assert.IsFalse(pass.StaticMaterial(SpotLightQuality.Accurate, 0).IsKeywordEnabled("_FULUMA_ONE_SAMPLE"));
-					Assert.IsTrue(pass.StaticMaterial(SpotLightQuality.Fast, 0).IsKeywordEnabled("_FULUMA_ONE_SAMPLE"));
+					Assert.IsFalse(pass.StaticMaterial(LightQuality.Accurate, 0).IsKeywordEnabled("_FULUMA_ONE_SAMPLE"));
+					Assert.IsTrue(pass.StaticMaterial(LightQuality.Fast, 0).IsKeywordEnabled("_FULUMA_ONE_SAMPLE"));
 				});
 				var nearAccurate = Render(accurate, true, false);
 				var farFast = Render(fast, false, true);

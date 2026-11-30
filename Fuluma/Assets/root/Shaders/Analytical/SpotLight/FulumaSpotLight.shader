@@ -6,7 +6,7 @@
 //   FulumaSpotLightInput.hlsl        GPU data layouts, material constants, scene depth access
 //   FulumaSpotLightStorage.hlsl      where a drawn light's data and clip boxes come from, per GPU buffer type
 //   FulumaSpotLightScattering.hlsl   in-scattering: inverse-square falloff, Gauss-Legendre quadrature per segment, or
-//                                    one sample per ray (_FULUMA_ONE_SAMPLE, SpotLightQuality.Fast)
+//                                    one sample per ray (_FULUMA_ONE_SAMPLE, LightQuality.Fast)
 //   FulumaSpotLightForwardPass.hlsl  vertex/fragment programs
 //   ../ShaderLibrary/Intersections.hlsl  ray vs. sphere-capped cone (shared by analytical lights)
 //   ../ShaderLibrary/ClipBoxes.hlsl      clip box intervals along the ray (clip box variants only)

@@ -93,8 +93,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 				descriptor.SetLods(new[]
 				{
-					new SpotLightProxyDescriptor(0.2f, SpotLightQuality.Accurate, 8, 4),
-					new SpotLightProxyDescriptor(0f, SpotLightQuality.Fast, 4)
+					new SpotLightProxyDescriptor(0.2f, LightQuality.Accurate, 8, 4),
+					new SpotLightProxyDescriptor(0f, LightQuality.Fast, 4)
 				});
 				feature.SpotLightDescriptor = descriptor;
 				Assert.AreEqual(0b11UL, Qualities(), "LOD 1 is Fast.");
@@ -102,7 +102,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				feature.UseSpotLightLods = false;
 				Assert.AreEqual(0b01UL, Qualities(), "Without LODs only LOD 0 draws.");
 
-				descriptor.SetLods(new[] { new SpotLightProxyDescriptor(0f, SpotLightQuality.Fast, 8, 4) });
+				descriptor.SetLods(new[] { new SpotLightProxyDescriptor(0f, LightQuality.Fast, 8, 4) });
 				Assert.AreEqual(0b11UL, Qualities(), "Accurate stays for the built-in fallback.");
 
 				feature.SpotLightDescriptor = null;

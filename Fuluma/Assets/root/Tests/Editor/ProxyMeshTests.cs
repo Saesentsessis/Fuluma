@@ -113,9 +113,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var descriptor = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();
 			descriptor.SetLods(new[]
 			{
-				new SpotLightProxyDescriptor(0.2f, SpotLightQuality.Fast, 8, 4),
+				new SpotLightProxyDescriptor(0.2f, LightQuality.Fast, 8, 4),
 				new SpotLightProxyDescriptor(0.1f, 6, 4),
-				new SpotLightProxyDescriptor(0f, (SpotLightQuality)7, 4)
+				new SpotLightProxyDescriptor(0f, (LightQuality)7, 4)
 			});
 
 			var lods = SpotLightProxyMeshBuilder.CreateLods(descriptor);
@@ -125,13 +125,13 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 			try
 			{
-				CollectionAssert.AreEqual(new[] { SpotLightQuality.Fast, SpotLightQuality.Accurate, SpotLightQuality.Accurate }, lods.Qualities,
+				CollectionAssert.AreEqual(new[] { LightQuality.Fast, LightQuality.Accurate, LightQuality.Accurate }, lods.Qualities,
 					"An unknown value reads as Accurate.");
-				CollectionAssert.AreEqual(new[] { SpotLightQuality.Accurate, SpotLightQuality.Accurate, SpotLightQuality.Accurate }, builtIn.Qualities,
+				CollectionAssert.AreEqual(new[] { LightQuality.Accurate, LightQuality.Accurate, LightQuality.Accurate }, builtIn.Qualities,
 					"The built-in LODs are all Accurate.");
-				CollectionAssert.AreEqual(new[] { SpotLightQuality.Fast }, single.Qualities);
+				CollectionAssert.AreEqual(new[] { LightQuality.Fast }, single.Qualities);
 				foreach (var lod in fresh.Lods)
-					Assert.AreEqual(SpotLightQuality.Accurate, lod.Quality, "A new descriptor's LODs are Accurate.");
+					Assert.AreEqual(LightQuality.Accurate, lod.Quality, "A new descriptor's LODs are Accurate.");
 			}
 			finally
 			{

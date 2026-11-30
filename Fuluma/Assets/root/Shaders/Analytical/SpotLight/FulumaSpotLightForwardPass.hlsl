@@ -401,7 +401,7 @@ float FulumaNearFade(Varyings input)
 }
 
 #if defined(_FULUMA_ONE_SAMPLE)
-// SpotLightQuality.Fast: the ray's ends from the outer cone's roots and the range sphere without the capped-cone
+// LightQuality.Fast: the ray's ends from the outer cone's roots and the range sphere without the capped-cone
 // intersection's validity tests, then one sample per piece (FulumaSpotOneSample). Perspective per-light terms come from
 // the vertex stage. docs/dev/CheapSpotLight.md ("LEAN").
 half4 FulumaSpotLightGlowOneSample(Varyings input)

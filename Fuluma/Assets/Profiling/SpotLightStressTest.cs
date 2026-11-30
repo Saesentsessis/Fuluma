@@ -254,7 +254,7 @@ namespace Saesentsessis.Fuluma.Tests
 
 		/// <summary>
 		/// Player command-line switch followed by a LOD index n: the feature draws with the built-in LODs' meshes and
-		/// screen sizes, LODs from n on <see cref="SpotLightQuality.Fast"/> (0: every light Fast; 3 or more: all Accurate).
+		/// screen sizes, LODs from n on <see cref="LightQuality.Fast"/> (0: every light Fast; 3 or more: all Accurate).
 		/// </summary>
 		public const string FastFromLodArgument = "-fulumaFastFromLod";
 

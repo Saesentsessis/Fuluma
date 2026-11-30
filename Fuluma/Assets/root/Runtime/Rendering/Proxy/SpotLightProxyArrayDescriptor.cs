@@ -54,7 +54,7 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 				new NativeArray<int>(CountBands(), allocator, NativeArrayOptions.UninitializedMemory),
 				new NativeArray<BufferRange>(lods.Length, allocator, NativeArrayOptions.UninitializedMemory),
 				new NativeArray<float>(lods.Length, allocator, NativeArrayOptions.UninitializedMemory),
-				new NativeArray<SpotLightQuality>(lods.Length, allocator, NativeArrayOptions.UninitializedMemory));
+				new NativeArray<LightQuality>(lods.Length, allocator, NativeArrayOptions.UninitializedMemory));
 
 			try
 			{

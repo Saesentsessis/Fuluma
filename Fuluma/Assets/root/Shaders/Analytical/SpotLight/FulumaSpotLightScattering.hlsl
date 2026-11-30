@@ -300,7 +300,7 @@ float FulumaSpotQuadraturePiece(FulumaSpotRay ray, FulumaSpotSampleConstants con
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// One sample per segment (_FULUMA_ONE_SAMPLE, SpotLightQuality.Fast; docs/dev/CheapSpotLight.md).
+// One sample per segment (_FULUMA_ONE_SAMPLE, LightQuality.Fast; docs/dev/CheapSpotLight.md).
 //
 // The whole segment [near, far] (no split at the inner cone) is one sample at its midpoint in the airlight angle:
 //   integral ~ (1 / H) (phi1 - phi0) window(d)^2 profile(x) phase,

@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Spot light quality per proxy LOD** (`SpotLightQuality`: Accurate, Fast; `SpotLightProxyDescriptor.Quality`). Fast
+- **Spot light quality per proxy LOD** (`LightQuality`: Accurate, Fast; `SpotLightProxyDescriptor.Quality`). Fast
   shades a light with one sample per view ray (per clip box piece) and a closed-form average of the angular falloff, at
   about half the pixel cost of Accurate. It supports everything Accurate does: clip boxes, every light model, Wide Cone
   Precision, the near-plane fade, every depth source and GPU buffer type. Typical use: Fast on the coarse LODs, so far

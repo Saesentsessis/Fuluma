@@ -16,16 +16,16 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 		[SerializeField, Min(0f)] private float screenSize;
 
 		[Tooltip("How accurately this LOD's lights are shaded. Fast: one sample per ray, about half the pixel cost, a few percent off from outside the cone and dimmer from inside it. Lights the camera is inside or near always use LOD 0's quality.")]
-		[SerializeField] private SpotLightQuality quality;
+		[SerializeField] private LightQuality quality;
 
 		/// <summary>
-		/// An <see cref="SpotLightQuality.Accurate"/> LOD used from <paramref name="screenSize"/> on, with the given cap
+		/// An <see cref="LightQuality.Accurate"/> LOD used from <paramref name="screenSize"/> on, with the given cap
 		/// bands.
 		/// </summary>
 		/// <param name="screenSize">See <see cref="ScreenSize"/>.</param>
 		/// <param name="bandResolutions">See <see cref="BandResolutions"/>.</param>
 		public SpotLightProxyDescriptor(float screenSize, params int[] bandResolutions)
-			: this(screenSize, SpotLightQuality.Accurate, bandResolutions)
+			: this(screenSize, LightQuality.Accurate, bandResolutions)
 		{
 		}
 
@@ -36,7 +36,7 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 		/// <param name="screenSize">See <see cref="ScreenSize"/>.</param>
 		/// <param name="quality">See <see cref="Quality"/>.</param>
 		/// <param name="bandResolutions">See <see cref="BandResolutions"/>.</param>
-		public SpotLightProxyDescriptor(float screenSize, SpotLightQuality quality, params int[] bandResolutions)
+		public SpotLightProxyDescriptor(float screenSize, LightQuality quality, params int[] bandResolutions)
 		{
 			this.bandResolutions = bandResolutions;
 			this.screenSize = screenSize;
@@ -51,7 +51,7 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 		/// <summary>
 		/// How accurately this LOD's lights are shaded. Lights drawn by the camera-inside pass always use LOD 0's.
 		/// </summary>
-		public SpotLightQuality Quality => quality;
+		public LightQuality Quality => quality;
 
 		/// <summary>
 		/// Vertices per ring, from the rim (also the cone side's resolution) toward the cap tip.
