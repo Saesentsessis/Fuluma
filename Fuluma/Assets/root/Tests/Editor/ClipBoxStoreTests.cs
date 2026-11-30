@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using NUnit.Framework;
 using Saesentsessis.Fuluma.Core;
 using Saesentsessis.Fuluma.Data;
+using Saesentsessis.Rendering.Buffers;
 using Unity.Mathematics;
 using UnityEngine;
 using Object = UnityEngine.Object;

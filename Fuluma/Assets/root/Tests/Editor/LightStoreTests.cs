@@ -4,6 +4,7 @@ using Saesentsessis.Fuluma.Core;
 using Saesentsessis.Fuluma.Core.Lifecycle;
 using Saesentsessis.Fuluma.Data;
 using Saesentsessis.Fuluma.Rendering.Components;
+using Saesentsessis.Rendering.Buffers;
 using Unity.Mathematics;
 using UnityEngine;
 

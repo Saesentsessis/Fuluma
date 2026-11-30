@@ -38,7 +38,7 @@ namespace Saesentsessis.Fuluma.Data
 		/// Role bit of a reference: set for <see cref="ClipBoxRole.Subtract"/>.
 		/// </summary>
 		internal const ushort SubtractBit = 0x8000;
-		private const int IndexMask = 0x7FFF;
+		internal const int IndexMask = 0x7FFF;
 
 		/// <summary>
 		/// No references: the light is not clipped.

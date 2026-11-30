@@ -4,6 +4,72 @@ Known issues and ideas not scheduled for a release yet. Newest first.
 
 ## Issues
 
+### Vulkan: one early frame draws without the visible light buffer
+
+- **Seen:** 2026-11-27, Xiaomi 15C (Vulkan), every run of the Android profiling player, with the old and the compact
+  index upload alike: once, early in the run, "Vulkan: Shader requires a compute buffer `_FulumaVisibleSpotLights`, but
+  none provided. Skipping draw calls to avoid crashing."
+- **Effect:** that frame's light draws are skipped (no crash). Likely a draw recorded before the culler's buffer
+  exists (it is created on the first upload with visible lights). Not investigated.
+
+### Per-GPU targeting asset (device filter list) for `GpuBufferType.Auto`
+
+- **Asked:** 2026-11-27, by the user, while designing constant buffers (`docs/dev/GpuBufferTypes.md`).
+- **Idea (user):** a generic, optional asset in the spirit of Unity's `VulkanDeviceFilterLists` /
+  `D3D12DeviceFilterLists`: rules that match devices and pick a value, for explicit control over what `Auto` resolves to.
+  Without the asset, `Auto` keeps URP's per-platform rule. Stripping reads it to keep the variants its rules can pick.
+- **Unity's lists (reference):**
+  - They are ScriptableObjects in Player Settings (`PlayerSettings.Android.androidVulkanDeviceFilterListAsset`,
+    `d3D12DeviceFilterListAsset`, `webGPUDeviceFilterListAsset`), with allow, deny and graphics-jobs-mode lists.
+  - Vulkan entries: vendor, device (GPU) name, brand, product, Android OS version, Vulkan API version, driver version
+    strings.
+  - D3D12 entries: vendor, device name, device type, and driver version / feature level / graphics memory / processor
+    count, each with a comparator.
+  - They exist from Unity 6000.x only (not in 6000.0 or 2022.3) and drive engine choices only, so Fuluma needs its
+    own.
+- **Matching inputs (what `SystemInfo` gives, examples from the test devices):**
+  - Graphics API (`graphicsDeviceType`): an enum mask.
+  - Vendor (`graphicsDeviceVendor`: "ARM", "Qualcomm", "NVIDIA"): regex. `graphicsDeviceVendorID` is reliable on
+    desktop only, often 0 on mobile GLES.
+  - GPU name (`graphicsDeviceName`: "Mali-G52 MC2", "Adreno (TM) 320", "NVIDIA GeForce RTX 3060"): regex. The main key.
+  - API and driver string (`graphicsDeviceVersion`: "OpenGL ES 3.0 V@127.0 AU@ (GIT@…)", "OpenGL ES 3.2
+    v1.r49p1-03bet0…"): regex. This covers API versions and crude driver matches. A numeric driver comparator needs a
+    parser per vendor (Adreno `V@N`, Mali `rNpN`, Vulkan's packed version): later, only if needed.
+  - Device (`deviceModel`: "samsung SGH-M919"): regex for brand and model.
+  - OS (`operatingSystem`: "Android OS 10 / API-29 …"): Android API level with a comparator.
+  - Shader level (`graphicsShaderLevel` 35/45/50), graphics and system memory (MB): comparators. Mainly for tiering
+    low-end devices.
+  - All set fields of a rule must match (AND); rules are ordered; the first match wins. No match: the platform rule.
+- **Shape:**
+  - A generic runtime core: device description (captured from `SystemInfo`, or built in tests), filter, matching, an
+    ordered `DeviceFilterList<TValue>` base, and an inspector showing which rule the Editor's own GPU matches.
+  - Fuluma's concrete list: `GpuBufferType` per rule. Later maybe a window size cap (a device with a buggy 64 KB path)
+    or other settings.
+  - Stripping, per compiler platform: a rule whose API mask excludes that platform's API can't apply there; a rule
+    without an API mask applies everywhere. Variants of values no rule can reach on a platform are stripped.
+- **Referenced per feature (user, 2026-11-27):** a field on `FulumaRenderFeature`, next to `gpuBufferType`. It ships
+  with the renderer asset, and Automatic stripping already visits every feature. Null means URP's platform rule.
+- **Easing per-renderer assignment** (the cost of the per-feature choice: a project with several renderers or quality
+  levels assigns it several times):
+  1. **An overview in Project Settings > Fuluma:** a table of every `FulumaRenderFeature` on every renderer of every
+     quality level's pipeline (and the default one), with its list field editable in place, plus "Assign to all". The
+     data stays per feature (it ships); only the editing is central. Built on `StoreFeatureLookup`'s scan. Stripping
+     moves to a sub-page beside it.
+  2. **A consistency hint in the feature inspector:** "2 of 3 Fuluma features in this project use another device filter
+     list", with buttons "Use this list on all" and "Show all" (opens 1).
+  3. **Offer on assignment:** setting the field when other features have a different value (or none) asks once whether
+     to apply it to all of them.
+  4. **A build check:** a preprocess-build warning when the features of the pipelines in the build disagree. Not an
+     error: different lists per renderer may be intended.
+  5. Not relied on: Unity's Preset Manager default presets and script default references. They may not apply to
+     features URP creates with `ScriptableObject.CreateInstance` (unverified).
+  - Decided (user, 2026-11-27): 1 and 2, **low priority**, built only after the device filtering itself is done (the
+    overview also fits the light store and other per-feature settings later). 3 and 4 only if needed.
+- **Open:**
+  - Where the generic core lives: a runtime assembly in ShaderWorks (it has Editor assemblies only), or its own
+    package.
+  - Whether a rule can also deny a device (the feature then disables itself).
+
 ### OpenGL ES 3.x: light data through constant buffers (after 0.1.0)
 
 - **Found:** 2026-11-23, on both Mali phones (G52, G77; OpenGL ES 3.2): the drivers report no structured buffers for

@@ -23,6 +23,10 @@ boxes of its own store, each as Keep or Subtract (`ClipBoxReference`).
   (destroyed or unloaded), on a code reload, and on every Editor play-mode switch. Components register again by
   themselves after a release; lights and boxes added from code must be added again.
 
+> [!IMPORTANT]
+> **Handles die on release.** After a release, every handle issued before is dead: `Contains` returns false and the
+> other calls return false or do nothing. Lights and boxes added from code must be added again.
+
 ## Properties
 
 The asset has no settings. Its inspector shows read-only readouts while the store is allocated:
@@ -52,6 +56,12 @@ The asset has no settings. Its inspector shows read-only readouts while the stor
 | `ClearSpotLights()`, `ClearClipBoxes()`, `Clear()`                                | Removes every light, every box, or both; the memory stays allocated.                |
 | `SpotLightCount`, `StaticSpotLightCount`, `DynamicSpotLightCount`, `ClipBoxCount` | Counts.                                                                             |
 | `MaxClipBoxes`, `MaxClipBoxesPerLight`                                            | 32767 boxes per store, 4 per light.                                                 |
+
+> [!IMPORTANT]
+> **Main thread only.** Call the store's API from the main thread.
+
+> [!NOTE]
+> **Limits.** Up to 32767 clip boxes per store and four per light.
 
 A component owning lights it adds from code (OnEnable runs again after an Editor play-mode switch, so the lights
 come back after a store release):
@@ -114,11 +124,3 @@ fuluma.OverrideStore = levelStore; // The feature now draws this store.
 fuluma.OverrideStore = null;  // Back to LightStore.Default.
 Object.Destroy(levelStore);   // Releases its native memory.
 ```
-
-## Notes
-
-- **Main thread only.** Call the store's API from the main thread.
-- **Handles die on release.** After a release (see Overview), every handle issued before is dead: `Contains`
-  returns false and the other calls return false or do nothing. Lights and boxes added from code must be added
-  again.
-- **Limits.** Up to 32767 clip boxes per store and four per light.

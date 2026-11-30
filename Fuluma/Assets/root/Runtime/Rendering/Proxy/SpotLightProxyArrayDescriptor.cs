@@ -1,5 +1,6 @@
 ﻿using System;
 using Saesentsessis.Fuluma.Core;
+using Saesentsessis.Rendering.Buffers;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
 using UnityEngine;

@@ -6,6 +6,7 @@ using NUnit.Framework;
 using Saesentsessis.Fuluma.Core;
 using Saesentsessis.Fuluma.Data;
 using Saesentsessis.Fuluma.Tests.Editor.Utils;
+using Saesentsessis.Rendering.Buffers;
 using Unity.Collections;
 using Unity.Mathematics;
 using UnityEngine;

@@ -99,6 +99,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		private SpotLightProxyArrayDescriptor _previousDescriptor;
 		private LightBufferTiming _previousTiming;
 		private bool _previousUseSceneDepth;
+		private GpuBufferType _previousGpuBufferType;
+		private bool _previousSmallConstantWindow;
 		private UniversalRendererData _rendererData;
 		private bool _depthSettingsReplaced;
 		private bool _previousDepthTexture;
@@ -161,6 +163,35 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 
 			_previousUseSceneDepth = Feature.UseSceneDepth;
 			Feature.UseSceneDepth = true;
+
+			// FULUMA_GPU_BUFFER_TYPE (Auto, PreferStructured, Constant, ConstantSmall: 16 KB windows) runs every render test
+			// through one GPU buffer type; unset, the renderer asset's setting.
+			_previousGpuBufferType = Feature.GpuBufferType;
+			_previousSmallConstantWindow = Feature.ForceSmallConstantWindow;
+			UseGpuBufferType(ForcedGpuBufferType(out var smallWindow), smallWindow);
+		}
+
+		/// <summary>
+		/// The GPU buffer type <c>FULUMA_GPU_BUFFER_TYPE</c> asks for, else the feature's own.
+		/// </summary>
+		private GpuBufferType ForcedGpuBufferType(out bool smallWindow)
+		{
+			var forced = System.Environment.GetEnvironmentVariable("FULUMA_GPU_BUFFER_TYPE");
+			smallWindow = forced == "ConstantSmall";
+			if (smallWindow)
+				return GpuBufferType.Constant;
+
+			return System.Enum.TryParse(forced, out GpuBufferType type) ? type : Feature.GpuBufferType;
+		}
+
+		/// <summary>
+		/// The GPU buffer type until <see cref="Dispose"/> (recreates the feature's pass when it changes); with
+		/// <paramref name="smallConstantWindow"/>, constant buffers bind 16 KB windows even where 64 KB fit.
+		/// </summary>
+		public void UseGpuBufferType(GpuBufferType type, bool smallConstantWindow = false)
+		{
+			Feature.GpuBufferType = type;
+			Feature.ForceSmallConstantWindow = smallConstantWindow;
 		}
 
 		public FulumaRenderFeature Feature { get; }
@@ -453,6 +484,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			}
 
 			_asset.msaaSampleCount = _previousMsaa;
+			Feature.ForceSmallConstantWindow = _previousSmallConstantWindow;
+			Feature.GpuBufferType = _previousGpuBufferType;
 
 			if (_descriptorReplaced)
 				SetFeatureDescriptor(_previousDescriptor);

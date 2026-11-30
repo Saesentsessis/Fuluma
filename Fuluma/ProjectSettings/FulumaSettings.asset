@@ -41,4 +41,5 @@ MonoBehaviour:
     - schemaId: spotLight
       groupId: distanceFalloff
       valueIds: []
+    customOverrides: []
     exclusions: []

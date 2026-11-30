@@ -723,11 +723,16 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			TestContext.WriteLine($"BENCHMARK culling {count} lights ({scene}), single thread: {Percentiles(samples)} " +
 			                      $"({Median(samples) * 1e6 / count:F1} ns per light)");
 
-			// Main-thread cost of uploading the visible indices (SetData), when there is a graphics device.
+			// Main-thread cost of uploading the visible indices (compacting them, then SetData), when there is a graphics
+			// device. Complete again first: an upload compacts once per Complete.
 			if (GpuRequirement.HasGraphicsDevice == false)
 				return;
 
-			samples = TimeMilliseconds(_culler.Upload, warmUp: 1);
+			samples = TimeMilliseconds(() =>
+			{
+				_culler.Complete(MaxLights);
+				_culler.Upload();
+			}, warmUp: 1);
 			TestContext.WriteLine($"BENCHMARK upload of {_culler.Visible} visible indices ({SystemInfo.graphicsDeviceType}): " +
 			                      $"{Percentiles(samples)}");
 		}

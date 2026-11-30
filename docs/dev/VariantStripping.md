@@ -32,6 +32,7 @@ Stripping only affects player builds (and asset bundle builds, see Limits); the 
 | Near fade (inside pass only) | the feature's flag |
 | Clip class | Clip Boxes on: all six; off: none |
 | Wide cones, phase, falloff, point lamp | the feature's settings |
+| GPU buffer type | Per compiler platform (since 2026-11-29): what `GpuBufferTypes.Reachable` gives for the feature's setting on each of the platform's graphics APIs (union; D3D11 and D3D12 share `D3D` before 6000.7), from the spec-only table `GpuBufferApiSupport` (design: ShaderWorks' `docs/dev/PerPlatformStripping.md`, section 4). No platform or no mapped API: everything the setting can pick anywhere. |
 | Light buffer `_FULUMA_CHECKERBOARD` | Depth Aware with scene depth: on; else off. Kept even at scale 1 (user's choice). |
 
 Inactive features count only with Count Inactive Features. Features are those of every renderer of the URP assets the
@@ -84,8 +85,11 @@ unrecognized variants, keep and exclusion semantics including groups a pass lack
 renames through former ids, JSON round trip, the Burst count against a managed enumeration.
 
 Fuluma (`FulumaShaderStrippingTests`): each schema equals its shader's local keywords both ways (catches a keyword added
-to a shader but not the schema), per-pass counts (1440 / 4 variants, one per pass with one value per group), and the
-patterns a feature keeps.
+to a shader but not the schema), per-pass counts (4320 / 14 variants, one per pass with one value per group), and the
+patterns a feature keeps. `GpuBufferStrippingTests`: the reachable variants per API and setting (the design's table),
+this machine's pick against the table, the source's pattern per platform (Direct3D 11 / 12 and their union, OpenGL ES,
+WebGL), the feature walk, and the Custom-mode build check (`FulumaBufferTypeBuildCheck`: warnings per API, per-API
+overrides, nothing in Automatic).
 
 ## Limits and follow-ups
 

@@ -118,6 +118,25 @@ the camera is near or inside of, which this view has few of.
 
 Henyey-Greenstein is the only scattering option with a noticeable cost; drawing after the skybox costs nothing.
 
+## OpenGL ES (constant buffers)
+
+Measured 2026-11-28 with Fuluma 0.3.0 in development, Unity 6000.7.0b4: the same scene, settings and method as the
+mobile runs above, with an OpenGL ES player and a Vulkan player of the same build. On OpenGL ES, **GPU Buffer Type**
+Auto picks constant buffers (64 KB windows on both phones); on Vulkan, structured buffers. GPU active cycles per frame:
+
+| Scenario                        | Mali-G52, OpenGL ES | Mali-G52, Vulkan | Mali-G77, OpenGL ES | Mali-G77, Vulkan |
+|---------------------------------|:-------------------:|:----------------:|:-------------------:|:----------------:|
+| Full resolution                 |       40.0 M        |      41.3 M      |        9.5 M        |      8.95 M      |
+| Clip boxes (rooms and cut-outs) |       41.1 M        |      40.6 M      |        9.6 M        |      9.05 M      |
+| Light buffer scale 0.25         |       12.1 M        |      11.1 M      |       3.55 M        |      3.50 M      |
+
+The two APIs are within −3% to +9% of each other; this compares whole APIs and drivers, not only the buffer type.
+No errors, and the pictures match the Vulkan ones.
+
+**CPU** (measured 2026-11-30): with constant buffers, each camera gathers its visible lights' data into the buffers
+and uploads it on the main thread: 0.13–0.20 ms on the Mali-G52 phone and 0.08–0.12 ms on the Mali-G77 phone with 433
+visible lights (with or without clip boxes), 0.24–0.28 ms and 0.17–0.19 ms with 1759.
+
 ## Desktop GPU (RTX 3060)
 
 16,384 lights at native 4K.

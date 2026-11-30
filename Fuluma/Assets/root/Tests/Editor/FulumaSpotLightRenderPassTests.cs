@@ -662,6 +662,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				serialized.FindProperty("lightIntensity").floatValue = float.NaN;
 				serialized.FindProperty("nearPlaneFadeDistance").floatValue = -1f;
 				serialized.FindProperty("dynamicBufferCount").intValue = 9;
+				serialized.FindProperty("gpuBufferType").intValue = 7;
 				serialized.FindProperty("maxSpotLights").intValue = -5;
 				serialized.FindProperty("clipBoxPieceLimit").intValue = 1;
 				serialized.FindProperty("lightBufferScale").floatValue = float.PositiveInfinity;
@@ -676,6 +677,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				Assert.AreEqual(1f, feature.LightIntensity);
 				Assert.AreEqual(0.001f, feature.NearPlaneFadeDistance);
 				Assert.AreEqual(SpotLightGpuMirror.MaximumRingLength, feature.DynamicBufferCount);
+				Assert.AreEqual(GpuBufferType.Auto, feature.GpuBufferType);
 				Assert.AreEqual(1, feature.MaxSpotLights);
 				Assert.AreEqual(FulumaSpotLightRenderPass.MinClipBoxPieces, feature.ClipBoxPieceLimit);
 				Assert.AreEqual(LightBufferScaling.Full, feature.LightBufferScale);
@@ -778,6 +780,66 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var after = RenderWithTiming(scene, LightBufferTiming.AfterOpaques, false);
 			var before = RenderWithTiming(scene, LightBufferTiming.BeforeOpaques, true);
 			AssertSamePicture(after, before, $"BEFORE OPAQUES {scale} {upsample} {lights}");
+		}
+
+		/// <summary>
+		/// The light buffer shader's second SubShader (shader model 3.5, for OpenGL ES 3.0: loads instead of gathers),
+		/// picked on this GPU by lowering the shader's LOD limit, draws the same picture as the first: the same texels, in
+		/// the same order. Scales: 0.5 and 0.2 gather in the downsample (one and several gathers per pixel), 0.75 loads in
+		/// both SubShaders; the wall's edge sends the depth-aware composite down its weighted path.
+		/// </summary>
+		[Test]
+		public void Render_LightBufferWithoutGathers_MatchesTheGatherSubShader([Values(0.5f, 0.2f, 0.75f)] float scale,
+			[Values(LightBufferUpsample.DepthAware, LightBufferUpsample.Bilinear)] LightBufferUpsample upsample)
+		{
+			const int loadsLod = 100;
+
+			using var scene = CreateTimingScene(scale, upsample, LightBufferLights.All);
+			var shader = Shader.Find(DownsampledLightBuffer.ShaderName);
+			Assert.AreEqual(2, ShaderUtil.GetShaderData(shader).SubshaderCount, "A gather SubShader and a load SubShader.");
+
+			var gathers = RenderWithTiming(scene, LightBufferTiming.AfterOpaques, false);
+			LightContribution loads;
+			var previousLod = shader.maximumLOD;
+			try
+			{
+				shader.maximumLOD = loadsLod;
+				loads = RenderWithTiming(scene, LightBufferTiming.AfterOpaques, false);
+			}
+			finally
+			{
+				shader.maximumLOD = previousLod;
+			}
+
+			var worst = 0f;
+			for (var y = 0; y < TimingSceneSize; y++)
+			for (var x = 0; x < TimingSceneSize; x++)
+			{
+				var a = gathers.Pixel(x, y);
+				var b = loads.Pixel(x, y);
+				worst = math.max(worst, math.max(math.abs(a.r - b.r), math.max(math.abs(a.g - b.g), math.abs(a.b - b.b))));
+			}
+
+			Assert.Greater(gathers.MaxLuminance, 0f, "The test scene should glow.");
+			Assert.LessOrEqual(worst, 1e-4f, $"Loads should read what gathers read ({scale}, {upsample}).");
+		}
+
+		/// <summary>
+		/// The glow in the camera color's format (what a device without float render targets gets) instead of the packed
+		/// float format: the same picture, give or take the format's precision.
+		/// </summary>
+		[Test]
+		public void Render_LightBufferInTheCameraFormat_MatchesTheFloatBuffer(
+			[Values(LightBufferUpsample.DepthAware, LightBufferUpsample.Bilinear)] LightBufferUpsample upsample)
+		{
+			using var scene = CreateTimingScene(0.5f, upsample, LightBufferLights.All);
+			var floatBuffer = RenderWithTiming(scene, LightBufferTiming.AfterOpaques, false);
+
+			scene.Feature.SpotLightRenderPass.LightBuffer.UseCameraFormat = true;
+			var cameraFormat = RenderWithTiming(scene, LightBufferTiming.AfterOpaques, false);
+			Assert.IsTrue(scene.Feature.SpotLightRenderPass.LightBuffer.UseCameraFormat, "The same pass drew both.");
+
+			AssertSamePicture(floatBuffer, cameraFormat, $"CAMERA FORMAT {upsample}");
 		}
 
 		[TestCase(true, CopyDepthMode.ForcePrepass, DepthPrimingMode.Disabled, TestName = "Render_LightBufferTimingAuto_UsesTheForcedPrepass")]
@@ -1199,7 +1261,12 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				scene.AddLight(new Vector3(0f, -2.5f, 6f), Quaternion.LookRotation(Vector3.up), data, references);
 
 				var glow = scene.RenderLightContribution(() =>
-					Assert.AreEqual(dynamic, scene.Feature.SpotLightRenderPass.Mirror.ClipBoxesFromRing));
+				{
+					// Only a structured-buffer mirror has box buffers; the constant path builds a table per camera.
+					var mirror = scene.Feature.SpotLightRenderPass.Mirror;
+					if (mirror.ConstantBuffers == false)
+						Assert.AreEqual(dynamic, mirror.ClipBoxesFromRing);
+				});
 				Assert.AreEqual(0, glow.BadPixelCount);
 				return glow;
 			}
@@ -1231,7 +1298,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			{
 				var pass = scene.Feature.SpotLightRenderPass;
 				Assert.IsFalse(pass.LastRecordedClipBoxes, "No boxes: the plain variant.");
-				Assert.IsNotNull(pass.Mirror.ClipBoxes, "The box buffers exist with the mirror.");
+				if (pass.Mirror.ConstantBuffers == false)
+					Assert.IsNotNull(pass.Mirror.ClipBoxes, "The box buffers exist with the mirror.");
 			});
 
 			// Boxes exist, but the feature doesn't use them.
