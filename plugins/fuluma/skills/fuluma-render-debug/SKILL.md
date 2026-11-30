@@ -46,7 +46,10 @@ Ask (or infer from what the user said) before digging:
 
 | Message (abridged) | Meaning | Fix to propose |
 |---|---|---|
-| "FulumaSpotLightRenderPass could not be initialized: it needs compute shaders and structured buffers (SSBOs) in vertex shaders." | The GPU/API has no structured buffers in the vertex stage. Typical: OpenGL ES 3.x on Mali (the driver allows 0 vertex storage blocks). Fuluma draws nothing there. | Use Vulkan on Android (Player Settings > Graphics APIs: Vulkan first, or Vulkan only). OpenGL ES support is planned, not available. |
+| "FulumaSpotLightRenderPass could not be initialized: it needs GPU instancing, which Unity doesn't support on this device (SystemInfo.supportsInstancing)." | The device or graphics API has no GPU instancing (rare: some emulators, virtual machines and software renderers). Fuluma draws nothing there. | Nothing to set in Fuluma: use another graphics API on that device (Vulkan on Android), or accept that it shows no fake lights. |
+| "FulumaSpotLightRenderPass could not be initialized: this device supports no GPU buffer type that GPU Buffer Type X allows (structured buffers need N in vertex shaders, it has M; constant buffers: ...)." | With GPU Buffer Type (`gpuBufferType`) **Constant**: the device can't bind constant buffers at an offset with a 16 KB window. With Auto or Prefer Structured (both fall back to the other type): the device has neither enough vertex structured buffers (5) nor such constant buffers. The numbers in the message say which. | Constant: set GPU Buffer Type to **Auto** (the default). Auto already: the device can't run Fuluma; try another graphics API on it. |
+| "N fake spot lights were not drawn: with constant buffers, a camera's visible lights can use X distinct clip boxes at most, and they used Y. ..." | Constant-buffer path only (GPU Buffer Type Constant, or Auto on OpenGL ES 3, OpenGL Core, WebGL, Switch): per camera, the boxes the visible lights reference must fit one table (341 boxes with 16 KB windows, 1,365 with 64 KB). Lights whose boxes don't fit are skipped, never drawn without their boxes. | Share boxes between lights (one keep box per room for all its lights), use fewer boxes per light, or structured buffers where the device has them. Limits: `FakeLightClipBox.md`. |
+| "A camera rendered without the intermediate depth texture the light buffer expected (Compatibility Mode); from now on URP's depth texture is requested for every camera. Please report the camera's settings." | URP Compatibility Mode only, with a downsampled light buffer: a camera rendered straight to the backbuffer although Fuluma expected an intermediate depth texture. Fuluma recovers by itself: that camera skips its light-buffer lights for that one frame, and every camera pays for URP's depth copy from then on. | No fix needed to see lights. Ask for the camera's settings (HDR, MSAA, render scale, post-processing, camera stack) and suggest reporting them on the package's GitHub issues: it is a case Fuluma doesn't predict yet. |
 | "The fake spot lights need a spot light shader (Hidden/Fuluma/Analytical/SpotLight); no lights are drawn." | The feature's Spot Light Shader field is empty (a build flow or script cleared it). | Assign the shader; the Editor refills empty fields when the feature is created, so re-adding the feature also works. |
 | "The downsampled light buffer needs the shader 'Hidden/Fuluma/LightBuffer'; drawing at full resolution." | Light Buffer Shader field empty. | Assign it; until then lights draw at full resolution (slower, not missing). |
 | "Fake spot lights need URP's depth texture here (...); enable 'Depth Texture' in the URP asset." | No depth input attachment on this platform, or MSAA with a light buffer: the lights need `_CameraDepthTexture`. | Enable Depth Texture on the URP asset, or turn MSAA off. |
@@ -58,9 +61,11 @@ Ask (or infer from what the user said) before digging:
 
 Walk the chain in this order; stop at the first break and report it.
 
-1. **URP and RenderGraph.** Fuluma draws only in URP with RenderGraph. Check that the active quality level uses a URP
-   asset (`QualitySettings.asset` per level, else `GraphicsSettings.asset`), and that URP's Compatibility Mode
-   (render graph disabled) is off: the feature draws nothing there.
+1. **URP.** Fuluma draws only in URP. Check that the active quality level uses a URP asset (`QualitySettings.asset`
+   per level, else `GraphicsSettings.asset`). Both URP paths work: RenderGraph and, where Unity still has it,
+   Compatibility Mode (render graph disabled; Unity 2022.3 always, 6000.0 to 6000.3 when enabled). Check the package
+   version against the Unity version first: the minimum is Unity 2022.3.20f1 since Fuluma 0.2.0 (0.1.x needed 6000.3
+   and drew nothing in Compatibility Mode); `README.md` has the table of verified versions and platforms.
 2. **The feature is on the renderer that is actually used.** The camera renders with its URP asset's renderer at the
    camera's renderer index (`m_RendererIndex`, -1 = the asset's default). That renderer must list a
    `FulumaRenderFeature` with `m_Active: 1`. **Each quality level** can use a different URP asset: a feature added to
@@ -72,8 +77,12 @@ Walk the chain in this order; stop at the first break and report it.
    the store the code passed.
 4. **Camera filter.** The feature draws for a camera only if `camera.cullingMask & cameraLayers != 0` (Camera Layers
    on the feature; Everything by default). Preview cameras (inspector previews) never draw fake lights.
-5. **GPU and shaders.** See the first two rows of the message table. On Android, a device or a build forced to OpenGL
-   ES shows nothing and logs the SSBO message.
+5. **GPU and shaders.** See the "could not be initialized" and missing-shader rows of the message table. OpenGL ES 3,
+   WebGL 2 and OpenGL Core work since Fuluma 0.3.0 through constant buffers; on older versions Fuluma drew nothing on
+   OpenGL ES drivers without vertex storage buffers (most Mali phones). On 0.3.0 or newer, nothing on such a device
+   means no GPU instancing or a GPU Buffer Type that rules out its only buffer type (both logged), or a build that
+   stripped the variants that device needs (Step 7). `ActiveGpuBufferType` on the feature (from code) tells which type
+   a device ended up with: `None` means the pass wasn't created.
 6. **Intensity.** Light Intensity on the feature, the light's Intensity and its color alpha (an extra 0–1 multiplier)
    all multiply; any of them at 0 makes lights invisible.
 
@@ -143,13 +152,23 @@ Walk the chain in this order; stop at the first break and report it.
     variants those features need. Compare every `denied` value and every `exclusions` entry with the features'
     settings (fidelity flags, scattering options). See [references/unity-yaml.md](references/unity-yaml.md).
   - **Exclusions** (both modes) strip every variant with all the picked values, even ones the features use.
-  - **Settings changed from a script at runtime** (Scattering options, most fidelity features): Automatic mode keeps
-    only what the features use at build time. Keep the runtime setups through a shader variant collection on that
-    page, or Custom mode. Light Buffer Scale is safe to change at runtime.
+  - **Settings changed from a script at runtime** (Scattering options, most fidelity features, GPU Buffer Type):
+    Automatic mode keeps only what the features use at build time. Keep the runtime setups through a shader variant
+    collection on that page, or Custom mode. Light Buffer Scale is safe to change at runtime.
+
+  The GPU buffer type variants (structured / constant buffers, 16 or 64 KB windows) are stripped **per graphics API**
+  (0.3.0 and newer): each API keeps only the types its devices can pick under the feature's GPU Buffer Type
+  (structured alone on Direct3D 12 and Metal, constant alone on WebGL and OpenGL Core, both where devices differ, such
+  as OpenGL ES and Vulkan). A Custom selection that strips a type some device of an API can pick makes the build warn:
+  "Custom shader variant stripping removes the ... spot light variants for ... on ..., but ... can draw with them on
+  some ... devices". Treat that warning as the cause when only some devices of one API draw wrong or nothing.
 
   Evidence: each build logs `[Shader Stripping] ... kept N of M variants of <shader> (<mode>)` per shader and writes
   `Logs/ShaderStripping/<id>.json` listing what was kept and why.
-- **OpenGL ES** (Android): not supported on drivers without vertex SSBOs (Step 2). Vulkan works.
+- **OpenGL ES / WebGL** (0.3.0 and newer): draws through constant buffers. Differences from Vulkan or Direct3D worth
+  knowing: the clip box limit per camera (Step 2), and URP's own limits on OpenGL ES 3.0 devices (no float render
+  targets: Fuluma falls back by itself). On Fuluma 0.2.x and older, OpenGL ES drivers without vertex storage buffers
+  draw nothing: update the package, or use Vulkan.
 - **Different quality level** in the build than in the Editor: Step 3.2.
 - **Linked lights frozen in the build:** Editor Only sync mode (Step 4).
 

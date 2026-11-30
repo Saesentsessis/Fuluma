@@ -1,0 +1,12 @@
+11-29 18:42:07.311  8121  8150 I Unity   : SystemInfo CPU = ARM64 FP ASIMD AES, Cores = 8, Memory = 3742mb
+11-29 18:42:07.311  8121  8150 I Unity   : SystemInfo ARM big.LITTLE configuration: 2 big (mask: 0xc0), 6 little (mask: 0x3f)
+11-29 18:42:07.312  8121  8150 I Unity   : ApplicationInfo com.studio.depot version 0.9.4 build 3c1f0a2e
+11-29 18:42:07.398  8121  8150 I Unity   : Built from '6000.3/staging' branch, Version '6000.3.4f1', Build type 'Release', Scripting Backend 'il2cpp', CPU 'arm64-v8a', Stripping 'Enabled'
+11-29 18:42:07.702  8121  8150 I Unity   : Company Name: Studio
+11-29 18:42:07.702  8121  8150 I Unity   : Product Name: Depot
+11-29 18:42:07.951  8121  8150 D Unity   : GfxDevice: creating device client; kGfxThreadingModeThreaded
+11-29 18:42:08.020  8121  8150 D Unity   : Renderer: Mali-G52
+11-29 18:42:08.020  8121  8150 D Unity   : Vendor:   ARM
+11-29 18:42:08.020  8121  8150 D Unity   : Version:  OpenGL ES 3.2 v1.r26p0-01eac0.c1a71ccca2acf211eb87c5db5322f569
+11-29 18:42:08.020  8121  8150 D Unity   : GLES:     3
+11-29 18:42:09.433  8121  8150 I Unity   : Loaded scene 'Depot'

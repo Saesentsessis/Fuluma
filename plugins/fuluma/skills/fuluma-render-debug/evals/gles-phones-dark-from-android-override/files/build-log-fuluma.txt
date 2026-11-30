@@ -1,0 +1,6 @@
+[Fuluma] Custom shader variant stripping removes the 16 KB constant buffer and 64 KB constant buffer spot light variants for Android on Vulkan, but Assets/Settings/URP-Renderer.asset > Fuluma Render Feature can draw with them on some Vulkan devices; such a device would draw with another variant (wrong or no glow). Keep them in Project Settings > Fuluma (Shader Variant Stripping), or use Automatic.
+[Fuluma] Custom shader variant stripping removes the 16 KB constant buffer and 64 KB constant buffer spot light variants for Android on OpenGLES3, but Assets/Settings/URP-Renderer.asset > Fuluma Render Feature can draw with them on some OpenGLES3 devices; such a device would draw with another variant (wrong or no glow). Keep them in Project Settings > Fuluma (Shader Variant Stripping), or use Automatic.
+[Shader Stripping] Fuluma: kept 40 of 10368 variants of Hidden/Fuluma/Analytical/SpotLight (Custom)
+[Shader Stripping] Fuluma: kept 20 of 20 variants of Hidden/Fuluma/LightBuffer (Custom)
+[Shader Stripping] Fuluma: report written to Logs/ShaderStripping/com.saesentsessis.fuluma.json
+Build completed with a result of 'Succeeded' in 286 seconds (286044 ms)
