@@ -23,7 +23,29 @@ public static class FulumaProfilingBuild
 	private const string AndroidPlayerPath = "Builds/Profiling/Fuluma.apk";
 	private const string AndroidApplicationId = "com.saesentsessis.fuluma.profiling";
 	private const string AndroidGlesPlayerPath = "Builds/Profiling/Fuluma_gles.apk";
+	private const string AndroidVulkanPlayerPath = "Builds/Profiling/Fuluma_vulkan.apk";
 	private const string FulumaSettingsTypeName = "Saesentsessis.Fuluma.Editor.Build.FulumaProjectSettings, Saesentsessis.Fuluma.Editor";
+	private const string FulumaKeywordsTypeName = "Saesentsessis.Fuluma.Editor.Build.FulumaShaderKeywords, Saesentsessis.Fuluma.Editor";
+
+	/// <summary>
+	/// Command-line switch: keep only the spot light variants of the matrix scripts' pinned settings (no clip boxes, wide
+	/// cones off, isotropic, range-scaled falloff, no glare, structured buffers) with every depth source, near fade on and
+	/// off and both qualities, instead of every variant. A build in minutes rather than most of an hour; switches outside
+	/// those settings then draw nothing.
+	/// </summary>
+	private const string MatrixVariantsArgument = "-fulumaMatrixVariants";
+
+	/// <summary>
+	/// Spot light keyword groups (ids in FulumaShaderKeywords) and the value indices <see cref="MatrixVariantsArgument"/>
+	/// keeps; every other value of these groups is denied.
+	/// </summary>
+	private static readonly (string group, int keep)[] MatrixVariants =
+	{
+		("clipClass", 0), ("wideConePrecision", 0), ("scatteringPhase", 0), ("distanceFalloff", 0), ("lampGlare", 0),
+		("gpuBufferType", 0)
+	};
+
+	private static bool _matrixVariants;
 
 	/// <summary>
 	/// Adds a <see cref="FlyCamera"/> to the scene's main camera if it has none, and saves the scene.
@@ -122,7 +144,16 @@ public static class FulumaProfilingBuild
 	/// restored afterwards.
 	/// </summary>
 	[MenuItem("Tools/Fuluma/Profiling/Build Android Player (OpenGL ES 3)")]
-	public static bool BuildAndroidGlesPlayer()
+	public static bool BuildAndroidGlesPlayer() => BuildAndroidPlayerWithApi(GraphicsDeviceType.OpenGLES3, AndroidGlesPlayerPath);
+
+	/// <summary>
+	/// Like <see cref="BuildAndroidPlayer"/> with Vulkan as the only graphics API, at
+	/// <c>Builds/Profiling/Fuluma_vulkan.apk</c>: half the shader variants to compile, for Vulkan-only measurements.
+	/// </summary>
+	[MenuItem("Tools/Fuluma/Profiling/Build Android Player (Vulkan)")]
+	public static bool BuildAndroidVulkanPlayer() => BuildAndroidPlayerWithApi(GraphicsDeviceType.Vulkan, AndroidVulkanPlayerPath);
+
+	private static bool BuildAndroidPlayerWithApi(GraphicsDeviceType api, string path)
 	{
 		var android = NamedBuildTarget.Android;
 		var useDefaultApis = PlayerSettings.GetUseDefaultGraphicsAPIs(BuildTarget.Android);
@@ -132,10 +163,10 @@ public static class FulumaProfilingBuild
 			PlayerSettings.SetScriptingBackend(android, ScriptingImplementation.IL2CPP);
 			PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARM64;
 			PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.Android, false);
-			PlayerSettings.SetGraphicsAPIs(BuildTarget.Android, new[] { GraphicsDeviceType.OpenGLES3 });
+			PlayerSettings.SetGraphicsAPIs(BuildTarget.Android, new[] { api });
 			if (PlayerSettings.GetApplicationIdentifier(android) is var id && (string.IsNullOrEmpty(id) || id.StartsWith("com.DefaultCompany")))
 				PlayerSettings.SetApplicationIdentifier(android, AndroidApplicationId);
-			return Build(AndroidGlesPlayerPath, BuildTarget.Android, BuildTargetGroup.Android);
+			return Build(path, BuildTarget.Android, BuildTargetGroup.Android);
 		}
 		finally
 		{
@@ -162,14 +193,23 @@ public static class FulumaProfilingBuild
 		// development tool reaches them by reflection and never saves them.
 		var stripping = GetFulumaStrippingSettings();
 		var mode = stripping.Mode;
+		var schema = (ShaderKeywordSchema)Type.GetType(FulumaKeywordsTypeName, true)!
+			.GetField("SpotLight", BindingFlags.Public | BindingFlags.Static)!.GetValue(null);
+		var changed = new System.Collections.Generic.List<(int group, int value)>();
 		BuildReport report;
 		try
 		{
 			stripping.Mode = StrippingMode.Custom;
+			if (_matrixVariants)
+				DenyAllBut(stripping, schema, changed);
+
 			report = BuildPipeline.BuildPlayer(options);
 		}
 		finally
 		{
+			foreach (var (deniedGroup, deniedValue) in changed)
+				stripping.SetDenied(schema, deniedGroup, deniedValue, false);
+
 			stripping.Mode = mode;
 		}
 
@@ -190,6 +230,8 @@ public static class FulumaProfilingBuild
 
 	public static void BuildAndroidGlesFromCommandLine() => RunFromCommandLine(BuildAndroidGlesPlayer);
 
+	public static void BuildAndroidVulkanFromCommandLine() => RunFromCommandLine(BuildAndroidVulkanPlayer);
+
 	public static void BuildFromCommandLine() => RunFromCommandLine(BuildPlayer);
 
 	private static void RunFromCommandLine(Func<bool> build)
@@ -197,6 +239,7 @@ public static class FulumaProfilingBuild
 		var succeeded = false;
 		try
 		{
+			_matrixVariants = Array.IndexOf(Environment.GetCommandLineArgs(), MatrixVariantsArgument) >= 0;
 			succeeded = build();
 		}
 		catch (Exception exception)
@@ -205,6 +248,32 @@ public static class FulumaProfilingBuild
 		}
 
 		EditorApplication.Exit(succeeded ? 0 : 1);
+	}
+
+	/// <summary>
+	/// Denies every value of <see cref="MatrixVariants"/>' groups but the kept one, recording what it changed so the
+	/// caller can undo it (the settings are the project's, never saved by this tool).
+	/// </summary>
+	private static void DenyAllBut(ShaderStrippingSettings stripping, ShaderKeywordSchema schema,
+		System.Collections.Generic.List<(int group, int value)> changed)
+	{
+		foreach (var (groupId, keep) in MatrixVariants)
+		{
+			var group = schema.IndexOf(groupId);
+			if (group < 0)
+				throw new InvalidOperationException($"No keyword group '{groupId}' in {schema.Id}.");
+
+			for (var value = 0; value < schema.Groups[group].Count; value++)
+			{
+				if (value == keep || stripping.IsDenied(schema, group, value))
+					continue;
+
+				stripping.SetDenied(schema, group, value, true);
+				changed.Add((group, value));
+			}
+		}
+
+		Debug.Log($"[Fuluma] Profiling build keeps only the matrix variants ({changed.Count} values denied).");
 	}
 
 	private static ShaderStrippingSettings GetFulumaStrippingSettings()

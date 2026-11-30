@@ -3,6 +3,7 @@ using System.Text;
 using Saesentsessis.Fuluma.Core;
 using Saesentsessis.Fuluma.Data;
 using Saesentsessis.Fuluma.Profiling;
+using Saesentsessis.Fuluma.Rendering.Proxy;
 using Saesentsessis.Fuluma.Rendering.URP;
 using Unity.Burst;
 using Unity.Collections;
@@ -251,6 +252,15 @@ namespace Saesentsessis.Fuluma.Tests
 		/// </summary>
 		public const string MsaaArgument = "-fulumaMsaa";
 
+		/// <summary>
+		/// Player command-line switch followed by a LOD index n: the feature draws with the built-in LODs' meshes and
+		/// screen sizes, LODs from n on <see cref="SpotLightQuality.Fast"/> (0: every light Fast; 3 or more: all Accurate).
+		/// </summary>
+		public const string FastFromLodArgument = "-fulumaFastFromLod";
+
+		private SpotLightProxyArrayDescriptor _qualityDescriptor;
+		private SpotLightProxyArrayDescriptor _descriptorBeforeQuality;
+
 		private void Start()
 		{
 			_feature = FindFeature();
@@ -351,6 +361,31 @@ namespace Saesentsessis.Fuluma.Tests
 			if (TryGetArgumentValue(arguments, EventArgument, out var eventText)
 			    && System.Enum.TryParse(eventText, true, out RenderPassEvent renderPassEvent))
 				_feature.RenderPassEvent = renderPassEvent;
+
+			if (TryGetArgumentValue(arguments, FastFromLodArgument, out var fastText) && int.TryParse(fastText, out var fastFromLod))
+				UseFastFromLod(fastFromLod);
+		}
+
+		/// <summary>
+		/// The built-in LODs (SpotLightProxyArrayData.CreateDefault), Fast from <paramref name="firstFastLod"/> on. The
+		/// descriptor's LOD list is private: filled through its serialized form.
+		/// </summary>
+		private void UseFastFromLod(int firstFastLod)
+		{
+			string Lod(int index, float screenSize, string bands) =>
+				$"{{\"bandResolutions\":[{bands}],\"screenSize\":{screenSize.ToString(System.Globalization.CultureInfo.InvariantCulture)},\"quality\":{(index >= firstFastLod ? 1 : 0)}}}";
+
+			_qualityDescriptor = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();
+			JsonUtility.FromJsonOverwrite($"{{\"lods\":[{Lod(0, 0.25f, "16,12,9,7,4")},{Lod(1, 0.08f, "12,9,7,4")},{Lod(2, 0f, "10,7,4")}]}}",
+				_qualityDescriptor);
+
+			_descriptorBeforeQuality = _feature.SpotLightDescriptor;
+			_feature.SpotLightDescriptor = _qualityDescriptor;
+
+			var qualities = new StringBuilder();
+			foreach (var lod in _qualityDescriptor.Lods)
+				qualities.Append(lod.Quality).Append(' ');
+			UnityEngine.Debug.Log($"[FulumaStats] LOD qualities: {qualities}");
 		}
 
 		private static bool TryGetArgumentValue(string[] arguments, string name, out string value)
@@ -372,6 +407,14 @@ namespace Saesentsessis.Fuluma.Tests
 		{
 			_moveJob.Complete();
 			RemoveLights();
+
+			if (_qualityDescriptor != null)
+			{
+				if (_feature != null)
+					_feature.SpotLightDescriptor = _descriptorBeforeQuality;
+
+				Destroy(_qualityDescriptor);
+			}
 		}
 
 		private void Update()

@@ -84,10 +84,12 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 			var count = math.clamp(math.min(data.Length, maxLodCount), 1, SpotLightProxyArrayDescriptor.MaxLodCount);
 			var lods = new BuiltLod[count];
 			var screenSizes = new float[count];
+			var qualities = new SpotLightQuality[count];
 
 			for (var lod = 0; lod < count; lod++)
 			{
 				lods[lod] = BuildLod(data, lod);
+				qualities[lod] = data.GetQuality(lod);
 
 				// Non-increasing, so culling can count the thresholds a light falls below.
 				screenSizes[lod] = math.max(0f, data.GetScreenSize(lod));
@@ -99,7 +101,7 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 			for (var lod = 0; lod < count; lod++)
 				shapes[lod] = lods[lod].Shape;
 
-			return new SpotLightProxyLods(CreateMesh(lods), shapes, screenSizes);
+			return new SpotLightProxyLods(CreateMesh(lods), shapes, screenSizes, qualities);
 		}
 
 		/// <summary>

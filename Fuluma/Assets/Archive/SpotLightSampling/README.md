@@ -91,3 +91,23 @@ Measured against phi-GL3 (RTX 3060, D3D12; 4K stress test with frozen lights, Ns
 Why it was dropped: about 2% on this GPU, for slightly worse accuracy and an unpublished derivation. On NVIDIA the
 divisions and roots it adds queue on the same slow XU pipe as the trig it removes. Not measured on mobile (Mali has
 hardware atan assist), where the balance may differ.
+
+## One-sample prototypes (investigation 2026-11-30, archived after `SpotLightQuality.Fast` shipped)
+
+`FulumaSpotLightOneSamplePrototypes.hlsl` holds the prototype fragment programs of `docs/dev/CheapSpotLight.md`
+(sections 3-5), picked by global keywords in a dev-project copy of the spot light shader. They were written against the
+package's forward pass at commit `5c22651`; the dev shader, dump tool, render test and stress switch
+(`-fulumaCheapPrototype`) were deleted, git history has them. All share the one-sample model: one sample at the
+airlight-angle midpoint, times a closed-form average of the angular falloff (A(x)).
+
+| Keyword | What it did | Fragment instr. (default 505) | GPU, 64 overlapping lights (default 1.54 ms) | Outcome |
+|---|---|---|---|---|
+| `FULUMA_CHEAP_ONE_SEGMENT` | The 3-point quadrature on one segment, no split at the inner cone. | 235 | 1.18 ms | Dropped: −9% from outside (the inner cone's kink inside one segment). |
+| `FULUMA_CHEAP_ONE_SAMPLE` | Exact capped-cone ends, one sample + profile. | 226 | 1.02 ms | Superseded by `PROXY_ENDS` (same accuracy, cheaper ends). |
+| `FULUMA_CHEAP_ONE_SAMPLE_ENDS` | `ONE_SAMPLE` with an end-aware profile (quadratic through the falloff at both ends) where the ray starts inside the cone or the depth cuts it. | 257 | 1.04 ms | Rejected: fixes inside views (8.5%) and walls (2%), but switches models where the depth cut meets the range cap: a visible curved seam. |
+| `FULUMA_CHEAP_PROXY_ENDS` | One ray end from the proxy fragment, the other from the cone's roots and the range sphere, no validity tests. | 153 | 0.86 ms | Folded into `LEAN`. |
+| `FULUMA_CHEAP_LEAN` | `PROXY_ENDS` + perspective terms from the vertex stage + an `atan2` for y ≥ 0. | 142 | 0.77 ms | **Shipped** as `SpotLightQuality.Fast` (`_FULUMA_ONE_SAMPLE`), with the coarse-LOD entry fix and every feature. |
+| `FULUMA_CHEAP_MIXED` | `LEAN` outside; one 3-point segment in the camera-inside pass. | 142 / 169 | 0.80 ms | Dropped (user): ~12% brightness jump when a light changes pass. |
+
+The empty `FLOOR` fragment (fixed cost of rasterization and blending: 0.71 ms of the default's 1.54 ms) was measured and
+deleted; its numbers are in the write-up.

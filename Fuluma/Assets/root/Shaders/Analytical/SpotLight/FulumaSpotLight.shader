@@ -5,7 +5,8 @@
 // Layout follows URP's Lit shader:
 //   FulumaSpotLightInput.hlsl        GPU data layouts, material constants, scene depth access
 //   FulumaSpotLightStorage.hlsl      where a drawn light's data and clip boxes come from, per GPU buffer type
-//   FulumaSpotLightScattering.hlsl   in-scattering: inverse-square falloff, Gauss-Legendre quadrature per segment
+//   FulumaSpotLightScattering.hlsl   in-scattering: inverse-square falloff, Gauss-Legendre quadrature per segment, or
+//                                    one sample per ray (_FULUMA_ONE_SAMPLE, SpotLightQuality.Fast)
 //   FulumaSpotLightForwardPass.hlsl  vertex/fragment programs
 //   ../ShaderLibrary/Intersections.hlsl  ray vs. sphere-capped cone (shared by analytical lights)
 //   ../ShaderLibrary/ClipBoxes.hlsl      clip box intervals along the ray (clip box variants only)
@@ -81,6 +82,12 @@ Shader "Hidden/Fuluma/Analytical/SpotLight"
             #pragma multi_compile_local _ _FULUMA_FALLOFF_UNITY
             #pragma multi_compile_local _ _FULUMA_POINT_LAMP
 
+            // Shading quality of the drawn LOD (SpotLightProxyDescriptor.Quality): Fast = one sample per ray.
+            #pragma multi_compile_local _ _FULUMA_ONE_SAMPLE
+
+            // The one-sample variant's ray ends differ per pass (back faces here).
+            #define FULUMA_INSIDE_PASS
+
             #include "FulumaSpotLightInput.hlsl"
             #include "FulumaSpotLightForwardPass.hlsl"
             ENDHLSL
@@ -126,6 +133,9 @@ Shader "Hidden/Fuluma/Analytical/SpotLight"
             #pragma multi_compile_local _ _FULUMA_PHASE_HG
             #pragma multi_compile_local _ _FULUMA_FALLOFF_UNITY
             #pragma multi_compile_local _ _FULUMA_POINT_LAMP
+
+            // Shading quality of the drawn LOD (SpotLightProxyDescriptor.Quality): Fast = one sample per ray.
+            #pragma multi_compile_local _ _FULUMA_ONE_SAMPLE
 
             #include "FulumaSpotLightInput.hlsl"
             #include "FulumaSpotLightForwardPass.hlsl"

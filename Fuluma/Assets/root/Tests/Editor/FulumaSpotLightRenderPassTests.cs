@@ -317,7 +317,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			float orthographicSize = 0f, System.Func<RenderScene, ClipBoxReference[]> clipBoxes = null,
 			System.Func<Vector3, bool> inRegion = null, int clipBoxPieceLimit = FulumaSpotLightRenderPass.MinClipBoxPieces,
 			bool forceGeneralClipVariant = false, float innerAngle = 30f, float outerAngle = 60f, bool wideConePrecision = false,
-			LightModel model = default, float featureIntensity = 1f)
+			LightModel model = default, float featureIntensity = 1f, float meanTolerance = float.PositiveInfinity)
 		{
 			const int size = 48;
 			using var scene = new RenderScene(size: size);
@@ -391,6 +391,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			TestContext.WriteLine($"ACCURACY light ({lx}, {ly}, {lz}) fov {fieldOfView}: {compared} pixels, " +
 			                      $"worst {worst:P1}, mean {(compared > 0 ? errorSum / compared : 0f):P1}");
 			Assert.Greater(compared, 5, "Too few glowing pixels to compare.");
+			Assert.Less(errorSum / compared, meanTolerance, "Mean relative error over the compared pixels.");
 		}
 
 		/// <summary>
@@ -451,6 +452,14 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		/// The feature's light model settings for a brute-force comparison; default: today's model (isotropic,
 		/// range-scaled, no glare).
 		/// </summary>
+		private static ClipBoxReference[] AddClipBoxes(RenderScene scene, (Matrix4x4 placement, ClipBoxData box, ClipBoxRole role)[] boxes)
+		{
+			var references = new ClipBoxReference[boxes.Length];
+			for (var i = 0; i < boxes.Length; i++)
+				references[i] = new ClipBoxReference(scene.AddClipBox(boxes[i].placement, boxes[i].box), boxes[i].role);
+			return references;
+		}
+
 		private readonly struct LightModel
 		{
 			public readonly ScatteringPhase Phase;
@@ -1664,6 +1673,255 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		{
 			CompareWithBruteForce(lx, ly, lz, dx, dy, dz, 60f, tolerance: 0.08f,
 				model: new LightModel(phase, anisotropy, falloff, glare), featureIntensity: featureIntensity);
+		}
+
+		// ---------- Spot light quality ----------
+
+		/// <summary>
+		/// A descriptor with the built-in LODs' bands and screen sizes, every LOD drawn with <paramref name="quality"/>.
+		/// </summary>
+		private static SpotLightProxyArrayDescriptor BuiltInLodsWith(SpotLightQuality quality)
+		{
+			var descriptor = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();
+			descriptor.SetLods(new[]
+			{
+				new SpotLightProxyDescriptor(0.25f, quality, 16, 12, 9, 7, 4),
+				new SpotLightProxyDescriptor(0.08f, quality, 12, 9, 7, 4),
+				new SpotLightProxyDescriptor(0f, quality, 10, 7, 4)
+			});
+			return descriptor;
+		}
+
+		/// <summary>
+		/// Fast (one sample per ray) against the brute-force integral, with every LOD Fast; checks that the Fast variant
+		/// drew. Fast trades accuracy for speed, so the tolerances are its measured errors with some margin: per pixel and
+		/// over the compared pixels (mean).
+		/// </summary>
+		private static void CompareFastWithBruteForce(float lx, float ly, float lz, float dx, float dy, float dz,
+			float fieldOfView, float tolerance, float meanTolerance, SpotLightProxyArrayDescriptor descriptor = null,
+			float orthographicSize = 0f, System.Func<RenderScene, ClipBoxReference[]> clipBoxes = null,
+			System.Func<Vector3, bool> inRegion = null, bool forceGeneralClipVariant = false, float innerAngle = 30f,
+			float outerAngle = 60f, bool wideConePrecision = false, LightModel model = default, float featureIntensity = 1f)
+		{
+			var ownDescriptor = descriptor == null;
+			descriptor ??= BuiltInLodsWith(SpotLightQuality.Fast);
+
+			try
+			{
+				CompareWithBruteForce(lx, ly, lz, dx, dy, dz, fieldOfView, tolerance, descriptor,
+					pass =>
+					{
+						Assert.AreEqual(SpotLightQuality.Fast, pass.LodQuality(pass.LodCount - 1), "The test descriptor wasn't applied.");
+						var anyFast = false;
+						for (var clipClass = 0; clipClass < SpotLightClipClassJob.ClassCount; clipClass++)
+						{
+							var material = pass.StaticMaterial(SpotLightQuality.Fast, clipClass);
+							anyFast |= material != null && material.IsKeywordEnabled("_FULUMA_ONE_SAMPLE");
+						}
+
+						Assert.IsTrue(anyFast, "No Fast material drew.");
+					},
+					orthographicSize, clipBoxes, inRegion, FulumaSpotLightRenderPass.MinClipBoxPieces, forceGeneralClipVariant,
+					innerAngle, outerAngle, wideConePrecision, model, featureIntensity, meanTolerance);
+			}
+			finally
+			{
+				if (ownDescriptor)
+					Object.DestroyImmediate(descriptor);
+			}
+		}
+
+		// The views of Render_MatchesBruteForceIntegral. Tolerances (per pixel, mean) sit a little above the measured errors
+		// (2026-11-30, worst / mean): side 8.2 / 3.5%, along 11.3 / 5.1%, inside 26.3 / 23.2% (dimmer: the ray starts
+		// inside the cone, not on it), far 10.2 / 3.6%.
+		[TestCase(-3f, 0f, 6f, 1f, 0f, 0f, 60f, 0.12f, 0.05f)]          // side view across the beam
+		[TestCase(0f, 0.8f, 2.9f, 0f, -0.42f, 0.9f, 60f, 0.15f, 0.07f)] // along the beam, 25 degrees off axis
+		[TestCase(0f, 0f, -2f, 0f, 0f, 1f, 60f, 0.30f, 0.26f)]          // camera inside the cone
+		[TestCase(-3f, 0f, 20f, 1f, 0f, 0f, 25f, 0.14f, 0.05f)]         // camera far outside, zoomed in
+		public void Render_Fast_MatchesBruteForceIntegral(float lx, float ly, float lz, float dx, float dy, float dz,
+			float fieldOfView, float tolerance, float meanTolerance)
+		{
+			CompareFastWithBruteForce(lx, ly, lz, dx, dy, dz, fieldOfView, tolerance, meanTolerance);
+		}
+
+		// Drawn through the coarsest LOD: the ray's entry comes from the cone, not the inflated proxy.
+		[TestCase(-3f, 0f, 6f, 1f, 0f, 0f)]
+		[TestCase(-3f, 0f, 20f, 1f, 0f, 0f, 25f)]
+		[TestCase(2f, -3f, 12f, -0.3f, 1f, 0.2f, 40f)]
+		public void Render_FastCoarsestLod_MatchesBruteForceIntegral(float lx, float ly, float lz, float dx, float dy, float dz,
+			float fieldOfView = 60f)
+		{
+			var descriptor = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();
+			descriptor.SetLods(new[]
+			{
+				new SpotLightProxyDescriptor(float.MaxValue, SpotLightQuality.Fast, 16, 12, 9, 7, 4),
+				new SpotLightProxyDescriptor(0f, SpotLightQuality.Fast, 3)
+			});
+
+			try
+			{
+				// Measured: worst 8.2-10.2%, mean 3.5-3.9% (as with the finest LOD).
+				CompareFastWithBruteForce(lx, ly, lz, dx, dy, dz, fieldOfView, 0.14f, 0.06f, descriptor);
+			}
+			finally
+			{
+				Object.DestroyImmediate(descriptor);
+			}
+		}
+
+		[TestCase(-3f, 0f, 6f, 1f, 0f, 0f, 4f)]
+		[TestCase(0f, -2f, 3f, 0.2f, 1f, 0.6f, 6f)]
+		public void Render_FastOrthographic_MatchesBruteForceIntegral(float lx, float ly, float lz, float dx, float dy, float dz,
+			float orthographicSize)
+		{
+			// Measured: worst 8.6-9.0%, mean 3.6-4.6%.
+			CompareFastWithBruteForce(lx, ly, lz, dx, dy, dz, 60f, 0.13f, 0.06f, orthographicSize: orthographicSize);
+		}
+
+		// The views of Render_WideConePrecision_MatchesBruteForceIntegral. Measured: worst 6.5-38%, mean 6.2-25%: rays
+		// through a wide cone mostly end on its range cap, not its side, where the one-sample profile is too dim.
+		[TestCase(0f, 0f, 11f, 0f, 0f, -1f, 170f)]
+		[TestCase(0f, 0f, 11f, 0f, 0f, -1f, 179.8f)]
+		[TestCase(0f, 0f, 4f, 0f, 0f, 1f, 170f)]
+		[TestCase(0f, 0f, 4f, 0f, 0f, 1f, 179.8f)]
+		[TestCase(0.5f, -2f, 5f, 0.2f, 1f, -0.3f, 179.8f)]
+		[TestCase(0f, -3f, 6f, 0f, 1f, 0f, 179.8f)]
+		[TestCase(0f, 0f, -1f, 0f, 0f, 1f, 179.8f)]
+		public void Render_FastWideConePrecision_MatchesBruteForceIntegral(float lx, float ly, float lz, float dx, float dy,
+			float dz, float outerAngle)
+		{
+			CompareFastWithBruteForce(lx, ly, lz, dx, dy, dz, 60f, 0.42f, 0.28f, innerAngle: outerAngle - 20f,
+				outerAngle: outerAngle, wideConePrecision: true);
+		}
+
+		// The cases of Render_LightModelVariant_MatchesBruteForceIntegral, with tolerances (per pixel, mean) a little above
+		// the measured errors. Facing the lamp, Henyey-Greenstein's phase peaks inside the ray, where one sample misses it.
+		[TestCase(ScatteringPhase.HenyeyGreenstein, 0.7f, DistanceFalloff.RangeScaled, LampGlare.None, -3f, 0f, 6f, 1f, 0f, 0f, 4f, 0.13f, 0.06f)]          // 8.9 / 3.7%
+		[TestCase(ScatteringPhase.HenyeyGreenstein, 0.7f, DistanceFalloff.RangeScaled, LampGlare.None, 0f, 0.8f, 2.9f, 0f, -0.42f, 0.9f, 4f, 0.15f, 0.07f)] // 10.5 / 4.4%
+		[TestCase(ScatteringPhase.HenyeyGreenstein, 0.7f, DistanceFalloff.RangeScaled, LampGlare.None, 0.6f, 0.3f, 7f, -0.15f, -0.05f, -1f, 1f, 0.38f, 0.19f)] // 33.5 / 15.7%
+		[TestCase(ScatteringPhase.Isotropic, 0.7f, DistanceFalloff.Unity, LampGlare.None, -3f, 0f, 6f, 1f, 0f, 0f, 1f, 0.18f, 0.07f)]                    // 13.8 / 4.3%
+		[TestCase(ScatteringPhase.Isotropic, 0.7f, DistanceFalloff.Unity, LampGlare.None, 0f, 0.8f, 2.9f, 0f, -0.42f, 0.9f, 1f, 0.27f, 0.16f)]           // 22.3 / 12.6%
+		[TestCase(ScatteringPhase.Isotropic, 0.7f, DistanceFalloff.RangeScaled, LampGlare.Point, -3f, 0f, 6f, 1f, 0f, 0f, 1f, 0.12f, 0.06f)]             // 8.3 / 3.6%
+		[TestCase(ScatteringPhase.HenyeyGreenstein, 0.7f, DistanceFalloff.Unity, LampGlare.Point, 0.6f, 0.3f, 7f, -0.15f, -0.05f, -1f, 1f, 0.47f, 0.30f)] // 42.6 / 25.9%
+		public void Render_FastLightModelVariant_MatchesBruteForceIntegral(ScatteringPhase phase, float anisotropy,
+			DistanceFalloff falloff, LampGlare glare, float lx, float ly, float lz, float dx, float dy, float dz,
+			float featureIntensity, float tolerance, float meanTolerance)
+		{
+			CompareFastWithBruteForce(lx, ly, lz, dx, dy, dz, 60f, tolerance, meanTolerance,
+				model: new LightModel(phase, anisotropy, falloff, glare), featureIntensity: featureIntensity);
+		}
+
+		// The setups of Render_ClipBoxes_MatchBruteForceIntegral: one sample per piece of the region. A piece that ends on
+		// a box face breaks the one-sample profile's assumption (the angular falloff is 0 at both ends), so glow next to a
+		// face is too dim. Tolerances (per pixel, mean) a little above the measured errors (worst / mean).
+		[TestCase("KeepLowerPart", 0.40f, 0.07f)]     // 35.2 / 4.8%
+		[TestCase("SubtractMiddle", 0.50f, 0.11f)]    // 45.7 / 8.6%
+		[TestCase("LShapedRoom", 0.12f, 0.04f)]       // 8.5 / 2.4%
+		[TestCase("KeepMinusCutOut", 0.55f, 0.13f)]   // 50.4 / 10.4%
+		[TestCase("CutOutThenKeep", 0.55f, 0.13f)]    // 50.4 / 10.4%
+		[TestCase("CutOutOutsideRoom", 0.40f, 0.07f)] // 35.2 / 4.8%
+		[TestCase("TwoRoomsApart", 0.60f, 0.46f)]     // 55.8 / 42.8%
+		[TestCase("TwoCutOuts", 0.42f, 0.10f)]        // 37.7 / 7.4%
+		[TestCase("RoomTwoPillars", 0.50f, 0.15f)]    // 45.1 / 12.4%
+		public void Render_FastClipBoxes_MatchBruteForceIntegral(string setup, float tolerance, float meanTolerance)
+		{
+			var boxes = ClipBoxSetup(setup);
+			CompareFastWithBruteForce(0f, -2.5f, 6f, 0f, 1f, 0f, 60f, tolerance, meanTolerance,
+				clipBoxes: scene => AddClipBoxes(scene, boxes), inRegion: point => InClipRegion(boxes, point));
+		}
+
+		[TestCase("KeepLowerPart", 0.05f, 0.03f)]     // 2.1 / 1.0%
+		[TestCase("KeepMinusCutOut", 0.54f, 0.15f)]   // 49.3 / 12.6%
+		[TestCase("TwoCutOuts", 0.10f, 0.04f)]        // 6.2 / 2.7%
+		[TestCase("RoomTwoPillars", 0.50f, 0.13f)]    // 44.9 / 10.9%
+		public void Render_FastClipBoxesOrthographic_MatchBruteForceIntegral(string setup, float tolerance, float meanTolerance)
+		{
+			var boxes = ClipBoxSetup(setup);
+			CompareFastWithBruteForce(0f, -2.5f, 6f, 0f, 1f, 0f, 60f, tolerance, meanTolerance, orthographicSize: 4f,
+				clipBoxes: scene => AddClipBoxes(scene, boxes), inRegion: point => InClipRegion(boxes, point));
+		}
+
+		// The general variant integrates the same pieces as the dedicated ones: the same errors.
+		[TestCase("KeepLowerPart", 0.40f, 0.07f)]
+		[TestCase("KeepMinusCutOut", 0.55f, 0.13f)]
+		[TestCase("TwoCutOuts", 0.42f, 0.10f)]
+		public void Render_FastGeneralClipVariant_MatchesBruteForceIntegral(string setup, float tolerance, float meanTolerance)
+		{
+			var boxes = ClipBoxSetup(setup);
+			CompareFastWithBruteForce(0f, -2.5f, 6f, 0f, 1f, 0f, 60f, tolerance, meanTolerance,
+				clipBoxes: scene => AddClipBoxes(scene, boxes), inRegion: point => InClipRegion(boxes, point),
+				forceGeneralClipVariant: true);
+		}
+
+		/// <summary>
+		/// LOD 0 Accurate, LOD 1 Fast: a far light draws with LOD 1's Fast material and a near one with LOD 0's Accurate
+		/// one, and together they match the sum of the single-quality renders.
+		/// </summary>
+		[Test]
+		public void Render_MixedQualities_DrawEachLodWithItsQuality()
+		{
+			const int size = 64;
+			var mixed = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();
+			mixed.SetLods(new[]
+			{
+				new SpotLightProxyDescriptor(1.0f, SpotLightQuality.Accurate, 16, 12, 9, 7, 4),
+				new SpotLightProxyDescriptor(0f, SpotLightQuality.Fast, 10, 7, 4)
+			});
+			var accurate = BuiltInLodsWith(SpotLightQuality.Accurate);
+			var fast = BuiltInLodsWith(SpotLightQuality.Fast);
+
+			try
+			{
+				LightContribution Render(SpotLightProxyArrayDescriptor descriptor, bool near, bool far,
+					System.Action<FulumaSpotLightRenderPass> check = null)
+				{
+					using var scene = new RenderScene(size: size);
+					scene.UseProxyDescriptor(descriptor);
+					if (near)
+						scene.AddLight(new Vector3(-3f, 0f, 6f), Quaternion.LookRotation(Vector3.right));
+					if (far)
+						scene.AddLight(new Vector3(2f, 1f, 25f), Quaternion.LookRotation(new Vector3(-0.3f, 1f, 0.2f)));
+
+					return scene.RenderLightContribution(() => check?.Invoke(scene.Feature.SpotLightRenderPass));
+				}
+
+				var both = Render(mixed, true, true, pass =>
+				{
+					Assert.AreEqual(SpotLightQuality.Accurate, pass.LodQuality(0));
+					Assert.AreEqual(SpotLightQuality.Fast, pass.LodQuality(1));
+					TestContext.WriteLine($"LOD 0: {pass.Culler.OutsideDraw(LightTransformMode.Static, 0).length}, " +
+					                      $"LOD 1: {pass.Culler.OutsideDraw(LightTransformMode.Static, 1).length}, " +
+					                      $"inside: {pass.Culler.InsideDraw(LightTransformMode.Static, out _).length}");
+					Assert.AreEqual(1, pass.Culler.OutsideDraw(LightTransformMode.Static, 0).length, "The near light should use LOD 0.");
+					Assert.AreEqual(1, pass.Culler.OutsideDraw(LightTransformMode.Static, 1).length, "The far light should use LOD 1.");
+					Assert.IsFalse(pass.StaticMaterial(SpotLightQuality.Accurate, 0).IsKeywordEnabled("_FULUMA_ONE_SAMPLE"));
+					Assert.IsTrue(pass.StaticMaterial(SpotLightQuality.Fast, 0).IsKeywordEnabled("_FULUMA_ONE_SAMPLE"));
+				});
+				var nearAccurate = Render(accurate, true, false);
+				var farFast = Render(fast, false, true);
+				var nearFast = Render(fast, true, false);
+
+				var mismatch = 0;
+				var nearDiffers = 0;
+				for (var y = 0; y < size; y++)
+				for (var x = 0; x < size; x++)
+				{
+					var expected = nearAccurate.Pixel(x, y).g + farFast.Pixel(x, y).g;
+					if (math.abs(both.Pixel(x, y).g - expected) > 1e-3f + 1e-3f * expected)
+						mismatch++;
+					if (math.abs(nearAccurate.Pixel(x, y).g - nearFast.Pixel(x, y).g) > 0.01f)
+						nearDiffers++;
+				}
+
+				Assert.AreEqual(0, mismatch, "Pixels that differ from near (Accurate) + far (Fast).");
+				Assert.Greater(nearDiffers, 0, "Accurate and Fast renders of the near light should differ somewhere.");
+			}
+			finally
+			{
+				Object.DestroyImmediate(mixed);
+				Object.DestroyImmediate(accurate);
+				Object.DestroyImmediate(fast);
+			}
 		}
 
 		// ---------- Downsampled light buffer ----------
