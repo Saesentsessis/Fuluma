@@ -2,7 +2,7 @@
   "dependencies": {
     "com.saesentsessis.fuluma": "file:./../../../Fuluma/Assets/root",
     "com.saesentsessis.unity-shaderworks": "0.2.0",
-    "com.saesentsessis.unity-meshgen": "0.2.0",
+    "com.saesentsessis.unity-meshgen": "0.3.0",
     "com.unity.test-framework": "1.6.0",
     "com.unity.modules.imageconversion": "1.0.0",
     "com.unity.modules.imgui": "1.0.0",
