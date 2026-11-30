@@ -1,6 +1,7 @@
 using Saesentsessis.Fuluma.Data;
 using Saesentsessis.Fuluma.Editor.Drawing;
 using Saesentsessis.Fuluma.Rendering.Components;
+using Saesentsessis.Fuluma.Utils;
 using Unity.Mathematics;
 using UnityEditor;
 using UnityEngine;
@@ -11,7 +12,7 @@ using Unity.Scripting.LifecycleManagement;
 namespace Saesentsessis.Fuluma.Editor.Components
 {
 #if UNITY_6000_5_OR_NEWER
-	// Immutable: colors and directions.
+	// Immutable: handle directions.
 	[NoAutoStaticsCleanup]
 #endif
 	/// <summary>
@@ -25,10 +26,8 @@ namespace Saesentsessis.Fuluma.Editor.Components
 	{
 		private const float HandleSize = 0.04f;
 
-		// Unity's light gizmo color.
-		private static readonly Color LightColor = new(254f / 255f, 253f / 255f, 136f / 255f, 1f);
-		private static readonly Color UnselectedColor = new(LightColor.r, LightColor.g, LightColor.b, 0.35f);
-		private static readonly Color InnerColor = new(LightColor.r, LightColor.g, LightColor.b, 0.5f);
+		private const float UnselectedAlpha = 0.35f;
+		private const float InnerAlpha = 0.5f;
 
 		/// <summary>
 		/// Directions around the axis the angle handles sit at, in light space.
@@ -37,11 +36,30 @@ namespace Saesentsessis.Fuluma.Editor.Components
 
 		[DrawGizmo(GizmoType.NotInSelectionHierarchy | GizmoType.Pickable)]
 		private static void DrawUnselected(FakeSpotLight light, GizmoType type)
-			=> FulumaShapes.SpotLightGizmo(LightToWorld(light.transform), light.Data, UnselectedColor, InnerColor, drawInner: false);
+		{
+			var data = light.Data;
+			FulumaShapes.SpotLightGizmo(LightToWorld(light.transform), data, GizmoColor(data, UnselectedAlpha),
+				GizmoColor(data, InnerAlpha), drawInner: false);
+		}
 
 		[DrawGizmo(GizmoType.InSelectionHierarchy | GizmoType.Pickable)]
 		private static void DrawSelected(FakeSpotLight light, GizmoType type)
-			=> FulumaShapes.SpotLightGizmo(LightToWorld(light.transform), light.Data, LightColor, InnerColor, drawInner: true);
+		{
+			var data = light.Data;
+			FulumaShapes.SpotLightGizmo(LightToWorld(light.transform), data, GizmoColor(data, 1f),
+				GizmoColor(data, InnerAlpha), drawInner: true);
+		}
+
+		/// <summary>
+		/// The light's color at full brightness (visible for dark lights) with <paramref name="alpha"/> (the light's alpha
+		/// is its intensity multiplier, not opacity).
+		/// </summary>
+		private static Color GizmoColor(in SpotLightData data, float alpha)
+		{
+			Color color = data.Color;
+			color.a = alpha;
+			return ColorUtils.WithFullBrightness(color);
+		}
 
 		/// <summary>
 		/// A dot on the axis at the range; dragged along the axis.
@@ -99,7 +117,7 @@ namespace Saesentsessis.Fuluma.Editor.Components
 			var outerHalf = math.clamp(data.OuterAngleDegrees * 0.5f, 0f, SpotLightData.MaxOuterHalfAngleDegrees);
 			var innerHalf = math.clamp(data.InnerAngleDegrees * 0.5f, 0f, outerHalf);
 
-			using (new Handles.DrawingScope(LightColor, Matrix4x4.TRS(apex, rotation, Vector3.one)))
+			using (new Handles.DrawingScope(GizmoColor(data, 1f), Matrix4x4.TRS(apex, rotation, Vector3.one)))
 			{
 				EditorGUI.BeginChangeCheck();
 
