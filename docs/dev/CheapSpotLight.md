@@ -484,6 +484,7 @@ How it would fit:
 |---|---|
 | Base of the Fast variant | **`LEAN`**: one formula in both passes, no brightness jump at the pass switch. `MIXED` dropped. |
 | Granularity | **Per LOD.** Far lights (coarse LODs), which needn't look perfect, take the Fast path; close lights keep the accurate one. A per-feature toggle is the special case "Fast from LOD 0". |
+| Where the per-LOD quality lives | **A `SpotLightQuality` field on each LOD entry** (`SpotLightProxyDescriptor`, next to `screenSize` and `bandResolutions`; one integer per LOD as serialized), not one "Fast from LOD n" integer on the array descriptor. It takes a future `Cheapest` without a format change. |
 | Names | `SpotLightQuality { Accurate, Fast }`, keyword `_FULUMA_ONE_SAMPLE`. A cheaper value (e.g. `Cheapest`) may join the enum soon. |
 | Clip boxes | **Every shader supports every shaping option**, Fast included. The user plans more shaping options beyond clip boxes, and every light should support them. |
 | Light models | **Fast supports every light model**, no exceptions: Henyey-Greenstein, Unity falloff, point lamp. |
@@ -494,12 +495,13 @@ How it would fit:
 | Cleanup | Deferred: the prototype's `Resources` material, the `-fulumaCheapPrototype` stress-test switch, the prototype folder. Unused APK copies removed. |
 
 What these decisions imply for the implementation (not started):
-- **Per-LOD quality: where it lives is still open.** The pass already draws every LOD separately, so a per-LOD shader
-  choice costs a material set and no extra draw. Two options:
-  - a `SpotLightQuality` per LOD in `SpotLightProxyDescriptor`, with the built-in LODs all Accurate. This leaves room
-    for `Cheapest` per LOD later;
-  - a feature setting, "Fast from LOD n".
-  - Either way, the inside pass always uses LOD0, so the camera-inside lights get LOD0's quality.
+- **Per-LOD quality: a `SpotLightQuality` on each LOD entry** (decided). The pass already draws every LOD separately,
+  so the quality only picks that draw's material (with or without `_FULUMA_ONE_SAMPLE`) on the CPU: a material set per
+  quality, no extra draw, nothing on the GPU or in culling.
+  - The inside pass always uses LOD0, so the camera-inside lights get LOD0's quality.
+  - Still open:
+    - the built-in LODs' qualities (used when no descriptor is assigned): all Accurate, or Fast on the coarse ones?
+    - whether an odd order (an Accurate LOD after a Fast one) gets a validation warning or is simply allowed (harmless).
 - **Clip boxes in Fast:**
   - One sample per piece of the ray. Each piece costs about one `LEAN` sample (Δφ + A(x)).
   - A(x) assumes both ends of a piece lie on the cone, which is wrong at box faces, as at a depth cut (up to −33% next
