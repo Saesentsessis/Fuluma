@@ -20,18 +20,18 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		/// lights off).
 		/// </summary>
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
-		public static SpotLightVisibility Classify(float4 sphere, in SpotLightCullingData light, in SpotLightCullingCamera camera,
+		public static LightVisibility Classify(float4 sphere, in SpotLightCullingData light, in SpotLightCullingCamera camera,
 			out int lod, out bool large)
 		{
 			lod = 0;
 			large = false;
 
 			if (InFrustum(sphere, light, camera) == false)
-				return SpotLightVisibility.Culled;
+				return LightVisibility.Culled;
 
 			// Only visible lights need a LOD.
 			lod = SelectLod(sphere, camera, out large);
-			return CameraNearProxy(light, camera, lod) ? SpotLightVisibility.Inside : SpotLightVisibility.Outside;
+			return CameraNearProxy(light, camera, lod) ? LightVisibility.Inside : LightVisibility.Outside;
 		}
 
 		/// <summary>
@@ -39,12 +39,12 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		/// constants.
 		/// </summary>
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
-		public static SpotLightVisibility ClassifyLod0(float4 sphere, in SpotLightCullingData light, in SpotLightCullingCamera camera)
+		public static LightVisibility ClassifyLod0(float4 sphere, in SpotLightCullingData light, in SpotLightCullingCamera camera)
 		{
 			if (InFrustum(sphere, light, camera) == false)
-				return SpotLightVisibility.Culled;
+				return LightVisibility.Culled;
 
-			return CameraNearProxy(light, camera, 0) ? SpotLightVisibility.Inside : SpotLightVisibility.Outside;
+			return CameraNearProxy(light, camera, 0) ? LightVisibility.Inside : LightVisibility.Outside;
 		}
 
 		/// <summary>

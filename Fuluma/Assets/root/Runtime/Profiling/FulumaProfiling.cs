@@ -54,6 +54,11 @@ namespace Saesentsessis.Fuluma.Profiling
 		public const string CullingJobName = "Fuluma.SpotLights.CullingJob";
 
 		/// <summary>
+		/// Worker threads: the point light culling job, summed over every batch and thread.
+		/// </summary>
+		public const string PointCullingJobName = "Fuluma.PointLights.CullingJob";
+
+		/// <summary>
 		/// Main thread, per camera: waiting for the culling jobs when the draw executes.
 		/// </summary>
 		public const string CullingWaitName = "Fuluma.SpotLights.CullingWait";
@@ -93,6 +98,7 @@ namespace Saesentsessis.Fuluma.Profiling
 		internal static readonly ProfilerMarker CullingSchedule = new(ProfilerCategory.Render, CullingScheduleName);
 		internal static readonly ProfilerMarker MaterialBinding = new(ProfilerCategory.Render, MaterialBindingName);
 		internal static readonly ProfilerMarker CullingJob = new(ProfilerCategory.Render, CullingJobName);
+		internal static readonly ProfilerMarker PointCullingJob = new(ProfilerCategory.Render, PointCullingJobName);
 		internal static readonly ProfilerMarker CullingWait = new(ProfilerCategory.Render, CullingWaitName);
 		internal static readonly ProfilerMarker CullingUpload = new(ProfilerCategory.Render, CullingUploadName);
 

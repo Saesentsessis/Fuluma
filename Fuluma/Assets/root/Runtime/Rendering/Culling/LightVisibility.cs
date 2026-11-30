@@ -1,9 +1,9 @@
 namespace Saesentsessis.Fuluma.Rendering.Culling
 {
 	/// <summary>
-	/// What <see cref="SpotLightCullingJob"/> decides for one light.
+	/// What culling decides for one light, of any type (<see cref="SpotLightCullingJob"/>, <see cref="PointLightCullingJob"/>).
 	/// </summary>
-	internal enum SpotLightVisibility : byte
+	internal enum LightVisibility : byte
 	{
 		/// <summary>
 		/// No part of the light's volume is in the frustum: not drawn.

@@ -76,7 +76,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			for (var i = start; i < start + count; i++)
 			{
 				var visibility = SpotLightCullingMath.ClassifyLod0(spheres[i], lights[i], Camera);
-				var isOutside = visibility == SpotLightVisibility.Outside;
+				var isOutside = visibility == LightVisibility.Outside;
 
 				// The same for every light of the camera, so the branch is predictable.
 				var isLarge = splitLarge && SpotLightCullingMath.IsLarge(spheres[i], Camera);
@@ -85,7 +85,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 				inside[insideCount] = (uint)i;
 				outside[outsideCount] = (uint)i;
 				large[largeCount] = (uint)i;
-				insideCount += visibility == SpotLightVisibility.Inside ? 1 : 0;
+				insideCount += visibility == LightVisibility.Inside ? 1 : 0;
 				outsideCount += isOutside && isLarge == false ? 1 : 0;
 				largeCount += isOutside && isLarge ? 1 : 0;
 			}

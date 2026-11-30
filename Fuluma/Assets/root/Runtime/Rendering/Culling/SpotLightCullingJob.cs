@@ -104,9 +104,9 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 				// Culled lights are written to bucket 0 too, but its count doesn't move on. The large offset is 0 unless
 				// the camera splits large lights off.
 				var outsideBucket = 1 + lod + math.select(0, largeOffset, large);
-				var bucket = visibility == SpotLightVisibility.Outside ? outsideBucket : InsideBucket;
+				var bucket = visibility == LightVisibility.Outside ? outsideBucket : InsideBucket;
 				lists[bucket * BatchSize + counts[bucket]] = (uint)i;
-				counts[bucket] += visibility == SpotLightVisibility.Culled ? 0 : 1;
+				counts[bucket] += visibility == LightVisibility.Culled ? 0 : 1;
 			}
 
 			for (var b = 0; b < bucketCount; b++)
