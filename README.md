@@ -447,7 +447,7 @@ that Unity version's URP doesn't offer the render path to renderer features.
 | Android, OpenGL ES 3.2 (Mali-G52, Mali-G77)   | Verified |
 | Android, OpenGL ES 3.0, 3.1                   | Expected |
 | Web, WebGPU (Chrome on Windows, Unity 6000.0) | Verified |
-| Web, WebGL 2                                  | Untested |
+| Web, WebGL 2 (Chromium, Unity 6000.0)         | Verified |
 | Desktop, OpenGL Core                          | Untested |
 | iOS and macOS, Metal                          | Untested |
 | Consoles                                      | Untested |
@@ -515,7 +515,7 @@ Or manually add the scoped registry to your `Packages/manifest.json`:
 ```json
 {
   "dependencies": {
-    "com.saesentsessis.fuluma": "0.2.0"
+    "com.saesentsessis.fuluma": "0.3.0"
   },
   "scopedRegistries": [
     {
@@ -535,7 +535,7 @@ Unity MeshGen and ShaderWorks).
 ### Method 2: Unity package installer
 
 1. Download the latest `.unitypackage` from [GitHub Releases page](https://github.com/Saesentsessis/Fuluma/releases).
-   - _Direct Link:_ [Fuluma-Installer.unitypackage](https://github.com/Saesentsessis/Fuluma/releases/download/0.2.0/Fuluma-Installer.unitypackage)
+   - _Direct Link:_ [Fuluma-Installer.unitypackage](https://github.com/Saesentsessis/Fuluma/releases/download/0.3.0/Fuluma-Installer.unitypackage)
 2. Import the downloaded package into your Unity project.
 3. The installer will automatically configure OpenUPM in your `manifest.json` file and install the package dependencies.
 
@@ -551,7 +551,7 @@ Unity MeshGen and ShaderWorks).
 You can specify exact release version of this package like this:
 
 ```
-https://github.com/Saesentsessis/Fuluma.git?path=Fuluma/Assets/root#0.2.0
+https://github.com/Saesentsessis/Fuluma.git?path=Fuluma/Assets/root#0.3.0
 ```
 
 Git dependencies of a git package are not resolved by Unity, so add the three dependency repositories first, the same

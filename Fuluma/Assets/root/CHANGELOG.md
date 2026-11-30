@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.0] - 2026-11-30
 
 ### Added
 
@@ -16,8 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **OpenGL ES 3.0+ support** (on devices where Unity supports GPU instancing) through **constant buffers**: each camera
   copies its visible lights' data into constant buffers, drawn in 16 or 64 KB windows; a camera's clip boxes go into one
   table of 341 or 1,365 boxes, and lights past it are skipped with a warning
-  (`FulumaProfiling.LastSkippedClipBoxSpotLights`). Mali GPUs have no structured buffers in vertex shaders on OpenGL ES,
-  so Fuluma drew nothing there before.
+  (`FulumaProfiling.LastSkippedClipBoxSpotLights`).
 - The downsampled light buffer's shader has a second SubShader for OpenGL ES 3.0 (no texture gathers): the same
   texels through loads, picked automatically where shader model 4.5 isn't available.
 - The light buffer works without float render targets (OpenGL ES 3.0 devices without `EXT_color_buffer_float`): its
@@ -38,6 +37,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Requires `com.saesentsessis.unity-shaderworks` **0.2.0**. Fuluma now uses its shared GPU buffer types (locked
   buffer writes, buffer rings, dirty ranges, constant buffer windows) and its GPU capability checks instead of its own
   copies; nothing changes for users.
+
+### Fixed
+
+- The light buffer's depth downsample no longer has RenderGraph clear its two low-resolution targets every frame
+  before overwriting them: a wasted clear on every API, and on OpenGL ES and WebGL an invalid one (rejected whole,
+  logged by browsers every frame), since a float clear of the integer depth target isn't allowed there.
 
 ## [0.2.0] - 2026-11-26
 
@@ -133,5 +138,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   support compute shaders and structured buffers in vertex shaders: verified on Direct3D 11 and 12 and on Vulkan
   (Mali-G52, Mali-G77); OpenGL ES 3.x isn't supported yet (Mali's drivers have no vertex-stage structured buffers).
 
+[0.3.0]: https://github.com/Saesentsessis/Fuluma/releases/tag/0.3.0
 [0.2.0]: https://github.com/Saesentsessis/Fuluma/releases/tag/0.2.0
 [0.1.0]: https://github.com/Saesentsessis/Fuluma/releases/tag/0.1.0
