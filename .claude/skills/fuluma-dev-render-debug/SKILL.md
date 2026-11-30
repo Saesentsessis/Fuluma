@@ -46,9 +46,15 @@ Code entry points for the usual suspects:
 - Variants: `Editor/Scripts/Build/FulumaShaderKeywords.cs` (schema; must match the shader's keywords),
   `FulumaShaderStrippingSource.cs` (Automatic rules; the GPU buffer type group per compiler platform from
   `Runtime/Rendering/URP/GpuBufferApiSupport.cs`), `FulumaBufferTypeBuildCheck.cs` (the Custom-mode build warning).
-- Two URP paths: `FulumaSpotLightRenderPass.RenderGraph.cs` / `.Compatibility.cs` and the same pair for
-  `DownsampledLightBuffer`, sharing the draw loop. Which one compiles depends on the Editor
+- Two URP paths: `FulumaSpotLightRenderPass.RenderGraph.cs` / `.Compatibility.cs` and the same pairs for
+  `FulumaLightBufferPass` and `DownsampledLightBuffer`, sharing the draw loop. Which one compiles depends on the Editor
   (`FULUMA_RENDER_GRAPH` / `FULUMA_COMPATIBILITY_PATH`; design and measurements in `docs/dev/CompatibilityPath.md`).
+- Light buffer (scale below 1): its own pass, `FulumaLightBufferPass` (feature's `LightBufferPass`, null at full
+  resolution), enqueued after the light passes at their event; it downsamples, asks each `ILightBufferClient` (the spot
+  pass) for its low-resolution draws, then composites. The light passes draw only at full resolution. Per-camera
+  sharing: `FulumaCameraContext` (RenderGraph: `frameData`; Compatibility: owned by the feature, reset in
+  `AddRenderPasses`). Test flags `LastRecordedLowResolutionPasses` / `LastRecordedLightBufferBeforeOpaques` are on the
+  buffer pass.
 - GPU buffer types: `GpuBufferTypes.Resolve` (setting + `GpuCapabilities` from ShaderWorks → `GpuBufferStorage`), the
   feature's `ActiveGpuBufferType`. Constant-buffer path: `SpotLightCuller.UploadRecords`, `SpotLightRecordGatherJob`,
   `SpotLightClipBoxTableJob`, `SpotLightRecords` (record layout L1; L3 archived in `Fuluma/Assets/Archive/RecordLayoutL3`),

@@ -161,6 +161,17 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 		private FulumaSpotLightRenderPass _spotLightRenderPass;
 
+		/// <summary>
+		/// The downsampled light buffer every light pass draws into; null at full resolution.
+		/// </summary>
+		private FulumaLightBufferPass _lightBufferPass;
+
+		/// <summary>
+		/// Compatibility path: what the passes share about the camera being rendered, reset per camera in
+		/// <see cref="AddRenderPasses"/> (the RenderGraph path keeps it in URP's <c>frameData</c>).
+		/// </summary>
+		private readonly FulumaCameraContext _compatibilityContext = new();
+
 		private bool _forceGeneralClipVariant;
 		private bool _forceSmallConstantWindow;
 
@@ -375,8 +386,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				var wasDownsampled = LightBufferScaling.IsDownsampled(lightBufferScale);
 				lightBufferScale = value;
 
-				if (wasDownsampled && LightBufferScaling.IsDownsampled(value) && _spotLightRenderPass != null)
-					_spotLightRenderPass.LightBufferScale = value;
+				if (wasDownsampled && LightBufferScaling.IsDownsampled(value) && _lightBufferPass != null)
+					_lightBufferPass.Scale = value;
 				else
 					Create();
 			}
@@ -394,7 +405,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 		/// <summary>
 		/// When a downsampled light buffer is shaded, relative to URP's opaques (see
-		/// <see cref="FulumaSpotLightRenderPass.LightBufferTiming"/>). Applies immediately.
+		/// <see cref="FulumaLightBufferPass.Timing"/>). Applies immediately.
 		/// </summary>
 		public LightBufferTiming LightBufferTiming
 		{
@@ -402,8 +413,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			set
 			{
 				lightBufferTiming = value;
-				if (_spotLightRenderPass != null)
-					_spotLightRenderPass.LightBufferTiming = value;
+				if (_lightBufferPass != null)
+					_lightBufferPass.Timing = value;
 			}
 		}
 
@@ -509,6 +520,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 				if (_spotLightRenderPass != null)
 					_spotLightRenderPass.renderPassEvent = value;
+
+				if (_lightBufferPass != null)
+					_lightBufferPass.renderPassEvent = value;
 			}
 		}
 
@@ -646,6 +660,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		internal FulumaSpotLightRenderPass SpotLightRenderPass => _spotLightRenderPass;
 
 		/// <summary>
+		/// The downsampled light buffer's pass; null at full resolution (tests).
+		/// </summary>
+		internal FulumaLightBufferPass LightBufferPass => _lightBufferPass;
+
+		/// <summary>
 		/// (Re)creates the spot light pass from the current settings. URP calls it when the renderer is built and when
 		/// the feature changes in the inspector; in the Editor it also fills empty shader fields with the default shaders.
 		/// No pass is created when the spot light shader can't be found.
@@ -674,15 +693,18 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			// over instead of being freed and fully re-uploaded. (URP's own renderer rebuilds dispose the feature first;
 			// the mirror keeps itself alive through such a frame, see LightGpuMirror.Release.)
 			var previous = _spotLightRenderPass;
+			var previousLightBuffer = _lightBufferPass;
 			_spotLightRenderPass = null;
+			_lightBufferPass = null;
 
 			try
 			{
-				CreatePass();
+				CreatePasses();
 			}
 			finally
 			{
 				DisposeReplacedPass(previous);
+				DisposeReplacedPass(previousLightBuffer);
 			}
 		}
 
@@ -703,8 +725,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// Enqueues the spot light pass (and, with <see cref="LightBufferTiming"/>, its early light buffer pass) for the
-		/// cameras <see cref="DrawsFor"/> accepts.
+		/// Enqueues the spot light pass, then the light buffer's pass (and, with <see cref="LightBufferTiming"/>, its early
+		/// pass) for the cameras <see cref="DrawsFor"/> accepts. Passes at the same event run in the order enqueued: the
+		/// light buffer's comes after every light pass's full-resolution draws.
 		/// </summary>
 		public override void AddRenderPasses(ScriptableRenderer renderer, ref RenderingData renderingData)
 		{
@@ -712,19 +735,25 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			    || DrawsFor(renderingData.cameraData.camera) == false)
 				return;
 
-			// Before URP sets up its own passes: whether this camera needs URP's depth copy depends on its MSAA and targets.
-			_spotLightRenderPass.ConfigureDepthSource(ref renderingData.cameraData);
+			_compatibilityContext.Reset();
 			renderer.EnqueuePass(_spotLightRenderPass);
 
-			if (_spotLightRenderPass.LightBufferBeforeOpaquesPass != null)
+			if (_lightBufferPass == null)
+				return;
+
+			// Before URP sets up its own passes: whether this camera needs URP's depth copy depends on its MSAA and targets.
+			_lightBufferPass.ConfigureDepthSource(ref renderingData.cameraData);
+			renderer.EnqueuePass(_lightBufferPass);
+
+			if (_lightBufferPass.BeforeOpaquesPass != null)
 			{
 				// Auto reads the renderer's settings; find them if this feature was created before its renderer was listed.
-				if (_spotLightRenderPass.RendererData == null && _rendererDataRetried == false)
+				if (_lightBufferPass.RendererData == null && _rendererDataRetried == false)
 				{
 					_rendererDataRetried = true;
-					_spotLightRenderPass.RendererData = FindRendererData();
+					_lightBufferPass.RendererData = FindRendererData();
 				}
-				renderer.EnqueuePass(_spotLightRenderPass.LightBufferBeforeOpaquesPass);
+				renderer.EnqueuePass(_lightBufferPass.BeforeOpaquesPass);
 			}
 		}
 
@@ -740,6 +769,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				_spotLightRenderPass.Dispose();
 				_spotLightRenderPass = null;
 			}
+
+			if (_lightBufferPass != null)
+			{
+				_lightBufferPass.Dispose();
+				_lightBufferPass = null;
+			}
 		}
 
 		/// <summary>
@@ -753,20 +788,38 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private void ApplyScattering()
 			=> _spotLightRenderPass?.SetScattering(scatteringPhase, scatteringAnisotropy, distanceFalloff, lampGlare);
 
-		private void CreatePass()
+		private void CreatePasses()
 		{
+			var useSceneDepth = IsUsing(FidelityFeatures.SceneDepth);
+
 			// A missing shader still gets a pass, which logs an error and draws nothing.
 			var shader = spotLightShader != null
 				? spotLightShader
 				: Shader.Find(DefaultSpotLightShaderName);
 
+			// Only for a spot light pass that draws: otherwise nothing is enqueued.
+			var lightBuffer = shader != null
+				? FulumaLightBufferPass.TryCreate(lightBufferShader, lightBufferScale, lightBufferUpsample, lightBufferLights,
+					largeLightScreenSize, useSceneDepth)
+				: null;
+
 			_spotLightRenderPass = new FulumaSpotLightRenderPass(Store, shader, spotLightBufferSize, spotLightDescriptor,
-				IsUsing(FidelityFeatures.SpotLightLods), lightBufferScale, lightBufferShader, lightBufferUpsample, lightBufferLights,
-				largeLightScreenSize, IsUsing(FidelityFeatures.SceneDepth), clipBoxBufferSize, dynamicBufferCount, gpuBufferType,
-				pointLightBufferSize)
+				IsUsing(FidelityFeatures.SpotLightLods), lightBuffer, useSceneDepth, clipBoxBufferSize, dynamicBufferCount,
+				gpuBufferType, pointLightBufferSize)
 			{
-				renderPassEvent = @event
+				renderPassEvent = @event,
+				CompatibilityContext = _compatibilityContext
 			};
+
+			if (lightBuffer != null)
+			{
+				_lightBufferPass = lightBuffer;
+				_lightBufferPass.renderPassEvent = @event;
+				_lightBufferPass.Timing = lightBufferTiming;
+				_lightBufferPass.RendererData = FindRendererData();
+				if (_spotLightRenderPass.IsCreated)
+					_lightBufferPass.AddClient(_spotLightRenderPass);
+			}
 
 			_spotLightRenderPass.SetIntensity(lightIntensity);
 			_spotLightRenderPass.SetNearPlaneFade(IsUsing(FidelityFeatures.NearPlaneFade), nearPlaneFadeDistance);
@@ -776,8 +829,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_spotLightRenderPass.ForceGeneralClipVariant = _forceGeneralClipVariant;
 			_spotLightRenderPass.ForceSmallConstantWindow = _forceSmallConstantWindow;
 			_spotLightRenderPass.MaxVisibleLights = maxSpotLights;
-			_spotLightRenderPass.LightBufferTiming = lightBufferTiming;
-			_spotLightRenderPass.RendererData = FindRendererData();
 			_rendererDataRetried = false;
 		}
 
@@ -829,7 +880,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// Disposes a pass <see cref="Create"/> replaced. Inside <see cref="OnValidate"/> (every Inspector edit) the pass's
 		/// proxy mesh and materials can't be destroyed, so there the disposal waits for the next Editor update.
 		/// </summary>
-		private void DisposeReplacedPass(FulumaSpotLightRenderPass pass)
+		private void DisposeReplacedPass(System.IDisposable pass)
 		{
 			if (pass == null)
 				return;

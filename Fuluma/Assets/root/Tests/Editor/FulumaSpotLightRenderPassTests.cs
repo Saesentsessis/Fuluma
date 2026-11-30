@@ -86,7 +86,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			scene.RenderLightContribution();
 			var beforeOpaques = false;
 			var picture = scene.RenderLightContribution(
-				() => beforeOpaques = scene.Feature.SpotLightRenderPass.LastRecordedLightBufferBeforeOpaques);
+				() => beforeOpaques = scene.Feature.LightBufferPass.LastRecordedLightBufferBeforeOpaques);
 			Assert.AreEqual(expectBeforeOpaques, beforeOpaques, $"{timing}: where the light buffer was drawn.");
 			Assert.AreEqual(0, picture.BadPixelCount, "NaN, infinite or negative pixels.");
 			return picture;
@@ -732,14 +732,16 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var meshes = CountProxyMeshes();
 			var materials = CountMaterials() + CountLightBufferMaterials();
 
-			var pass = new FulumaSpotLightRenderPass(_store, _shader, useLods: false, lightBufferScale: 0.125f,
-				upsample: LightBufferUpsample.Bilinear);
-			Assert.AreEqual(LightBufferUpsample.Bilinear, pass.Upsample);
+			var lightBuffer = FulumaLightBufferPass.TryCreate(lightBufferShader, 0.125f, LightBufferUpsample.Bilinear,
+				LightBufferLights.All, LightBufferScaling.DefaultLargeLightScreenSize, useSceneDepth: true);
+			var pass = new FulumaSpotLightRenderPass(_store, _shader, useLods: false, lightBuffer: lightBuffer);
+			Assert.AreEqual(LightBufferUpsample.Bilinear, lightBuffer.Upsample);
 			Assert.AreEqual(1, pass.LodCount);
 			Assert.AreEqual(1, pass.ProxyMesh.subMeshCount);
-			Assert.AreEqual(0.125f, pass.LightBufferScale);
+			Assert.AreEqual(0.125f, lightBuffer.Scale);
 			Assert.IsFalse(pass.UsesDepthInputAttachment, "The downsampled buffer reads its own low-resolution depth.");
 			pass.Dispose();
+			lightBuffer.Dispose();
 
 			Assert.AreEqual(meshes, CountProxyMeshes());
 			Assert.AreEqual(materials, CountMaterials() + CountLightBufferMaterials());
@@ -750,31 +752,36 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		{
 			// Single-sampled, the light buffer reads the camera's depth attachment itself: no _CameraDepthTexture copy
 			// (on a Mali-G52 that copy was a whole-screen pass plus ~6 MB of extra reads per frame).
-			var pass = new FulumaSpotLightRenderPass(_store, _shader, useLods: false, lightBufferScale: 0.25f,
-				upsample: LightBufferUpsample.DepthAware);
+			var lightBuffer = FulumaLightBufferPass.TryCreate(null, 0.25f, LightBufferUpsample.DepthAware,
+				LightBufferLights.All, LightBufferScaling.DefaultLargeLightScreenSize, useSceneDepth: true);
+			var pass = new FulumaSpotLightRenderPass(_store, _shader, useLods: false, lightBuffer: lightBuffer);
 			try
 			{
+				// Every light goes through the buffer: the light pass reads no scene depth at full resolution.
+				Assert.AreEqual(ScriptableRenderPassInput.None, pass.input & ScriptableRenderPassInput.Depth);
+
 				if (pass.UsesCompatibilityPath)
 				{
 					// The Compatibility path can sample the depth attachment only where URP certainly renders into an
 					// intermediate depth texture; otherwise it reads URP's depth texture.
-					pass.ConfigureDepthSource(1, intermediateDepth: false);
-					Assert.AreEqual(ScriptableRenderPassInput.Depth, pass.input & ScriptableRenderPassInput.Depth);
+					lightBuffer.ConfigureDepthSource(1, intermediateDepth: false);
+					Assert.AreEqual(ScriptableRenderPassInput.Depth, lightBuffer.input & ScriptableRenderPassInput.Depth);
 				}
 
-				pass.ConfigureDepthSource(1, intermediateDepth: true);
-				Assert.AreEqual(ScriptableRenderPassInput.None, pass.input & ScriptableRenderPassInput.Depth);
+				lightBuffer.ConfigureDepthSource(1, intermediateDepth: true);
+				Assert.AreEqual(ScriptableRenderPassInput.None, lightBuffer.input & ScriptableRenderPassInput.Depth);
 #if UNITY_6000_0_OR_NEWER
-				Assert.IsTrue(pass.requiresIntermediateTexture);
+				Assert.IsTrue(lightBuffer.requiresIntermediateTexture);
 #endif
 
 				// MSAA: the buffer's passes read single samples, so they need URP's resolved copy.
-				pass.ConfigureDepthSource(4, intermediateDepth: true);
-				Assert.AreEqual(ScriptableRenderPassInput.Depth, pass.input & ScriptableRenderPassInput.Depth);
+				lightBuffer.ConfigureDepthSource(4, intermediateDepth: true);
+				Assert.AreEqual(ScriptableRenderPassInput.Depth, lightBuffer.input & ScriptableRenderPassInput.Depth);
 			}
 			finally
 			{
 				pass.Dispose();
+				lightBuffer.Dispose();
 			}
 		}
 
@@ -844,9 +851,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			using var scene = CreateTimingScene(0.5f, upsample, LightBufferLights.All);
 			var floatBuffer = RenderWithTiming(scene, LightBufferTiming.AfterOpaques, false);
 
-			scene.Feature.SpotLightRenderPass.LightBuffer.UseCameraFormat = true;
+			scene.Feature.LightBufferPass.LightBuffer.UseCameraFormat = true;
 			var cameraFormat = RenderWithTiming(scene, LightBufferTiming.AfterOpaques, false);
-			Assert.IsTrue(scene.Feature.SpotLightRenderPass.LightBuffer.UseCameraFormat, "The same pass drew both.");
+			Assert.IsTrue(scene.Feature.LightBufferPass.LightBuffer.UseCameraFormat, "The same pass drew both.");
 
 			AssertSamePicture(floatBuffer, cameraFormat, $"CAMERA FORMAT {upsample}");
 		}
@@ -929,54 +936,58 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		[Test]
 		public void Pass_WithoutSceneDepth_AsksUrpForNoDepth_AndUpscalesBilinearly()
 		{
-			var pass = new FulumaSpotLightRenderPass(_store, _shader, useLods: false, lightBufferScale: 0.25f,
-				upsample: LightBufferUpsample.DepthAware, useSceneDepth: false);
+			var lightBuffer = FulumaLightBufferPass.TryCreate(null, 0.25f, LightBufferUpsample.DepthAware,
+				LightBufferLights.All, LightBufferScaling.DefaultLargeLightScreenSize, useSceneDepth: false);
+			var pass = new FulumaSpotLightRenderPass(_store, _shader, useLods: false, lightBuffer: lightBuffer,
+				useSceneDepth: false);
 			try
 			{
 				Assert.IsFalse(pass.UsesSceneDepth);
 				Assert.IsFalse(pass.UsesDepthInputAttachment);
-				Assert.AreEqual(LightBufferUpsample.Bilinear, pass.Upsample, "Depth-aware upscaling needs scene depth.");
+				Assert.AreEqual(LightBufferUpsample.Bilinear, lightBuffer.Upsample, "Depth-aware upscaling needs scene depth.");
 
-				pass.ConfigureDepthSource(4, intermediateDepth: false);
+				lightBuffer.ConfigureDepthSource(4, intermediateDepth: false);
+				Assert.AreEqual(ScriptableRenderPassInput.None, lightBuffer.input & ScriptableRenderPassInput.Depth);
 				Assert.AreEqual(ScriptableRenderPassInput.None, pass.input & ScriptableRenderPassInput.Depth);
 
-				pass.LightBufferTiming = LightBufferTiming.BeforeOpaques;
-				Assert.IsNull(pass.LightBufferBeforeOpaquesPass, "Without depth there is no prepass to draw from.");
+				lightBuffer.Timing = LightBufferTiming.BeforeOpaques;
+				Assert.IsNull(lightBuffer.BeforeOpaquesPass, "Without depth there is no prepass to draw from.");
 			}
 			finally
 			{
 				pass.Dispose();
+				lightBuffer.Dispose();
 			}
 		}
 
 		[Test]
 		public void LightBufferTiming_NeedsABuffer_AndOnlyBeforeOpaquesRequestsThePrepass()
 		{
-			var full = new FulumaSpotLightRenderPass(_store, _shader, useLods: false);
-			var buffered = new FulumaSpotLightRenderPass(_store, _shader, useLods: false, lightBufferScale: 0.25f);
+			Assert.IsNull(FulumaLightBufferPass.TryCreate(null, LightBufferScaling.Full, LightBufferUpsample.DepthAware,
+				LightBufferLights.All, LightBufferScaling.DefaultLargeLightScreenSize, useSceneDepth: true),
+				"At full resolution there is no buffer, so nothing to draw early.");
+
+			var buffered = FulumaLightBufferPass.TryCreate(null, 0.25f, LightBufferUpsample.DepthAware, LightBufferLights.All,
+				LightBufferScaling.DefaultLargeLightScreenSize, useSceneDepth: true);
 			try
 			{
-				full.LightBufferTiming = LightBufferTiming.BeforeOpaques;
-				Assert.IsNull(full.LightBufferBeforeOpaquesPass, "Without a buffer there is nothing to draw early.");
-
-				buffered.LightBufferTiming = LightBufferTiming.AfterOpaques;
-				Assert.IsNull(buffered.LightBufferBeforeOpaquesPass);
+				buffered.Timing = LightBufferTiming.AfterOpaques;
+				Assert.IsNull(buffered.BeforeOpaquesPass);
 
 				// Auto only uses a prepass URP renders anyway: it asks for nothing.
-				buffered.LightBufferTiming = LightBufferTiming.Auto;
-				var early = buffered.LightBufferBeforeOpaquesPass;
+				buffered.Timing = LightBufferTiming.Auto;
+				var early = buffered.BeforeOpaquesPass;
 				Assert.IsNotNull(early);
 				Assert.Less((int)early.renderPassEvent, (int)RenderPassEvent.AfterRenderingOpaques);
 				Assert.AreEqual(ScriptableRenderPassInput.None, early.input);
 
 				// Asking for the depth texture before the opaques is what makes URP render a depth prepass.
-				buffered.LightBufferTiming = LightBufferTiming.BeforeOpaques;
-				Assert.AreSame(early, buffered.LightBufferBeforeOpaquesPass);
+				buffered.Timing = LightBufferTiming.BeforeOpaques;
+				Assert.AreSame(early, buffered.BeforeOpaquesPass);
 				Assert.AreEqual(ScriptableRenderPassInput.Depth, early.input & ScriptableRenderPassInput.Depth);
 			}
 			finally
 			{
-				full.Dispose();
 				buffered.Dispose();
 			}
 		}
@@ -1353,16 +1364,19 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			using var scene = new RenderScene();
 			scene.UseLightBufferScale(0.5f);
 			var pass = scene.Feature.SpotLightRenderPass;
-			Assert.AreEqual(0.5f, pass.LightBufferScale);
+			var lightBuffer = scene.Feature.LightBufferPass;
+			Assert.AreEqual(0.5f, lightBuffer.Scale);
 
 			scene.UseLightBufferScale(0.3f);
 			Assert.AreSame(pass, scene.Feature.SpotLightRenderPass, "Moving between downsampled scales shouldn't recreate the pass.");
-			Assert.AreEqual(0.3f, pass.LightBufferScale);
+			Assert.AreSame(lightBuffer, scene.Feature.LightBufferPass);
+			Assert.AreEqual(0.3f, lightBuffer.Scale);
 
 			scene.UseLightBufferScale(1f);
 			Assert.AreNotSame(pass, scene.Feature.SpotLightRenderPass, "Going to full resolution changes the depth source.");
-			Assert.AreEqual(1f, scene.Feature.SpotLightRenderPass.LightBufferScale);
+			Assert.IsNull(scene.Feature.LightBufferPass);
 			Assert.IsNull(pass.Material, "The old pass should be disposed.");
+			Assert.IsNull(lightBuffer.LightBuffer, "The old light buffer should be disposed.");
 		}
 
 		[Test]
@@ -1958,7 +1972,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			scene.UseLightBufferScale(scale);
 			scene.UseLightBufferUpsample(upsample);
 			var drawnWith = 0f;
-			var low = scene.RenderLightContribution(() => drawnWith = scene.Feature.SpotLightRenderPass.LightBufferScale);
+			var low = scene.RenderLightContribution(() => drawnWith = scene.Feature.LightBufferPass?.Scale ?? LightBufferScaling.Full);
 
 			var imageDirectory = System.Environment.GetEnvironmentVariable(ImageDirectoryVariable);
 			if (string.IsNullOrEmpty(imageDirectory) == false)
@@ -2169,7 +2183,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				AddSmallTestLight(scene);
 				AddLargeTestLight(scene);
 				split = scene.RenderLightContribution(() =>
-					lowResolutionRecorded = scene.Feature.SpotLightRenderPass.LastRecordedLowResolutionPasses);
+					lowResolutionRecorded = scene.Feature.LightBufferPass?.LastRecordedLowResolutionPasses ?? false);
 			}
 
 			double expectedTotal = 0, difference = 0, smallTotal = 0;
@@ -2224,7 +2238,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var compatibility = false;
 			LightContribution Render() => split.RenderLightContribution(() =>
 			{
-				recorded = split.Feature.SpotLightRenderPass.LastRecordedLowResolutionPasses;
+				recorded = split.Feature.LightBufferPass?.LastRecordedLowResolutionPasses ?? false;
 				compatibility = split.Feature.SpotLightRenderPass.UsesCompatibilityPath;
 			});
 
@@ -2316,7 +2330,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			LightContribution Render() => buffered.RenderLightContribution(() =>
 			{
 				var pass = buffered.Feature.SpotLightRenderPass;
-				recorded = pass.LastRecordedLowResolutionPasses;
+				recorded = buffered.Feature.LightBufferPass?.LastRecordedLowResolutionPasses ?? false;
 				compatibility = pass.UsesCompatibilityPath;
 				fallback = pass.UsesDepthInputAttachment || pass.UsesSceneDepth == false;
 			});

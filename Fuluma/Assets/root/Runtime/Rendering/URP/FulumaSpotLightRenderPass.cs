@@ -39,10 +39,10 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 	/// Otherwise the pass requests URP's depth texture and reads <c>_CameraDepthTexture</c>.
 	/// </para>
 	/// <para>
-	/// With a light buffer scale below 1 the lights draw into a downsampled light buffer: all of them, or with
-	/// <see cref="LightBufferLights.LargeOnly"/> only the large and camera-inside ones (culling splits them off), the
-	/// others drawing at full resolution first. The buffer's depth is made from the camera's depth attachment, or from
-	/// URP's depth texture with MSAA.
+	/// With a downsampled light buffer (<see cref="FulumaLightBufferPass"/>, enqueued after this pass) the lights draw
+	/// into it: all of them, or with <see cref="LightBufferLights.LargeOnly"/> only the large and camera-inside ones
+	/// (culling splits them off), the others drawing at full resolution here. The buffer pass records those draws
+	/// (<see cref="ILightBufferClient"/>) between its depth downsample and its composite.
 	/// </para>
 	/// <para>
 	/// This file holds what doesn't depend on how URP runs the pass: settings, materials, culling and the draw loop.
@@ -55,7 +55,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 	// Immutable: shader property IDs.
 	[NoAutoStaticsCleanup]
 #endif
-	internal partial class FulumaSpotLightRenderPass : ScriptableRenderPass, IDisposable
+	internal partial class FulumaSpotLightRenderPass : ScriptableRenderPass, ILightBufferClient, IDisposable
 	{
 		/// <summary>
 		/// Default of <see cref="MaxVisibleLights"/>.
@@ -81,19 +81,13 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			"FulumaSpotLightRenderPass could not be initialized: this device supports no GPU buffer type that GPU Buffer Type {0} allows (structured buffers need {1} in vertex shaders, it has {2}; constant buffers: {3}).";
 
 		private const string MissingDepthTextureMessage =
-			"Fake spot lights need URP's depth texture here (no depth input attachment on this platform, or MSAA with a light buffer); enable 'Depth Texture' in the URP asset.";
-
-		private const string UnexpectedBackbufferDepthMessage =
-			"A camera rendered without the intermediate depth texture the light buffer expected (Compatibility Mode); from now on URP's depth texture is requested for every camera. Please report the camera's settings.";
+			"Fake spot lights need URP's depth texture here (no depth input attachment on this platform); enable 'Depth Texture' in the URP asset.";
 
 		private const string MissingSpotLightShaderMessage =
 			"The fake spot lights need a spot light shader (Hidden/Fuluma/Analytical/SpotLight); no lights are drawn.";
 
 		private const string InvalidProxyDescriptorMessage =
 			"The spot light proxy descriptor is invalid ({0}); using the built-in proxy LODs.";
-
-		private const string MissingLightBufferShaderMessage =
-			"The downsampled light buffer needs the shader '" + DownsampledLightBuffer.ShaderName + "'; drawing at full resolution.";
 
 		private const string SkippedClipBoxLightsMessage =
 			"{0} fake spot lights were not drawn: with constant buffers, a camera's visible lights can use {1} distinct clip boxes at most, and they used {2}. Share boxes between lights (a room's keep box for all its lights), or use structured buffers where the device has them.";
@@ -490,9 +484,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private LocalKeyword _oneSampleKeyword;
 
 		/// <summary>
-		/// Null at full resolution.
+		/// The downsampled light buffer this pass draws into; null at full resolution.
 		/// </summary>
-		private DownsampledLightBuffer _lightBuffer;
+		private readonly FulumaLightBufferPass _lightBufferPass;
 
 		/// <summary>
 		/// Every proxy LOD: one mesh with a submesh per LOD, finest first.
@@ -531,9 +525,13 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		private bool _cullingFinished;
 
-		private readonly LightBufferLights _lightBufferLights;
 		private readonly bool _useSceneDepth;
-		private readonly float _largeLightScreenSize;
+
+		/// <summary>
+		/// Whether the full-resolution draws read URP's <c>_CameraDepthTexture</c> (scene depth without a depth input
+		/// attachment; fixed per pass).
+		/// </summary>
+		private readonly bool _needsCameraDepthTexture;
 
 		/// <summary>
 		/// Per camera, with the light buffer: whether its last culling found lights for it (with
@@ -543,18 +541,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		private readonly System.Collections.Generic.Dictionary<Camera, bool> _lightBufferLightsLastFrame =
 			new(ReferenceEqualityComparer<Camera>.Instance);
-
-		/// <summary>
-		/// Whether <see cref="ConfigureDepthSource"/> asked URP for <c>_CameraDepthTexture</c> for the current camera.
-		/// </summary>
-		private bool _depthTextureRequested;
-
-		/// <summary>
-		/// Compatibility path: set when a camera's depth attachment turned out unsampleable although
-		/// <see cref="ConfigureDepthSource"/> expected an intermediate one; from then on every camera asks for URP's depth
-		/// texture.
-		/// </summary>
-		private bool _alwaysRequestDepthTexture;
 
 		private bool _warnedMissingDepth;
 		private bool _warnedDroppedLights;
@@ -568,34 +554,18 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private ConstantBufferWindowLayout _constantWindows;
 
 		/// <summary>
-		/// <see cref="LightBufferTiming"/>'s early pass (null with <see cref="URP.LightBufferTiming.AfterOpaques"/> or no
-		/// buffer).
+		/// The camera context (and its <see cref="FulumaCameraContext.Generation"/>) this pass last prepared a camera for,
+		/// and whether it draws anything for it: the light buffer's passes and this pass's own recording each ask, and
+		/// only the first prepares (culling, keywords, buffers).
 		/// </summary>
-		private FulumaLightBufferEarlyPass _earlyPass;
-		private LightBufferTiming _lightBufferTiming = LightBufferTiming.AfterOpaques;
-
-		/// <summary>
-		/// The camera whose recording the early pass already prepared this frame (culling, keywords, buffers), and its
-		/// MSAA sample count; the main pass then skips that. Cleared by every recording, so it never outlives a camera.
-		/// </summary>
-		private Camera _preparedCamera;
+		private FulumaCameraContext _preparedContext;
+		private int _preparedGeneration;
+		private bool _preparedResult;
 		private int _preparedMsaaSamples;
 
 		/// <summary>
-		/// The camera whose light buffer the early pass recorded this frame, and the buffer's targets for the composite.
-		/// </summary>
-		private Camera _earlyCamera;
-
-		/// <summary>
-		/// Whether the depth the early pass downsampled is the camera's (primed) depth attachment rather than the prepass
-		/// depth texture.
-		/// </summary>
-		private bool _earlyDepthIsAttachment;
-
-		/// <summary>
-		/// Creates the pass's materials, proxy mesh, culler and (below full resolution) light buffer, and acquires the
-		/// store's GPU mirror. On a device without compute shaders or vertex-stage structured buffers it logs an error
-		/// and the pass draws nothing.
+		/// Creates the pass's materials, proxy mesh and culler, and acquires the store's GPU mirror. On a device without
+		/// compute shaders or vertex-stage structured buffers it logs an error and the pass draws nothing.
 		/// </summary>
 		/// <param name="store">The store whose spot lights this pass draws.</param>
 		/// <param name="shader">The spot light shader (<c>Hidden/Fuluma/Analytical/SpotLight</c>).</param>
@@ -603,16 +573,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// grow when needed.</param>
 		/// <param name="proxyDescriptor">Proxy LODs; null uses the built-in set.</param>
 		/// <param name="useLods">False: only the descriptor's LOD0 is built and drawn, and culling takes its fast path.</param>
-		/// <param name="lightBufferScale">Resolution the lights are shaded at, as a fraction of the camera's width and
-		/// height (see <see cref="LightBufferScaling"/>); 1 draws straight onto the camera.</param>
-		/// <param name="lightBufferShader"><c>Hidden/Fuluma/LightBuffer</c> (found by name when null); only used when
-		/// <paramref name="lightBufferScale"/> is below 1.</param>
-		/// <param name="upsample">How a downsampled buffer is upscaled.</param>
-		/// <param name="lightBufferLights">Which lights a downsampled buffer shades.</param>
-		/// <param name="largeLightScreenSize">With <see cref="LightBufferLights.LargeOnly"/>: the screen size
-		/// (bounding-sphere diameter over screen height) from which a light is drawn into the downsampled buffer.</param>
+		/// <param name="lightBuffer">The downsampled light buffer the lights draw into (which ones: its
+		/// <see cref="FulumaLightBufferPass.Lights"/>); null draws them all straight onto the camera. Its
+		/// <see cref="FulumaLightBufferPass.UsesSceneDepth"/> must match <paramref name="useSceneDepth"/>. Add this pass to
+		/// it (<see cref="FulumaLightBufferPass.AddClient"/>) once created.</param>
 		/// <param name="useSceneDepth">False: the lights ignore the scene's geometry (no depth reads, no depth texture or
-		/// prepass, a downsampled buffer without depth composited bilinearly). See <see cref="UsesSceneDepth"/>.</param>
+		/// prepass). See <see cref="UsesSceneDepth"/>.</param>
 		/// <param name="initialClipBoxCapacity">Capacity, in clip boxes, of the store's GPU box buffers if this pass creates
 		/// them; they grow when needed.</param>
 		/// <param name="dynamicBufferCount">Buffers the store's per-frame GPU data (dynamic transforms and clip boxes)
@@ -623,19 +589,26 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// <exception cref="ArgumentNullException"><paramref name="store"/> or <paramref name="shader"/> is
 		/// null.</exception>
 		public FulumaSpotLightRenderPass(LightStore store, Shader shader, int initialCapacity = 256,
-			SpotLightProxyArrayDescriptor proxyDescriptor = null, bool useLods = true,
-			float lightBufferScale = LightBufferScaling.Full, Shader lightBufferShader = null,
-			LightBufferUpsample upsample = LightBufferUpsample.DepthAware,
-			LightBufferLights lightBufferLights = LightBufferLights.All,
-			float largeLightScreenSize = LightBufferScaling.DefaultLargeLightScreenSize, bool useSceneDepth = true,
-			int initialClipBoxCapacity = ClipBoxGpuSection.MinimumCapacity,
+			SpotLightProxyArrayDescriptor proxyDescriptor = null, bool useLods = true, FulumaLightBufferPass lightBuffer = null,
+			bool useSceneDepth = true, int initialClipBoxCapacity = ClipBoxGpuSection.MinimumCapacity,
 			int dynamicBufferCount = LightGpuMirror.DefaultRingLength, GpuBufferType bufferType = GpuBufferType.Auto,
 			int initialPointCapacity = LightGpuMirror.MinimumCapacity)
 		{
 			_compatibilityPath = CompatibilityModeActive;
-			_lightBufferLights = lightBufferLights;
+			_lightBufferPass = lightBuffer;
 			_useSceneDepth = useSceneDepth;
-			_largeLightScreenSize = math.max(LightBufferScaling.MinLargeLightScreenSize, largeLightScreenSize);
+
+			// The light buffer reads its own low-resolution depth. Full-resolution draws (no buffer, or the small lights of
+			// LargeOnly) read the depth input attachment where supported, else URP's depth texture (always on the
+			// Compatibility path).
+			var fullResolution = _lightBufferPass == null || SplitsLargeLights;
+			_depthAsInputAttachment = _useSceneDepth && fullResolution && _compatibilityPath == false
+			                          && DepthInputAttachmentSupported;
+			_needsCameraDepthTexture = _useSceneDepth && fullResolution && _depthAsInputAttachment == false;
+			ConfigureInput(_needsCameraDepthTexture ? ScriptableRenderPassInput.Depth : ScriptableRenderPassInput.None);
+#if UNITY_6000_0_OR_NEWER
+			requiresIntermediateTexture = _depthAsInputAttachment;
+#endif
 
 			if (store == null)
 				throw new ArgumentNullException(nameof(store));
@@ -662,28 +635,20 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			}
 
 			CreateMaterialAndProxy(shader, proxyDescriptor, useLods);
-			// Depth-aware upscaling compares depths, which needs the scene depth.
-			CreateLightBuffer(lightBufferScale, lightBufferShader, useSceneDepth ? upsample : LightBufferUpsample.Bilinear);
+			if (_lightBufferPass != null)
+				CreateLowResolutionMaterial();
 
 			_culler = new SpotLightCuller();
 			_drawProperties = new MaterialPropertyBlock();
 			_lowResolutionDrawProperties = new MaterialPropertyBlock();
 
-			// The downsampled buffer reads its own low-resolution depth, made from the camera's depth attachment (URP's
-			// depth texture with MSAA). Full-resolution draws (no buffer, or the small lights of LargeOnly) read the depth
-			// input attachment where supported.
-			_depthAsInputAttachment = _useSceneDepth && (_lightBuffer == null || SplitsLargeLights)
-			                          && DepthInputAttachmentSupported;
-			ConfigureDepthSource(1, intermediateDepth: false);
-
-			_mirror = LightGpuMirror.Acquire(store, initialCapacity, initialClipBoxCapacity, dynamicBufferCount,
+			_mirror =LightGpuMirror.Acquire(store, initialCapacity, initialClipBoxCapacity, dynamicBufferCount,
 				constantBuffers: BufferStorage == GpuBufferStorage.Constant, initialPointCapacity: initialPointCapacity);
 		}
 
 		/// <summary>
 		/// Whether the lights read the scene's depth, so geometry hides the glow behind it. Off: no depth reads and no
-		/// depth texture, prepass or copy requested from URP, and a downsampled buffer has no depth (bilinear composite,
-		/// <see cref="URP.LightBufferTiming"/> has no effect); glow shows through all geometry.
+		/// depth texture, prepass or copy requested from URP; glow shows through all geometry.
 		/// </summary>
 		public bool UsesSceneDepth => _useSceneDepth;
 
@@ -706,72 +671,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		public bool UsesDepthInputAttachment => _depthAsInputAttachment;
 
 		/// <summary>
-		/// Resolution the lights are shaded at, as a fraction of the camera's width and height (1: no light buffer).
-		/// </summary>
-		/// <remarks>Set only moves between downsampled scales (below 1, from the next camera); whether there is a light
-		/// buffer at all is fixed at construction (it changes the depth source), so setting it on a full-resolution pass
-		/// does nothing.</remarks>
-		public float LightBufferScale
-		{
-			get => _lightBuffer?.Scale ?? LightBufferScaling.Full;
-			internal set
-			{
-				if (_lightBuffer != null && LightBufferScaling.IsDownsampled(value))
-					_lightBuffer.Scale = value;
-			}
-		}
-
-		/// <summary>
-		/// How the downsampled buffer is upscaled (meaningless at full resolution).
-		/// </summary>
-		public LightBufferUpsample Upsample => _lightBuffer?.Upsample ?? LightBufferUpsample.DepthAware;
-
-		/// <summary>
-		/// Which lights the downsampled buffer shades (meaningless at full resolution).
-		/// </summary>
-		public LightBufferLights LightBufferLights => _lightBufferLights;
-
-		/// <summary>
-		/// With <see cref="LightBufferLights.LargeOnly"/>: the screen size from which a light is drawn into the
-		/// downsampled buffer.
-		/// </summary>
-		public float LargeLightScreenSize => _largeLightScreenSize;
-
-		/// <summary>
 		/// Most lights drawn per camera, over both pools. Visible lights past it are skipped (with a warning).
 		/// </summary>
 		public int MaxVisibleLights { get; set; } = DefaultMaxVisibleLights;
-
-		/// <summary>
-		/// With a downsampled light buffer: when it is shaded relative to URP's opaques (see
-		/// <see cref="URP.LightBufferTiming"/> and <see cref="LightBufferBeforeOpaquesPass"/>). Before them, only the
-		/// composite runs after the opaques, so URP's opaque and transparent passes stay one native render pass on
-		/// tile-based GPUs. Enqueue <see cref="LightBufferBeforeOpaquesPass"/> along with this pass. No effect without a
-		/// buffer or scene depth.
-		/// </summary>
-		public LightBufferTiming LightBufferTiming
-		{
-			get => _lightBufferTiming;
-			set
-			{
-				_lightBufferTiming = value;
-
-				if (value == LightBufferTiming.AfterOpaques || _lightBuffer == null || _useSceneDepth == false)
-				{
-					_earlyPass = null;
-					return;
-				}
-
-				_earlyPass ??= new FulumaLightBufferEarlyPass(this);
-				_earlyPass.RequestDepthPrepass(value == LightBufferTiming.BeforeOpaques);
-			}
-		}
-
-		/// <summary>
-		/// The pass that records the light buffer before the opaques, or null (<see cref="URP.LightBufferTiming.AfterOpaques"/>,
-		/// no buffer, or no scene depth).
-		/// </summary>
-		public ScriptableRenderPass LightBufferBeforeOpaquesPass => _earlyPass;
 
 		/// <summary>
 		/// Whether this pass limits lights by their clip boxes (see <see cref="SetClipBoxes"/>).
@@ -781,24 +683,18 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// <summary>
 		/// Whether large and camera-inside lights go to the downsampled buffer while the rest draw at full resolution.
 		/// </summary>
-		internal bool SplitsLargeLights => _lightBuffer != null && _lightBufferLights == LightBufferLights.LargeOnly;
+		internal bool SplitsLargeLights => _lightBufferPass != null && _lightBufferPass.SplitsLargeLights;
 
 		/// <summary>
-		/// The renderer data this pass draws for (set by the feature). <see cref="URP.LightBufferTiming.Auto"/> reads its
-		/// settings to tell whether URP renders a depth prepass; without it, Auto draws after the opaques.
+		/// The downsampled light buffer this pass draws into, or null.
 		/// </summary>
-		internal UniversalRendererData RendererData { get; set; }
+		internal FulumaLightBufferPass LightBufferPass => _lightBufferPass;
 
 		/// <summary>
-		/// Whether the last recorded camera got the downsampled buffer's passes (for tests).
+		/// Compatibility path: the camera context the feature shares between its passes and resets per camera (see
+		/// <see cref="FulumaCameraContext"/>). The RenderGraph path uses URP's <c>frameData</c> instead.
 		/// </summary>
-		internal bool LastRecordedLowResolutionPasses { get; private set; }
-
-		/// <summary>
-		/// Whether the last recorded camera's light buffer was drawn before the opaques (<see cref="LightBufferTiming"/>; for
-		/// tests).
-		/// </summary>
-		internal bool LastRecordedLightBufferBeforeOpaques { get; private set; }
+		internal FulumaCameraContext CompatibilityContext { get; set; } = new();
 
 		internal Material Material => _material;
 
@@ -879,11 +775,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// The GPU buffer type the pass resolved its setting to on this device; None when it couldn't be created.
 		/// </summary>
 		internal GpuBufferStorage BufferStorage { get; }
-
-		/// <summary>
-		/// The downsampled light buffer; null at full resolution (tests).
-		/// </summary>
-		internal DownsampledLightBuffer LightBuffer => _lightBuffer;
 
 		/// <summary>
 		/// Constant-buffer path: bytes of the window each draw binds (16 or 64 KB); 0 with structured buffers.
@@ -999,7 +890,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// Releases the culler, the light buffer, the materials and the proxy mesh, and this pass's hold on the store's
+		/// Releases the culler, the materials and the proxy mesh, and this pass's hold on the store's
 		/// GPU mirror (freed when no pass uses it any more).
 		/// </summary>
 		public void Dispose()
@@ -1010,9 +901,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_clipBoxesEnabled = false;
 			_mirror?.Release();
 			_mirror = null;
-
-			_lightBuffer?.Dispose();
-			_lightBuffer = null;
 
 			_drawProperties?.Clear();
 			_drawProperties = null;
@@ -1059,53 +947,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// Per camera, before URP sets up its passes (the feature's <c>AddRenderPasses</c>). Depth as input attachment:
-		/// read-only depth from tile memory. The downsampled buffer reads the depth attachment as a texture (see
-		/// <c>LightBufferDepthSource</c>). Both need an intermediate target, since the backbuffer's depth can't be
-		/// read; the composite also blends into an intermediate color target. URP's depth texture only where
-		/// <see cref="NeedsCameraDepthTexture"/>.
-		/// </summary>
-		internal void ConfigureDepthSource(ref CameraData cameraData)
-		{
-#if !UNITY_6000_3_OR_NEWER || (URP_COMPATIBILITY_MODE && !UNITY_6000_4_OR_NEWER)
-			var intermediateDepth = _compatibilityPath && RendersIntoIntermediateDepth(ref cameraData);
-#else
-			const bool intermediateDepth = false;
-#endif
-			ConfigureDepthSource(cameraData.cameraTargetDescriptor.msaaSamples, intermediateDepth);
-		}
-
-		/// <param name="msaaSamples">The camera target's MSAA sample count.</param>
-		/// <param name="intermediateDepth">See <see cref="NeedsCameraDepthTexture"/>.</param>
-		internal void ConfigureDepthSource(int msaaSamples, bool intermediateDepth)
-		{
-			_depthTextureRequested = NeedsCameraDepthTexture(msaaSamples, intermediateDepth);
-			ConfigureInput(_depthTextureRequested ? ScriptableRenderPassInput.Depth : ScriptableRenderPassInput.None);
-#if UNITY_6000_0_OR_NEWER
-			requiresIntermediateTexture = _depthAsInputAttachment || _lightBuffer != null;
-#endif
-		}
-
-		/// <summary>
-		/// Whether this camera's draws need URP's <c>_CameraDepthTexture</c>: full-resolution draws without depth input
-		/// attachments, the light buffer with MSAA (its passes read single samples), and on the Compatibility path the
-		/// light buffer unless the camera's depth attachment is an intermediate texture it can sample.
-		/// </summary>
-		/// <param name="intermediateDepth">Compatibility path: URP certainly renders this camera into an intermediate depth
-		/// texture, which the light buffer can then sample.</param>
-		private bool NeedsCameraDepthTexture(int msaaSamples, bool intermediateDepth)
-		{
-			if (_useSceneDepth == false)
-				return false;
-
-			var fullResolution = _lightBuffer == null || SplitsLargeLights;
-			if (_compatibilityPath)
-				return fullResolution || msaaSamples > 1 || intermediateDepth == false || _alwaysRequestDepthTexture;
-
-			return (_depthAsInputAttachment == false && fullResolution) || (_lightBuffer != null && msaaSamples > 1);
-		}
-
-		/// <summary>
 		/// Starts preparing a camera, by whichever pass records it first: takes the camera whose culling
 		/// <see cref="BeginCulling"/> started (consumed whatever happens next, so an early return can't leave it to a
 		/// later recording).
@@ -1135,9 +976,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// <summary>
 		/// False, warned once, when this camera's draws need URP's <c>_CameraDepthTexture</c> and URP has none.
 		/// </summary>
-		private bool HasNeededDepthTexture(int msaaSamples, bool cameraDepthTextureExists)
+		private bool HasNeededDepthTexture(bool cameraDepthTextureExists)
 		{
-			if (NeedsCameraDepthTexture(msaaSamples, intermediateDepth: false) == false || cameraDepthTextureExists)
+			if (_needsCameraDepthTexture == false || cameraDepthTextureExists)
 				return true;
 
 			if (_warnedMissingDepth == false)
@@ -1244,20 +1085,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			material.SetKeyword(new LocalKeyword(shader, LargeConstantBuffersKeywordName), constant && large);
 		}
 
-		private void CreateLightBuffer(float scale, Shader lightBufferShader, LightBufferUpsample upsample)
+		/// <summary>
+		/// The material of the draws into the downsampled buffer: the scene depth comes from the buffer's own
+		/// low-resolution depth (<c>_DEPTH_LOW_RES</c>).
+		/// </summary>
+		private void CreateLowResolutionMaterial()
 		{
-			if (LightBufferScaling.IsDownsampled(scale) == false)
-				return;
-
-			var shader = lightBufferShader != null ? lightBufferShader : Shader.Find(DownsampledLightBuffer.ShaderName);
-			if (shader == null)
-			{
-				Debug.LogError(StringUtils.PrependFulumaPrefix(MissingLightBufferShaderMessage));
-				return;
-			}
-
-			_lightBuffer = new DownsampledLightBuffer(shader, scale, upsample);
-
 			_lowResolutionMaterial = new Material(_material.shader) { hideFlags = HideFlags.HideAndDontSave };
 			_lowResolutionMaterial.SetKeyword(_depthLowResKeyword, _useSceneDepth);
 			_lowResolutionMaterial.SetKeyword(_depthNoneKeyword, _useSceneDepth == false);
@@ -1270,7 +1103,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			using var profilerScope = FulumaProfiling.CullingSchedule.Auto();
 
 			var cullingCamera = SpotLightCullingCamera.Create(view, projection, position, camera.orthographic,
-				camera.nearClipPlane, _lodScreenSizes, _lodProxyShapes, SplitsLargeLights ? _largeLightScreenSize : 0f,
+				camera.nearClipPlane, _lodScreenSizes, _lodProxyShapes, SplitsLargeLights ? _lightBufferPass.LargeLightScreenSize : 0f,
 				_nearFadeCullingDistance);
 
 			var partitionByClipClass = _clipBoxesEnabled && _mirror.ClipBoxes.Active && ForceGeneralClipVariant == false;
@@ -1428,7 +1261,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				WarnOnceIfLightsDropped();
 				RecordDrawStats();
 
-				if (_lightBuffer != null && camera != null)
+				if (_lightBufferPass != null && camera != null)
 					_lightBufferLightsLastFrame[camera] = SplitsLargeLights ? _culler.LowResolutionLights > 0 : _culler.Visible > 0;
 
 				if (_culler.Visible > 0)

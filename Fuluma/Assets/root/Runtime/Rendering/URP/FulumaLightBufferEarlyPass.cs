@@ -19,18 +19,18 @@ using UnityEngine.Rendering.RenderGraphModule;
 namespace Saesentsessis.Fuluma.Rendering.URP
 {
 	/// <summary>
-	/// <see cref="FulumaSpotLightRenderPass.LightBufferTiming"/>: records the downsampled light buffer (depth downsample and
-	/// low-resolution light draw) right after URP's prepasses, from the depth prepass. With
+	/// <see cref="FulumaLightBufferPass.Timing"/>: records the downsampled light buffer (depth downsample and the light
+	/// passes' low-resolution draws) right after URP's prepasses, from the depth prepass. With
 	/// <see cref="LightBufferTiming.BeforeOpaques"/> it asks for the depth texture this early, which makes URP render that
 	/// prepass; with <see cref="LightBufferTiming.Auto"/> it asks for nothing and only uses a prepass URP renders anyway.
-	/// The owner pass then only composites the buffer after the opaques, inside URP's opaque native render pass instead of
-	/// splitting it (on tile-based GPUs the split stores and reloads the camera's color and depth).
+	/// The light buffer pass then only composites the buffer after the opaques, inside URP's opaque native render pass
+	/// instead of splitting it (on tile-based GPUs the split stores and reloads the camera's color and depth).
 	/// </summary>
 	internal sealed class FulumaLightBufferEarlyPass : ScriptableRenderPass
 	{
-		private readonly FulumaSpotLightRenderPass _owner;
+		private readonly FulumaLightBufferPass _owner;
 
-		public FulumaLightBufferEarlyPass(FulumaSpotLightRenderPass owner)
+		public FulumaLightBufferEarlyPass(FulumaLightBufferPass owner)
 		{
 			_owner = owner;
 			renderPassEvent = RenderPassEvent.AfterRenderingPrePasses;
@@ -44,12 +44,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 #if FULUMA_RENDER_GRAPH
 		public override void RecordRenderGraph(RenderGraph renderGraph, ContextContainer frameData)
-			=> _owner.RecordLightBufferBeforeOpaques(renderGraph, frameData);
+			=> _owner.RecordBeforeOpaques(renderGraph, frameData);
 #endif
 
 #if FULUMA_COMPATIBILITY_PATH
 		public override void Execute(ScriptableRenderContext context, ref RenderingData renderingData)
-			=> _owner.ExecuteLightBufferBeforeOpaques(context, ref renderingData);
+			=> _owner.ExecuteBeforeOpaques(context, ref renderingData);
 #endif
 	}
 }
