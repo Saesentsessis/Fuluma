@@ -63,6 +63,12 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			}
 		}
 
+		/// <summary>
+		/// Each default LOD's mesh and fitted shape, built once for the fixture: the enclosure test checks 35 LOD and angle
+		/// pairs, and rebuilding the LOD (its shape fit probes 180 cone angles) for every pair was most of its time.
+		/// </summary>
+		private readonly Dictionary<int, (Mesh mesh, SpotLightProxyShape shape)> _builtLods = new();
+
 		private NativeLeakDetectionMode _previousLeakMode;
 
 		[OneTimeSetUp]
@@ -73,7 +79,37 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		}
 
 		[OneTimeTearDown]
-		public void OneTimeTearDown() => NativeLeakDetection.Mode = _previousLeakMode;
+		public void OneTimeTearDown()
+		{
+			foreach (var (mesh, _) in _builtLods.Values)
+				Object.DestroyImmediate(mesh);
+
+			_builtLods.Clear();
+			NativeLeakDetection.Mode = _previousLeakMode;
+		}
+
+		/// <summary>
+		/// LOD <paramref name="lod"/> of the default set (<see cref="CreateDescriptorData"/>), built on first use and kept
+		/// until the fixture ends. Callers must not change or destroy the mesh.
+		/// </summary>
+		private (Mesh mesh, SpotLightProxyShape shape) BuiltLod(int lod)
+		{
+			if (_builtLods.TryGetValue(lod, out var built))
+				return built;
+
+			var data = CreateDescriptorData();
+			try
+			{
+				var mesh = SpotLightProxyMeshBuilder.Create(data, lod, out var shape);
+				built = (mesh, shape);
+				_builtLods.Add(lod, built);
+				return built;
+			}
+			finally
+			{
+				data.Dispose();
+			}
+		}
 
 		[Test]
 		public void ProxyMesh_HasExpectedTopology([Values(0, 1, 2, 3, 4)] int lod)
@@ -195,51 +231,37 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		{
 			const float range = 3f;
 			var cosOuter = math.cos(math.radians(outerAngleDegrees) * 0.5f);
-			var data = CreateDescriptorData();
-			Mesh mesh;
-			(float widened, float inflation) mapping;
+			var (mesh, shape) = BuiltLod(lod);
 
-			try
+			shape.Evaluate(cosOuter, out var widened, out var inflation);
+			TestContext.WriteLine($"LOD{lod}, outer {outerAngleDegrees} degrees: widened half-angle {math.degrees(widened):F2} degrees, inflation {inflation:F4}");
+
+			// Proxy space to light space (C# copy of the vertex shader).
+			var vertices = mesh.vertices
+				.Select(v => (Vector3)SpotLightProxyShape.MapVertex(v, range, widened, inflation))
+				.ToArray();
+			var indices = mesh.GetIndices(0);
+			var interior = new Vector3(0f, 0f, 0.5f * range * cosOuter);
+
+			var planes = new List<(Vector3 normal, Vector3 point)>();
+			for (var i = 0; i < indices.Length; i += 3)
 			{
-				mesh = SpotLightProxyMeshBuilder.Create(data, lod, out var shape);
-				shape.Evaluate(cosOuter, out var widened, out var inflation);
-				TestContext.WriteLine($"LOD{lod}, outer {outerAngleDegrees} degrees: widened half-angle {math.degrees(widened):F2} degrees, inflation {inflation:F4}");
-				mapping = (widened, inflation);
+				var a = vertices[indices[i]];
+				var b = vertices[indices[i + 1]];
+				var c = vertices[indices[i + 2]];
+				var normal = Vector3.Cross(b - a, c - a).normalized;
+
+				Assert.Greater(Vector3.Dot(normal, a - interior), 0f, $"Triangle {i / 3} winds inward.");
+				planes.Add((normal, a));
 			}
-			finally
+
+			// Plain comparisons, the assertion (and its message) only on a failure: about 120,000 point and plane pairs.
+			foreach (var point in SampleTrueVolumeSurface(range, outerAngleDegrees * 0.5f))
+			foreach (var (normal, onPlane) in planes)
 			{
-				data.Dispose();
-			}
-
-			try
-			{
-				// Proxy space to light space (C# copy of the vertex shader).
-				var vertices = mesh.vertices
-					.Select(v => (Vector3)SpotLightProxyShape.MapVertex(v, range, mapping.widened, mapping.inflation))
-					.ToArray();
-				var indices = mesh.GetIndices(0);
-				var interior = new Vector3(0f, 0f, 0.5f * range * cosOuter);
-
-				var planes = new List<(Vector3 normal, Vector3 point)>();
-				for (var i = 0; i < indices.Length; i += 3)
-				{
-					var a = vertices[indices[i]];
-					var b = vertices[indices[i + 1]];
-					var c = vertices[indices[i + 2]];
-					var normal = Vector3.Cross(b - a, c - a).normalized;
-
-					Assert.Greater(Vector3.Dot(normal, a - interior), 0f, $"Triangle {i / 3} winds inward.");
-					planes.Add((normal, a));
-				}
-
-				foreach (var point in SampleTrueVolumeSurface(range, outerAngleDegrees * 0.5f))
-				foreach (var (normal, onPlane) in planes)
-					Assert.LessOrEqual(Vector3.Dot(normal, point - onPlane), 1e-4f * range,
-						$"True volume point {point} lies outside the proxy.");
-			}
-			finally
-			{
-				Object.DestroyImmediate(mesh);
+				var outside = Vector3.Dot(normal, point - onPlane);
+				if (outside > 1e-4f * range)
+					Assert.LessOrEqual(outside, 1e-4f * range, $"True volume point {point} lies outside the proxy.");
 			}
 		}
 	}
