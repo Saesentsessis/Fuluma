@@ -176,32 +176,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			};
 		}
 
-		/// <summary>
-		/// The light's region as the shader defines it: inside any keep box (or anywhere without keep boxes) and outside
-		/// every subtract box, with the boxes packed exactly as the store packs them.
-		/// </summary>
-		private static bool InClipRegion((Matrix4x4 placement, ClipBoxData box, ClipBoxRole role)[] boxes, Vector3 point)
-		{
-			var hasKeep = false;
-			var inKeep = false;
-
-			foreach (var (placement, box, role) in boxes)
-			{
-				var inside = box.Pack(placement).Contains(point);
-				if (role == ClipBoxRole.Keep)
-				{
-					hasKeep = true;
-					inKeep |= inside;
-				}
-				else if (inside)
-				{
-					return false;
-				}
-			}
-
-			return hasKeep == false || inKeep;
-		}
-
 		private static void RenderGallerySheet(string path, List<string> badViews)
 		{
 			const int tile = 192;
@@ -311,11 +285,11 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		// Renders one light and compares sampled pixels with the brute-force integral. Logs an "ACCURACY" line.
 		/// <param name="orthographicSize">Above 0: an orthographic camera of that size (fieldOfView is ignored).</param>
 		/// <param name="clipBoxes">Adds clip boxes to the scene and returns the light's references to them.</param>
-		/// <param name="inRegion">The light's region for the brute-force integral (null: everywhere).</param>
+		/// <param name="region">The light's region for the brute-force integral (default: everywhere).</param>
 		private static void CompareWithBruteForce(float lx, float ly, float lz, float dx, float dy, float dz, float fieldOfView,
 			float tolerance, SpotLightProxyArrayDescriptor descriptor = null, System.Action<FulumaSpotLightRenderPass> afterLitRender = null,
 			float orthographicSize = 0f, System.Func<RenderScene, ClipBoxReference[]> clipBoxes = null,
-			System.Func<Vector3, bool> inRegion = null, int clipBoxPieceLimit = FulumaSpotLightRenderPass.MinClipBoxPieces,
+			ClipRegion region = default, int clipBoxPieceLimit = FulumaSpotLightRenderPass.MinClipBoxPieces,
 			bool forceGeneralClipVariant = false, float innerAngle = 30f, float outerAngle = 60f, bool wideConePrecision = false,
 			LightModel model = default, float featureIntensity = 1f, float meanTolerance = float.PositiveInfinity)
 		{
@@ -358,14 +332,23 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			});
 			var intensity = scene.Feature.LightIntensity;
 
+			// The brute force of every compared pixel at once (Burst, in parallel).
+			var rays = new List<Ray>();
+			for (var y = 2; y < size; y += 5)
+			for (var x = 2; x < size; x += 5)
+				rays.Add(scene.PixelRay(x, y));
+
+			var integrals = BruteForceGlow.Spot(rays, new BruteForceGlow.SpotLight(lightPosition, lightDirection, data), model, region);
+
 			var compared = 0;
 			var worst = 0f;
 			var errorSum = 0f;
+			var rayIndex = 0;
 			for (var y = 2; y < size; y += 5)
 			for (var x = 2; x < size; x += 5)
 			{
-				var ray = scene.PixelRay(x, y);
-				var expected = BruteForceInverseSquareModel(ray, lightPosition, lightDirection, data, inRegion, model) * intensity;
+				var ray = rays[rayIndex];
+				var expected = integrals[rayIndex++] * intensity;
 				var rendered = glow.Pixel(x, y).g; // white light: every channel carries the same value
 
 				// Too faint to compare relatively, but must stay faint (catches glow a clip box should have cut away).
@@ -394,98 +377,12 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.Less(errorSum / compared, meanTolerance, "Mean relative error over the compared pixels.");
 		}
 
-		/// <summary>
-		/// Numerical integral of the inverse-square model along a ray, as the shader defines it: window
-		/// saturate(1 - d^2/r^2)^2 / (d^2 + e^2) with e = 2% of the range, normalized by range / (4 pi), times the angular
-		/// falloff saturate((cos - cosOuter) * angleScale)^2, inside the range sphere. <paramref name="model"/> picks the
-		/// variants: URP's window (1 - (d^2/r^2)^2)^2 without the range scale and 1 / (4 pi), a point lamp (e = 0), and
-		/// Henyey-Greenstein's phase relative to isotropic scattering.
-		/// </summary>
-		/// <param name="inRegion">Only points it accepts count (a clipped light's region); null: all.</param>
-		private static float BruteForceInverseSquareModel(Ray ray, Vector3 apex, Vector3 axis, SpotLightData data,
-			System.Func<Vector3, bool> inRegion = null, LightModel model = default)
-		{
-			var packed = data.Pack();
-			var range = packed.Range;
-			var cosOuter = packed.CosOuter;
-			var angleScale = (float)packed.AngleScale;
-			var epsilon = model.Glare == LampGlare.None ? 0.02f * range : 0f;
-
-			const int steps = 40000;
-			const float maxDistance = 30f;
-			var step = maxDistance / steps;
-			var total = 0.0;
-
-			for (var i = 0; i < steps; i++)
-			{
-				var t = (i + 0.5f) * step;
-				var point = ray.origin + ray.direction * t;
-				var toPoint = point - apex;
-				var d2 = toPoint.sqrMagnitude;
-				if (d2 > range * range || Vector3.Dot(toPoint, axis) <= 0f)
-					continue;
-
-				if (inRegion != null && inRegion(point) == false)
-					continue;
-
-				var distance = math.sqrt(d2);
-				var cosAngle = Vector3.Dot(toPoint, axis) / distance;
-				var falloff = math.saturate((cosAngle - cosOuter) * angleScale);
-				if (falloff <= 0f)
-					continue;
-
-				var angular = falloff * falloff;
-				var rangeFraction = d2 / (range * range);
-				var window = model.Falloff == DistanceFalloff.Unity
-					? math.saturate(1f - rangeFraction * rangeFraction)
-					: math.saturate(1f - rangeFraction);
-
-				// Light leaves the lamp toward the point and scatters back along the ray.
-				var phase = model.PhaseRelativeToIsotropic(Vector3.Dot(toPoint, -ray.direction) / distance);
-				total += (double)window * window / (d2 + epsilon * epsilon) * angular * phase * step;
-			}
-
-			return (float)(model.Falloff == DistanceFalloff.Unity ? total : total * range * 0.25 / math.PI);
-		}
-
-		/// <summary>
-		/// The feature's light model settings for a brute-force comparison; default: today's model (isotropic,
-		/// range-scaled, no glare).
-		/// </summary>
 		private static ClipBoxReference[] AddClipBoxes(RenderScene scene, (Matrix4x4 placement, ClipBoxData box, ClipBoxRole role)[] boxes)
 		{
 			var references = new ClipBoxReference[boxes.Length];
 			for (var i = 0; i < boxes.Length; i++)
 				references[i] = new ClipBoxReference(scene.AddClipBox(boxes[i].placement, boxes[i].box), boxes[i].role);
 			return references;
-		}
-
-		private readonly struct LightModel
-		{
-			public readonly ScatteringPhase Phase;
-			public readonly float Anisotropy;
-			public readonly DistanceFalloff Falloff;
-			public readonly LampGlare Glare;
-
-			public LightModel(ScatteringPhase phase, float anisotropy, DistanceFalloff falloff, LampGlare glare)
-			{
-				Phase = phase;
-				Anisotropy = anisotropy;
-				Falloff = falloff;
-				Glare = glare;
-			}
-
-			/// <summary>
-			/// 4 pi times the phase function at the scattering angle's cosine <paramref name="cosScatter"/>.
-			/// </summary>
-			public float PhaseRelativeToIsotropic(float cosScatter)
-			{
-				if (Phase != ScatteringPhase.HenyeyGreenstein)
-					return 1f;
-
-				var g = Anisotropy;
-				return (1f - g * g) / math.pow(1f + g * g - 2f * g * cosScatter, 1.5f);
-			}
 		}
 
 		/// <summary>
@@ -1009,7 +906,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 						references[i] = new ClipBoxReference(scene.AddClipBox(boxes[i].placement, boxes[i].box), boxes[i].role);
 					return references;
 				},
-				inRegion: point => InClipRegion(boxes, point),
+				region: ClipRegion.From(boxes),
 				clipBoxPieceLimit: pieceLimit);
 		}
 
@@ -1036,7 +933,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 						references[i] = new ClipBoxReference(scene.AddClipBox(boxes[i].placement, boxes[i].box), boxes[i].role);
 					return references;
 				},
-				inRegion: point => InClipRegion(boxes, point));
+				region: ClipRegion.From(boxes));
 		}
 
 		/// <summary>
@@ -1064,7 +961,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 						references[i] = new ClipBoxReference(scene.AddClipBox(boxes[i].Item1, boxes[i].Item2), boxes[i].Item3);
 					return references;
 				},
-				inRegion: boxes.Length == 0 ? null : point => InClipRegion(boxes, point),
+				region: ClipRegion.From(boxes),
 				afterLitRender: pass => Assert.IsTrue(pass.LastRecordedClipBoxes),
 				forceGeneralClipVariant: true);
 		}
@@ -1700,7 +1597,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		private static void CompareFastWithBruteForce(float lx, float ly, float lz, float dx, float dy, float dz,
 			float fieldOfView, float tolerance, float meanTolerance, SpotLightProxyArrayDescriptor descriptor = null,
 			float orthographicSize = 0f, System.Func<RenderScene, ClipBoxReference[]> clipBoxes = null,
-			System.Func<Vector3, bool> inRegion = null, bool forceGeneralClipVariant = false, float innerAngle = 30f,
+			ClipRegion region = default, bool forceGeneralClipVariant = false, float innerAngle = 30f,
 			float outerAngle = 60f, bool wideConePrecision = false, LightModel model = default, float featureIntensity = 1f)
 		{
 			var ownDescriptor = descriptor == null;
@@ -1721,7 +1618,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 						Assert.IsTrue(anyFast, "No Fast material drew.");
 					},
-					orthographicSize, clipBoxes, inRegion, FulumaSpotLightRenderPass.MinClipBoxPieces, forceGeneralClipVariant,
+					orthographicSize, clipBoxes, region, FulumaSpotLightRenderPass.MinClipBoxPieces, forceGeneralClipVariant,
 					innerAngle, outerAngle, wideConePrecision, model, featureIntensity, meanTolerance);
 			}
 			finally
@@ -1827,7 +1724,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		{
 			var boxes = ClipBoxSetup(setup);
 			CompareFastWithBruteForce(0f, -2.5f, 6f, 0f, 1f, 0f, 60f, tolerance, meanTolerance,
-				clipBoxes: scene => AddClipBoxes(scene, boxes), inRegion: point => InClipRegion(boxes, point));
+				clipBoxes: scene => AddClipBoxes(scene, boxes), region: ClipRegion.From(boxes));
 		}
 
 		[TestCase("KeepLowerPart", 0.05f, 0.03f)]     // 2.1 / 1.0%
@@ -1838,7 +1735,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		{
 			var boxes = ClipBoxSetup(setup);
 			CompareFastWithBruteForce(0f, -2.5f, 6f, 0f, 1f, 0f, 60f, tolerance, meanTolerance, orthographicSize: 4f,
-				clipBoxes: scene => AddClipBoxes(scene, boxes), inRegion: point => InClipRegion(boxes, point));
+				clipBoxes: scene => AddClipBoxes(scene, boxes), region: ClipRegion.From(boxes));
 		}
 
 		// The general variant integrates the same pieces as the dedicated ones: the same errors.
@@ -1849,7 +1746,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		{
 			var boxes = ClipBoxSetup(setup);
 			CompareFastWithBruteForce(0f, -2.5f, 6f, 0f, 1f, 0f, 60f, tolerance, meanTolerance,
-				clipBoxes: scene => AddClipBoxes(scene, boxes), inRegion: point => InClipRegion(boxes, point),
+				clipBoxes: scene => AddClipBoxes(scene, boxes), region: ClipRegion.From(boxes),
 				forceGeneralClipVariant: true);
 		}
 
