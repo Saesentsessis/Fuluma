@@ -31,8 +31,9 @@ If a GUID doesn't match (a different package version), find it in the package's 
   asset's default renderer. The camera's own `m_CullingMask` (`m_Bits`) is what Camera Layers is tested against.
 - **Renderer asset** (`UniversalRendererData`): `m_RendererFeatures` lists the feature sub-assets (in the same file);
   `m_RenderingMode` 0 Forward, 1 Deferred, 2 Forward+, 3 Deferred+. Each feature is its own document further down.
-- **Compatibility Mode:** on Unity versions that still have it, `m_EnableRenderCompatibilityMode: 1` in the URP global
-  settings asset means render graph is off and Fuluma draws nothing.
+- **Compatibility Mode:** on Unity 6000.0 to 6000.3, `m_EnableRenderCompatibilityMode: 1` in the URP global settings
+  asset means render graph is off (6000.3 also needs the `URP_COMPATIBILITY_MODE` scripting define); Unity 2022.3
+  always runs this way. Fuluma 0.2.0 and newer draw in both paths; 0.1.x drew nothing in Compatibility Mode.
 
 ## FulumaRenderFeature fields
 
@@ -49,6 +50,7 @@ If a GUID doesn't match (a different package version), find it in the package's 
   fidelityFeatures: 65543           # flags, see below
   nearPlaneFadeDistance: 0.5
   dynamicBufferCount: 3
+  gpuBufferType: 0                  # 0 Auto, 1 Prefer Structured, 2 Constant (0.3.0 and newer)
   spotLightDescriptor: {fileID: 0}  # 0 = built-in proxy LODs
   maxSpotLights: 65536
   spotLightBufferSize: 256
@@ -119,6 +121,10 @@ A GameObject's `m_IsActive: 0` deactivates everything on it; a parent's inactive
       groupId: lampGlare
       valueIds:
       - _                           # "_" = the group's no-keyword value (here: Lamp Glare None, the default)
+    customOverrides:                # Custom: replaces `denied` for one build target, or one graphics API of it
+    - target: Android               # NamedBuildTarget name (Android, Standalone, WebGL, iPhone, ...)
+      graphicsApi: OpenGLES3        # GraphicsDeviceType name; empty = the whole target
+      denied: [...]                 # same shape as `denied` above
     exclusions:                     # both modes: every variant with all these values is stripped
     - schemaId: spotLight
       values:
@@ -126,11 +132,19 @@ A GameObject's `m_IsActive: 0` deactivates everything on it; a parent's inactive
         valueId: _FULUMA_CLIP_BOXES
 ```
 
-Spot light groups and their values (`_` = none): `depthSource` (`_`, `_DEPTH_AS_INPUT_ATTACHMENT`,
+For a build, the most specific Custom selection wins: the target + API override, else the target's, else `denied`.
+When a build for one API looks wrong, read the override for that target and API first.
+
+Spot light groups and their values (`_` = none): `gpuBufferType` (0.3.0 and newer; no `_`, every variant has one:
+`_FULUMA_STRUCTURED_BUFFERS`, `_FULUMA_CONSTANT_BUFFERS` = 16 KB windows, `_FULUMA_CONSTANT_BUFFERS_LARGE` = 64 KB
+windows; stripped per graphics API in both modes, so a Custom denial of a value a device of that API picks makes the
+build warn), `depthSource` (`_`, `_DEPTH_AS_INPUT_ATTACHMENT`,
 `_DEPTH_AS_INPUT_ATTACHMENT_MSAA`, `_DEPTH_LOW_RES`, `_DEPTH_NONE`), `nearPlaneFade` (`_`, `_FULUMA_NEAR_FADE`),
 `clipClass` (`_`, `_FULUMA_CLIP_BOX_SINGLE`, `_FULUMA_CLIP_BOX_PAIR`, `_FULUMA_CLIP_BOX_UNION`,
 `_FULUMA_CLIP_BOX_EXCLUDE`, `_FULUMA_CLIP_BOXES`), `wideConePrecision` (`_`, `_FULUMA_WIDE_CONES`), `scatteringPhase`
 (`_`, `_FULUMA_PHASE_HG`), `distanceFalloff` (`_`, `_FULUMA_FALLOFF_UNITY`), `lampGlare` (`_`, `_FULUMA_POINT_LAMP`).
-Light buffer: `upsample` (`_` = Bilinear, `_FULUMA_CHECKERBOARD` = Depth Aware). For `depthSource`, `_` is the depth
+Light buffer: `upsample` (`_` = Bilinear, `_FULUMA_CHECKERBOARD` = Depth Aware), `lightBufferDepth` (0.2.0 and newer:
+`_` = the depth texture Fuluma hands over, `_FULUMA_CAMERA_DEPTH_TEXTURE` = URP's depth texture, used in Compatibility
+Mode). For `depthSource`, `_` is the depth
 texture path. Ids can differ in other package versions: the package's
 `Editor/Scripts/Build/FulumaShaderKeywords.cs` is the source.

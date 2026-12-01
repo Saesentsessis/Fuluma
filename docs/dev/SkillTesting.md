@@ -43,4 +43,15 @@ Limits and pitfalls:
 - Results so far:
   - User skill: 100% with it, 87% without, on both models. Baselines find the causes but often hand over a fix without asking, and the Haiku baseline hedged on stripped variants.
   - Dev skill: 100% with it, and 100% (Sonnet) or 90% (Haiku) without. Its cases are still too easy for a baseline that can read `docs/dev`.
+  - Round 3 (2026-11-30, after the skills were updated for 0.2.0 and 0.3.0): user skill on `gles-phones-dark-from-android-override` (new), `build-glare-from-custom-stripping` and `android-renderer-without-feature`; dev skill on `new-keyword-breaks-schema-test`. Both configurations could read the 0.3.0 package source as the user's installed package.
+
+    | Skill | Model | With skill | Without |
+    |---|---|---|---|
+    | User | Sonnet | 15/15 | 11/15 |
+    | User | Haiku | 15/15 | 11/15 |
+    | Dev | Sonnet | 5/5 | 4/5 |
+    | Dev | Haiku | 4/5, then 5/5 twice | 4/5 |
+
+    Every baseline found every planted cause. The skills' gain is asking before changing anything (no baseline asked) and, in the Android case, ruling out the GPU and graphics API from the logcat. The new OpenGL ES case doesn't discriminate on the diagnosis (the build log's buffer-type warning names the cause), but it checks that the skill leads to the right fix: every run kept the constant-buffer variants, none offered Prefer Structured. Haiku with the dev skill ended on verification steps instead of asking; after the Report section was made explicit (end with the question, also for "what do I need to change"), both reruns asked. With the skill a run costs about 17-33k more tokens.
+- **Cases go stale with the code.** Check each case's expected answer against the repository before rerunning: round 3 found `new-keyword-breaks-schema-test` still expecting 1440 → 2880 spot light variants, which the GPU buffer type group had made 4320 → 8640.
 - When the skill changes, rerun the affected cases on both models. Compare them with the previous iteration in the viewer. Add a case for every real misdiagnosis that turns up.
