@@ -15,7 +15,8 @@ is the shipped diagnosis path (component → store → feature on the active ren
 clip boxes, look, builds, performance) with the exact log messages and YAML fields. This skill adds what only the
 repository offers. If you find a cause the shipped skill doesn't cover, say so: it probably belongs in that file too.
 
-**Diagnose, then ask before changing anything.** The dev project's scenes, URP assets and project settings are
+**Diagnose, then ask before changing anything** (code, tests, docs or assets; the reply ends with that question, see
+Report). The dev project's scenes, URP assets and project settings are
 edited by the user for their own experiments (MSAA, pass event, scattering settings, stripping mode change often):
 never "fix" them silently, and don't revert their edits. Commit only when asked.
 
@@ -24,7 +25,7 @@ never "fix" them silently, and don't revert their edits. Commit only when asked.
 | What | Where |
 |---|---|
 | Package source (ships) | `Fuluma/Assets/root/` (Runtime, Editor, Shaders, Tests, `Documentation~`, README) |
-| Dev project | `Fuluma/` (Unity 6000.7 beta; URP asset `Assets/New Universal Render Pipeline Asset*.asset`, every quality level uses it) |
+| Dev project | `Fuluma/` (Unity 6000.7 beta, RenderGraph only; URP asset `Assets/New Universal Render Pipeline Asset*.asset`, every quality level uses it) |
 | Scenes | `Fuluma/Assets/Scenes/` (`Benchmark.unity` = stress test; demos may be untracked) |
 | Dev tools | `Fuluma/Assets/Profiling/` (stress test, `MobileGpuStats`, `FlyCamera`), `Fuluma/Assets/Editor/` (profiling builds, `ReadmeCaptures`, `SpotLightShaderDump`), `Fuluma/Assets/DevTools/` |
 | Research and decisions | `docs/dev/` (`PixelShaderIdeas.md` measurements, `ShaderInspection.md`, `VariantStripping.md`, `Lifecycle.md`, `Backlog.md` known issues) |
@@ -43,7 +44,15 @@ Code entry points for the usual suspects:
 - Editor diagnosis the user sees: `Editor/Scripts/Components/RegistrationStatus.cs`, `StoreFeatureLookup.cs`,
   `ClipBoxSlotsDrawer.cs`.
 - Variants: `Editor/Scripts/Build/FulumaShaderKeywords.cs` (schema; must match the shader's keywords),
-  `FulumaShaderStrippingSource.cs` (Automatic rules).
+  `FulumaShaderStrippingSource.cs` (Automatic rules; the GPU buffer type group per compiler platform from
+  `Runtime/Rendering/URP/GpuBufferApiSupport.cs`), `FulumaBufferTypeBuildCheck.cs` (the Custom-mode build warning).
+- Two URP paths: `FulumaSpotLightRenderPass.RenderGraph.cs` / `.Compatibility.cs` and the same pair for
+  `DownsampledLightBuffer`, sharing the draw loop. Which one compiles depends on the Editor
+  (`FULUMA_RENDER_GRAPH` / `FULUMA_COMPATIBILITY_PATH`; design and measurements in `docs/dev/CompatibilityPath.md`).
+- GPU buffer types: `GpuBufferTypes.Resolve` (setting + `GpuCapabilities` from ShaderWorks → `GpuBufferStorage`), the
+  feature's `ActiveGpuBufferType`. Constant-buffer path: `SpotLightCuller.UploadRecords`, `SpotLightRecordGatherJob`,
+  `SpotLightClipBoxTableJob`, `SpotLightRecords` (record layout L1; L3 archived in `Fuluma/Assets/Archive/RecordLayoutL3`),
+  shader side `Shaders/Analytical/SpotLight/FulumaSpotLightStorage.hlsl`. Design: `docs/dev/GpuBufferTypes.md`.
 
 ## Getting evidence
 
@@ -54,7 +63,18 @@ close it otherwise). Editor: `C:/Program Files/Unity/Hub/Editor/6000.7.0b4/Edito
 - Tests: `-batchmode -projectPath <Fuluma> -runTests -testPlatform EditMode -assemblyNames
   "Saesentsessis.Fuluma.Editor.Tests" -testResults <xml> -logFile <log>`.
   Keep the GPU: no `-nographics` (render tests skip without a device). Read the NUnit XML, not the exit code. Add
-  `-testFilter <regex>` for one test, `-force-d3d11` for Direct3D 11.
+  `-testFilter <regex>` for one test, `-force-d3d11` for Direct3D 11. The desktop GPU runs both buffer types:
+  `ConstantBufferPathTests` compares them, and `FULUMA_GPU_BUFFER_TYPE=Constant` (or `ConstantSmall`, 16 KB windows)
+  runs the whole render suite on the constant path, the quickest check of an OpenGL ES report without a phone.
+- **Other Unity versions:** the per-version test projects in `Unity-Tests/` (2022.3.62f3, 6000.0.85f2, 6000.3.1f1,
+  6000.6.1f1) reference the package; for Compatibility Mode and local experiments, copy into a short-path scratch
+  project with an embedded package copy (2022.3 rewrites guid-only `.meta` files; long paths break the package cache).
+  On the user's machine, `M:/Unity/Projects/Fuluma2022` (2022.3.62f3) and `M:/Unity/Projects/Fuluma6000`
+  (6000.0.85f2, both URP paths) are profiling projects outside the repository with embedded package copies: resync the
+  copy before building. Fuluma6000 builds the web players (`FulumaProfilingBuild.BuildWebGl2FromCommandLine`,
+  `BuildWebGpuFromCommandLine`), served by the `fuluma-webgl2` / `fuluma-webgpu` entries of `.claude/launch.json`. Its
+  WebGL 2 player uses Automatic stripping (keeping every variant makes the WebGL shader compile far too slow), unlike
+  the other profiling players.
 - **Reproduce a rendering bug as a test** with `Tests/Editor/Utils/RenderScene` (renders through the project's URP
   asset into a readback; pins full resolution, `LightBufferLights.All` and intensity 1, restores afterwards) and
   compare against `LightContribution` (brute-force integral). Lights for tests go into `Feature.Store`, never
@@ -82,9 +102,14 @@ close it otherwise). Editor: `C:/Program Files/Unity/Hub/Editor/6000.7.0b4/Edito
   (run long commands through a script file in the user's Terminal panel).
 
 **Shaders.** `SpotLightShaderDump` + `fxc` + `docs/dev/Scripts/dxbc_cost.py` for instruction cost per variant
-(`docs/dev/ShaderInspection.md`). A GLES failure shows as driver link errors in logcat ("GLSL link error: The number of
-vertex shader storage blocks (N) is greater than the maximum number allowed (0)"): that's the platform limit, not a
-bug (`docs/dev/Backlog.md`).
+(`docs/dev/ShaderInspection.md`). On OpenGL ES the light data goes through constant buffers (GPU Buffer Type Auto)
+since 0.3.0, so a driver link error in logcat such as "GLSL link error: The number of vertex shader storage blocks (5)
+is greater than the maximum number allowed (0)" now means a **structured** variant ran there. The pass never picks
+structured buffers on such a driver (`GpuBufferTypes.Resolve` checks the vertex storage block count), so suspect a
+build that stripped the constant variants (Custom selection or exclusion; the build logs Fuluma's buffer-type
+warning) or a resolve/stripping mismatch (`GpuBufferStrippingTests`). **GL errors (`glGetError`) don't reach logcat**; a WebGL 2
+player shows them in the browser console (that's how the light buffer's invalid integer clear was found), so a WebGL
+build is the cheapest way to see GL-level errors of the GLES path.
 
 ## Traps seen in this repository
 
@@ -109,11 +134,29 @@ bug (`docs/dev/Backlog.md`).
   3 interpolated `float4`); on the Adreno 618 three boxes cost +175% against +39–70% on Mali. Check a variant's static
   cost with `SpotLightShaderDump` (desktop DXBC) and, for mobile, a vendor offline compiler when one is installed
   (Mali's can't be downloaded here); vary one thing at a time with the stress test's switches.
-- **6000.7 hides missing asmdef references** that 6000.3 (the minimum) rejects: verify asmdef changes on 6000.3 from a
-  short scratch path (long paths break Unity's package import on Windows).
+- **6000.7 hides missing asmdef references** that older Editors reject: verify asmdef changes on the minimum,
+  2022.3.20f1 (or the nearest installed 2022.3), from a short scratch path (long paths break Unity's package import on
+  Windows). Unity 2022.3 rewrites guid-only `.meta` files: don't copy them back into the repository.
+- **RenderGraph `AccessFlags.Write` is a partial write:** a texture created in the graph gets a Clear load action on its
+  first use. With an integer target (the light buffer's R32_UInt depth) Unity's GL backend clears it with a float
+  clear, invalid on OpenGL ES / WebGL. A pass that overwrites every texel declares `AccessFlags.WriteAll` (as
+  `DownsampledLightBuffer.RenderGraph.cs` does since 0.3.0).
+- **Compatibility Mode depth:** with a downsampled buffer the pass reads the camera's depth attachment where URP
+  certainly renders into an intermediate texture, else URP's depth texture (`_FULUMA_CAMERA_DEPTH_TEXTURE`). A camera
+  that rendered to the backbuffer anyway logs the "intermediate depth texture" warning once and switches every camera
+  to URP's depth texture: get the camera's settings and extend the prediction rather than silencing the message.
+- **Constant-buffer limits:** per camera the visible lights' boxes must fit one table (341 boxes with 16 KB windows,
+  1,365 with 64 KB); the rest of those lights are skipped with a warning. A clip box scene that "loses lights" only
+  on OpenGL ES or WebGL, or with `FULUMA_GPU_BUFFER_TYPE=ConstantSmall`, is this limit, not culling.
 
 ## Report
 
 Use the shipped skill's report shape (Cause / Evidence / Fix / Other findings), plus, when you reproduced it, how
-(test name, capture config, log path) so the user can rerun it. Then ask before editing code or assets. When the fix
-is in package code, say which test covers it or which one you'd add.
+(test name, capture config, log path) so the user can rerun it. When the fix is in package code, say which test covers
+it or which one you'd add.
+
+**End the reply by asking whether to make the changes**, as its last line, after any caveats and verification
+steps: for example "Shall I make these edits?", naming the files when it helps. This holds when the request itself
+was "what do I need to change": a list of changes is a proposal, and the user decides whether you or they apply it.
+Don't end on caveats or "how to verify", and don't claim to have changed anything you only proposed. The user
+commits and often has their own edits in the same files, so an unasked edit can mix with or overwrite their work.

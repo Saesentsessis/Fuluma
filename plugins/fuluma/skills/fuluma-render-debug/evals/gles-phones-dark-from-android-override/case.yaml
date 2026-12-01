@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: gles-phones-dark-from-android-override
+expected_outcome: |
+  Finds that Fuluma's shader variant stripping is in Custom mode with an Android override (ProjectSettings/FulumaSettings.asset, customOverrides target Android) that denies both constant-buffer values of the gpuBufferType group (_FULUMA_CONSTANT_BUFFERS, _FULUMA_CONSTANT_BUFFERS_LARGE). The older phone runs OpenGL ES (logcat: Mali-G52, OpenGL ES 3.2), where GPU Buffer Type Auto (gpuBufferType 0) draws through constant buffers, so the build lacks the variants it needs and Unity draws with a structured-buffer variant that phone can't run; the Vulkan phones use structured buffers, which were kept. The build log warned about exactly this. Proposes keeping the constant-buffer values for Android (tick them again in the override, remove the override, or Automatic mode) and rebuilding, cites the override and the warning, and asks before changing.
+context:
+  scaffold_script: place-files.sh

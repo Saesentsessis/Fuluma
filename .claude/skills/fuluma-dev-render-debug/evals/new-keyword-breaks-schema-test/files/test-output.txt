@@ -2,4 +2,4 @@ Saesentsessis.Fuluma.Tests.Editor.FulumaShaderStrippingTests.Schema_MatchesTheSh
   The shader declares keywords that schema 'spotLight' doesn't list:
   Expected: <empty>
   But was:  < "_FULUMA_SOFT_EDGES" >
-Saesentsessis.Fuluma.Tests.Editor.FulumaShaderStrippingTests.Preview_CountsEveryPassWithItsOwnGroups("spotLight",1440,2) [PASSED]
+Saesentsessis.Fuluma.Tests.Editor.FulumaShaderStrippingTests.Preview_CountsEveryPassWithItsOwnGroups("spotLight",4320,2) [PASSED]
