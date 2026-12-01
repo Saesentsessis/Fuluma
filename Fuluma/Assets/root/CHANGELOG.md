@@ -17,8 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is inside or near always use LOD 0's quality. The built-in LODs and new descriptor assets stay Accurate.
 - Shader keyword `_FULUMA_ONE_SAMPLE` (the Fast variants). Automatic stripping keeps them only for features whose
   descriptor has a Fast LOD among the LODs it draws; Project Settings > Fuluma lists them as "Spot Light Quality".
-- **Fake point lights, in progress** (drawn by the renderer feature from the store's API; no component or
-  `LinkedFakeLight` support yet). What exists:
+- **Fake point lights, in progress.** What exists:
+  - Component `FakePointLight` (GameObject > Light > Volumetric > Fake Point Light): color, intensity and range around
+    its Transform's position, static or following the Transform (Sync Transform), clip box slots like Fake Spot Light.
+    Its Scene view gizmo is three circles at the range, in the light's color, with six handles on the axes to drag
+    the range.
+  - `LinkedFakeLight` follows Unity point Lights too (color with color temperature, intensity times the multiplier,
+    range); changing the Light's type between Spot and Point replaces the fake light. New menu item GameObject > Light >
+    Volumetric > Fake Point Light (Linked) (a point `Light` with `LinkedFakeLight`).
   - `FakeLightType.Point` and `PointLightData` (color, intensity, range). `LightStore`: `AddPointLight` (a position, or a
     `Transform` to follow), `SetPointLight`, `SetPointLightPosition`, batched `SetPointLightPositions`,
     `ClearPointLights`, `PointLightCount` / `StaticPointLightCount` / `DynamicPointLightCount`; `Contains`, `Remove`,
@@ -56,6 +62,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The menu item GameObject > Light > Volumetric > Fake Light (Linked) is now **Fake Spot Light (Linked)** (next to
+  Fake Point Light (Linked)); the component's Add Component name stays Fake Light (Linked).
 - Spot light pixels without any glow (the ray misses the light's volume, or the scene hides it) are discarded
   instead of blending zero. No visual change; GPU cost unchanged within measurement noise on desktop and Mali.
 - Requires `com.saesentsessis.unity-meshgen` 0.3.0 (was 0.2.0): its sphere meshes build the point light proxies.

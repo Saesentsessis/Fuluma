@@ -366,6 +366,98 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.AreEqual(0, _store.DynamicSpotLightCount);
 		}
 
+		// ---------- FakePointLight component ----------
+
+		[Test]
+		public void FakePointLight_RegistersOnEnable_AndRemovesOnDisable()
+		{
+			var light = CreateFakePointLight(syncTransform: false);
+			light.transform.position = new Vector3(1f, 2f, 3f);
+
+			light.gameObject.SetActive(true);
+			Assert.AreEqual(1, _store.StaticPointLightCount);
+			Assert.AreEqual(0, _store.SpotLightCount);
+			AssertPosition(new float3(1f, 2f, 3f), _store.GetPointLightTransforms(LightTransformMode.Static)[0].Position);
+			Assert.AreEqual(PointData(6f).Pack(), _store.GetPointLights(LightTransformMode.Static)[0]);
+
+			light.enabled = false;
+			Assert.AreEqual(0, _store.PointLightCount);
+
+			light.enabled = true;
+			Assert.AreEqual(1, _store.StaticPointLightCount);
+		}
+
+		[Test]
+		public void FakePointLight_TogglingSyncTransform_MovesLightBetweenPools()
+		{
+			var light = CreateFakePointLight(syncTransform: false);
+			light.gameObject.SetActive(true);
+
+			light.SyncTransform = true;
+			Assert.AreEqual(0, _store.StaticPointLightCount);
+			Assert.AreEqual(1, _store.DynamicPointLightCount);
+
+			light.SyncTransform = false;
+			Assert.AreEqual(1, _store.StaticPointLightCount);
+			Assert.AreEqual(0, _store.DynamicPointLightCount);
+		}
+
+		[Test]
+		public void FakePointLight_StaticLight_MovesOnlyOnApplyTransform_AndKeepsItsRange()
+		{
+			var light = CreateFakePointLight(syncTransform: false);
+			light.gameObject.SetActive(true);
+
+			light.transform.position = new Vector3(4f, 0f, 0f);
+			light.transform.localScale = new Vector3(3f, 3f, 3f);
+			AssertPosition(float3.zero, _store.GetPointLightTransforms(LightTransformMode.Static)[0].Position);
+
+			light.ApplyTransform();
+			var transform = _store.GetPointLightTransforms(LightTransformMode.Static)[0];
+			AssertPosition(new float3(4f, 0f, 0f), transform.Position);
+			Assert.AreEqual(6f, transform.Range, Tolerance, "Moving (or scaling) must not change the range.");
+		}
+
+		[Test]
+		public void FakePointLight_DynamicLight_FollowsItsTransform()
+		{
+			var light = CreateFakePointLight(syncTransform: true);
+			light.gameObject.SetActive(true);
+
+			light.transform.position = new Vector3(0f, 5f, 0f);
+			_store.ScheduleDynamicPointLightSync();
+			_store.CompletePointLightJobs(LightTransformMode.Dynamic);
+
+			var transform = _store.GetPointLightTransforms(LightTransformMode.Dynamic)[0];
+			AssertPosition(new float3(0f, 5f, 0f), transform.Position);
+			Assert.AreEqual(6f, transform.Range, Tolerance);
+		}
+
+		[Test]
+		public void FakePointLight_DataSetter_PushesToStore()
+		{
+			var light = CreateFakePointLight(syncTransform: true);
+			light.gameObject.SetActive(true);
+
+			light.Data = PointData(12f);
+
+			Assert.AreEqual(12f, _store.GetPointLightTransforms(LightTransformMode.Dynamic)[0].Range, Tolerance);
+			Assert.AreEqual(PointData(12f).Pack(), _store.GetPointLights(LightTransformMode.Dynamic)[0]);
+		}
+
+		[Test]
+		public void FakePointLight_ChangingOverrideStore_MovesLightBetweenStores()
+		{
+			var other = Track(ScriptableObject.CreateInstance<LightStore>());
+			var light = CreateFakePointLight(syncTransform: false);
+			light.gameObject.SetActive(true);
+
+			light.OverrideStore = other;
+
+			Assert.AreEqual(0, _store.PointLightCount);
+			Assert.AreEqual(1, other.StaticPointLightCount);
+		}
+
 		// ---------- Play-mode switch (FulumaLifecycle) ----------
 
 		[Test]
@@ -507,6 +599,29 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 			return light;
 		}
+
+		/// <summary>
+		/// Creates an inactive point light (range 6) pointing at the test store; activate it to register.
+		/// </summary>
+		private FakePointLight CreateFakePointLight(bool syncTransform)
+		{
+			var go = Track(new GameObject("Fuluma Test FakePointLight"));
+			go.SetActive(false);
+
+			var light = go.AddComponent<FakePointLight>();
+			light.OverrideStore = _store;
+			light.SyncTransform = syncTransform;
+			light.Data = PointData(6f);
+
+			return light;
+		}
+
+		private static PointLightData PointData(float range) => new()
+		{
+			Color = new Color32(255, 200, 100, 128),
+			Intensity = 2f,
+			Range = range
+		};
 
 		/// <summary>
 		/// Every static light was created with position.x == range; swap-back must keep that true.

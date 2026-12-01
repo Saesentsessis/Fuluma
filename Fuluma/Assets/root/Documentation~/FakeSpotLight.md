@@ -25,7 +25,8 @@ renderers draw it.
 The glow's brightness is the product of **Intensity**, the color's alpha and the render feature's **Light
 Intensity**; all three scale it linearly. The glow fades with distance from the apex and is zero at **Range**.
 
-For a fake light that follows an existing Unity spot `Light`, use [Fake Light (Linked)](LinkedFakeLight.md).
+For a fake light that follows an existing Unity spot `Light`, use [Fake Light (Linked)](LinkedFakeLight.md); for a
+glowing sphere, [Fake Point Light](FakePointLight.md).
 
 ## Properties
 

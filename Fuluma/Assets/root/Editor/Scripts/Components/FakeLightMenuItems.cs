@@ -20,16 +20,33 @@ namespace Saesentsessis.Fuluma.Editor.Components
 		/// <summary>
 		/// A Unity spot <see cref="Light"/> with a <see cref="LinkedFakeLight"/> that mirrors it.
 		/// </summary>
-		[MenuItem(Root + "Fake Light (Linked)", false, Priority + 1)]
-		private static void CreateLinkedFakeLight(MenuCommand command)
-		{
-			var go = Create(command, "Fake Light (Linked)", typeof(Light), typeof(LinkedFakeLight));
-			go.GetComponent<Light>().type = LightType.Spot;
-		}
+		[MenuItem(Root + "Fake Spot Light (Linked)", false, Priority + 1)]
+		private static void CreateLinkedFakeSpotLight(MenuCommand command)
+			=> CreateLinked(command, "Fake Spot Light (Linked)", LightType.Spot);
 
-		[MenuItem(Root + "Fake Light Clip Box", false, Priority + 2)]
+		[MenuItem(Root + "Fake Point Light", false, Priority + 2)]
+		private static void CreateFakePointLight(MenuCommand command)
+			=> Create(command, "Fake Point Light", typeof(FakePointLight));
+
+		/// <summary>
+		/// A Unity point <see cref="Light"/> with a <see cref="LinkedFakeLight"/> that mirrors it.
+		/// </summary>
+		[MenuItem(Root + "Fake Point Light (Linked)", false, Priority + 3)]
+		private static void CreateLinkedFakePointLight(MenuCommand command)
+			=> CreateLinked(command, "Fake Point Light (Linked)", LightType.Point);
+
+		[MenuItem(Root + "Fake Light Clip Box", false, Priority + 4)]
 		private static void CreateFakeLightClipBox(MenuCommand command)
 			=> Create(command, "Fake Light Clip Box", typeof(FakeLightClipBox));
+
+		/// <summary>
+		/// A Unity <see cref="Light"/> of <paramref name="type"/> with a <see cref="LinkedFakeLight"/>.
+		/// </summary>
+		private static void CreateLinked(MenuCommand command, string name, LightType type)
+		{
+			var go = Create(command, name, typeof(Light), typeof(LinkedFakeLight));
+			go.GetComponent<Light>().type = type;
+		}
 
 		/// <summary>
 		/// Like Unity's own create menu items: under the context object when there is one (aligned to it), else at the

@@ -26,7 +26,8 @@ namespace Saesentsessis.Fuluma.Editor.Components
 			"Not registered: the linked Light is disabled; the fake light exists only while it is on.", MessageType.Info);
 
 		private static readonly RegistrationStatus.Reason UnsupportedType = new(
-			"Not registered: only Spot lights have a fake equivalent so far.", MessageType.Info);
+			"Not registered: only Spot and Point lights have a fake equivalent (Directional and Area lights have none).",
+			MessageType.Info);
 
 		private static RegistrationStatus.Reason ReasonOf(FakeLightComponent light)
 		{
@@ -46,7 +47,7 @@ namespace Saesentsessis.Fuluma.Editor.Components
 			if (unityLight.enabled == false)
 				return LightOff;
 
-			return unityLight.type != LightType.Spot ? UnsupportedType : RegistrationStatus.Unknown;
+			return unityLight.type is LightType.Spot or LightType.Point ? RegistrationStatus.Unknown : UnsupportedType;
 		}
 
 		private readonly RegistrationStatus _status = new();
