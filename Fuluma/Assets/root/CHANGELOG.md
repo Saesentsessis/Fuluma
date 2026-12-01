@@ -23,6 +23,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Spot light pixels without any glow (the ray misses the light's volume, or the scene hides it) are discarded
   instead of blending zero. No visual change; GPU cost unchanged within measurement noise on desktop and Mali.
 
+## [0.3.1] - 2026-12-01
+
+### Changed
+
+- The Claude Code skills (`plugins/fuluma`) are updated for 0.2.0 and 0.3.0: Compatibility Mode, OpenGL ES 3 and WebGL 2 are
+  supported, the minimum Unity version is 2022.3.20f1, the new log messages (no GPU instancing, no usable GPU buffer type,
+  skipped clip box lights, Compatibility Mode backbuffer depth) and the per-API stripping of the GPU buffer type variants
+  with the build warning in Custom mode are diagnosed, and the Unity YAML reference covers `gpuBufferType`, `customOverrides`
+  and the light buffer depth group. A new eval covers dark lights on older Android phones. No package code changes.
+
 ## [0.3.0] - 2026-11-30
 
 ### Added
@@ -156,7 +166,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   support compute shaders and structured buffers in vertex shaders: verified on Direct3D 11 and 12 and on Vulkan
   (Mali-G52, Mali-G77); OpenGL ES 3.x isn't supported yet (Mali's drivers have no vertex-stage structured buffers).
 
-[Unreleased]: https://github.com/Saesentsessis/Fuluma/compare/0.3.0...HEAD
+[Unreleased]: https://github.com/Saesentsessis/Fuluma/compare/0.3.1...HEAD
+[0.3.1]: https://github.com/Saesentsessis/Fuluma/releases/tag/0.3.1
 [0.3.0]: https://github.com/Saesentsessis/Fuluma/releases/tag/0.3.0
 [0.2.0]: https://github.com/Saesentsessis/Fuluma/releases/tag/0.2.0
 [0.1.0]: https://github.com/Saesentsessis/Fuluma/releases/tag/0.1.0
