@@ -63,7 +63,7 @@ Shader "Hidden/Fuluma/Analytical/SpotLight"
             // _CameraDepthTexture where depth can't be read as an input attachment, or the pass's low-resolution depth
             // when the lights draw into a downsampled buffer, or none (_DEPTH_NONE: the feature's "Use Scene Depth" off).
             // Local on purpose: URP's global keywords of the same name don't leak in.
-            #pragma multi_compile_local _ _DEPTH_AS_INPUT_ATTACHMENT _DEPTH_AS_INPUT_ATTACHMENT_MSAA _DEPTH_LOW_RES _DEPTH_NONE
+            #pragma multi_compile_local _ _FULUMA_DEPTH_INPUT_ATTACHMENT _FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA _DEPTH_LOW_RES _DEPTH_NONE
 
             // Fades the glow where this pass's proxy fragments approach the near plane, which cuts them off with a hard
             // edge when the camera is near the light (feature toggle; only this pass, since only its lights can be
@@ -120,7 +120,7 @@ Shader "Hidden/Fuluma/Analytical/SpotLight"
             // _CameraDepthTexture where depth can't be read as an input attachment, or the pass's low-resolution depth
             // when the lights draw into a downsampled buffer, or none (_DEPTH_NONE: the feature's "Use Scene Depth" off).
             // Local on purpose: URP's global keywords of the same name don't leak in.
-            #pragma multi_compile_local _ _DEPTH_AS_INPUT_ATTACHMENT _DEPTH_AS_INPUT_ATTACHMENT_MSAA _DEPTH_LOW_RES _DEPTH_NONE
+            #pragma multi_compile_local _ _FULUMA_DEPTH_INPUT_ATTACHMENT _FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA _DEPTH_LOW_RES _DEPTH_NONE
 
             // Lights limited by clip boxes (feature setting; only while the store uses boxes). Local, like the others.
             #pragma multi_compile_local _ _FULUMA_CLIP_BOX_SINGLE _FULUMA_CLIP_BOX_PAIR _FULUMA_CLIP_BOX_UNION _FULUMA_CLIP_BOX_EXCLUDE _FULUMA_CLIP_BOXES

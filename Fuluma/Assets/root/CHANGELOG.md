@@ -20,8 +20,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Shader keywords `_DEPTH_AS_INPUT_ATTACHMENT` and `_DEPTH_AS_INPUT_ATTACHMENT_MSAA` are renamed
+  `_FULUMA_DEPTH_INPUT_ATTACHMENT` and `_FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA`; the shader declares the depth input
+  attachment itself. Stripping settings saved with the old names still apply. Shader variant collections that list the
+  old names need updating.
 - Spot light pixels without any glow (the ray misses the light's volume, or the scene hides it) are discarded
   instead of blending zero. No visual change; GPU cost unchanged within measurement noise on desktop and Mali.
+
+### Fixed
+
+- **Players on Unity 6.6 and newer ignored scene depth** wherever the depth input attachment is used (full-resolution
+  drawing, Forward and Deferred, with or without MSAA; seen on Vulkan and D3D12): glow showed through walls and floors,
+  and hard seams appeared where light volumes met geometry. URP's build stripper removed the depth input attachment
+  shader variants, because Fuluma used URP's own keyword names, and players fell back to a variant without scene depth.
+  The Editor was not affected.
 
 ## [0.3.1] - 2026-12-01
 
