@@ -106,15 +106,18 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var tan = math.tan(math.radians(FieldOfView * 0.5f));
 
 			// The pixel center's ray (the image is radially symmetric, so a flipped target reads the same).
-			var expectedValues = new double[Size * Size];
+			// Every pixel's brute force at once (BruteForceGlow.PointRelative, Burst, in parallel): range 1 at the origin.
+			var origins = new double3[Size * Size];
+			var directions = new double3[Size * Size];
 			for (var y = 0; y < Size; y++)
 			for (var x = 0; x < Size; x++)
 			{
 				var ndc = new float2((x + 0.5f) / Size * 2f - 1f, (y + 0.5f) / Size * 2f - 1f);
-				var direction = math.normalize(new double3(ndc.x * tan, ndc.y * tan, 1.0));
-				expectedValues[y * Size + x] = BruteForce(new double3(0.0, 0.0, -distance), direction, hg ? anisotropy : 0.0,
-					unityFalloff, pointLamp);
+				origins[y * Size + x] = new double3(0.0, 0.0, -distance);
+				directions[y * Size + x] = math.normalize(new double3(ndc.x * tan, ndc.y * tan, 1.0));
 			}
+
+			var expectedValues = BruteForceGlow.PointRelative(origins, directions, 1.0, hg ? anisotropy : 0.0, unityFalloff, pointLamp);
 
 			// As in the model study: relative errors only where the glow is at least 1% of the brightest pixel's (at the
 			// silhouette it falls to 0); fainter pixels within 1% of that brightest value.
@@ -147,48 +150,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			TestContext.WriteLine($"{compared} pixels compared, worst relative error {worst:P3} at {worstPixel}");
 			Assert.Greater(compared, 100, "The light should cover many pixels.");
 			Assert.Less(worst, tolerance, $"Worst pixel {worstPixel}");
-		}
-
-		/// <summary>
-		/// The glow along a ray by brute force (midpoint rule in s, 20000 steps over the chord): the shader's model with the
-		/// light at the origin, range 1, white, intensity 1.
-		/// </summary>
-		private static double BruteForce(double3 origin, double3 direction, double g, bool unityFalloff, bool pointLamp)
-		{
-			var tClosest = -math.dot(origin, direction);
-			var closest = origin + direction * tClosest;
-			var h2 = math.dot(closest, closest);
-			if (h2 >= 1.0)
-				return 0.0;
-
-			var half = math.sqrt(1.0 - h2);
-			var near = math.max(tClosest - half, 0.0);
-			var far = tClosest + half;
-			if (far <= near)
-				return 0.0;
-
-			// The lamp size pads h (FULUMA_SOURCE_RADIUS), or keeps it above FULUMA_POINT_LAMP_MIN_H for a point lamp.
-			var paddedH2 = pointLamp ? math.max(h2, 1e-8) : h2 + 0.02 * 0.02;
-
-			const int steps = 20000;
-			var ds = (far - near) / steps;
-			var sum = 0.0;
-			for (var i = 0; i < steps; i++)
-			{
-				var s = near + (i + 0.5) * ds - tClosest;
-				var d2 = h2 + s * s;
-				var window = unityFalloff ? math.saturate(1.0 - d2 * d2) : math.saturate(1.0 - d2);
-				var phase = 1.0;
-				if (g > 0.0)
-				{
-					var cos = -s / math.sqrt(math.max(d2, 1e-24));
-					phase = (1.0 - g * g) / math.pow(1.0 + g * g - 2.0 * g * cos, 1.5);
-				}
-
-				sum += window * window * phase / (paddedH2 + s * s) * ds;
-			}
-
-			return unityFalloff ? sum : sum / (4.0 * math.PI_DBL);
 		}
 
 		/// <summary>

@@ -229,6 +229,259 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		}
 
 		/// <summary>
+		/// With clip boxes in use the point pass draws every region class by class (no boxes, one box, keep minus
+		/// subtract, two keeps, two subtracts, general), each with its own shader variant, from the counts the culler
+		/// reports: <see cref="PointLightCuller"/> must order every region of both pools by class and report each class's
+		/// run, also when the visible-light maximum cuts a region short. Point twin of
+		/// <c>SpotLightCullingTests.Culling_ClipClasses_OrderEveryRegionByBoxCount</c> (the culler's partition code is its
+		/// own copy). Guards lights drawn with the wrong clip variant: a light without boxes clipped by another light's
+		/// boxes, or a boxed light drawn unclipped.
+		/// </summary>
+		[TestCase(true, MaxLights)]
+		[TestCase(false, MaxLights)]
+		[TestCase(true, 25)]
+		public void Culling_ClipClasses_OrderEveryRegionByBoxCount(bool lods, int maxLights)
+		{
+			var room = _store.AddClipBox(new Placement { Position = new Vector3(0f, 0f, 20f), Rotation = Quaternion.identity }, ClipBoxData.Default);
+			var hole = _store.AddClipBox(new Placement { Position = new Vector3(0f, 0f, 20f), Rotation = Quaternion.identity }, ClipBoxData.Default);
+			var hall = _store.AddClipBox(new Placement { Position = new Vector3(0f, 0f, 30f), Rotation = Quaternion.identity }, ClipBoxData.Default);
+
+			// Per configuration: its references and the class they belong to.
+			var configurations = new (ClipBoxReference[] boxes, int clipClass)[]
+			{
+				(new ClipBoxReference[0], ClipClassJob.NoBoxes),
+				(new[] { ClipBoxReference.Keep(room) }, ClipClassJob.OneBox),
+				(new[] { ClipBoxReference.Subtract(hole) }, ClipClassJob.OneBox),
+				(new[] { ClipBoxReference.Keep(room), ClipBoxReference.Subtract(hole) }, ClipClassJob.KeepMinusSubtract),
+				(new[] { ClipBoxReference.Subtract(hole), ClipBoxReference.Keep(room) }, ClipClassJob.KeepMinusSubtract),
+				(new[] { ClipBoxReference.Keep(room), ClipBoxReference.Keep(hall) }, ClipClassJob.TwoKeeps),
+				(new[] { ClipBoxReference.Subtract(hole), ClipBoxReference.Subtract(hall) }, ClipClassJob.TwoSubtracts),
+				(new[] { ClipBoxReference.Keep(room), ClipBoxReference.Subtract(hole), ClipBoxReference.Subtract(hall) }, ClipClassJob.General),
+				(new[] { ClipBoxReference.Keep(room), ClipBoxReference.Keep(hall), ClipBoxReference.Subtract(hole), ClipBoxReference.Subtract(hall) }, ClipClassJob.General)
+			};
+
+			// Lights from right at the camera (inside pass) to far away (coarse LODs), classes interleaved; every third
+			// one follows a Transform (the dynamic pool), with the configurations shifted so both pools hold every class.
+			var transforms = new List<GameObject>();
+			var staticClasses = new List<int>();
+			var dynamicClasses = new List<int>();
+
+			try
+			{
+				for (var i = 0; i < 135; i++)
+				{
+					var position = new Vector3((i % 5 - 2) * 0.7f, 0f, 0.5f + i * 0.9f);
+					var dynamic = i % 3 == 2;
+					var configuration = configurations[(i + (dynamic ? i / 3 : 0)) % configurations.Length];
+					LightHandle light;
+
+					if (dynamic)
+					{
+						var go = new GameObject("Fuluma Culling Test Light") { hideFlags = HideFlags.HideAndDontSave };
+						go.transform.position = position;
+						transforms.Add(go);
+						light = _store.AddPointLight(go.transform, Point(2.5f));
+						dynamicClasses.Add(configuration.clipClass);
+					}
+					else
+					{
+						light = _store.AddPointLight((float3)position, Point(2.5f));
+						staticClasses.Add(configuration.clipClass);
+					}
+
+					Assert.IsTrue(_store.SetClipBoxes(light, configuration.boxes));
+				}
+
+				var camera = lods ? CullingCamera(0.3f) : SingleLodCullingCamera(0.3f);
+				_culler.Schedule(_store, camera, _store.StaticPointLightCount, _store.DynamicPointLightCount, partitionByClipClass: true);
+				_culler.Complete(maxLights);
+				Assert.IsTrue(_culler.PartitionedByClipClass);
+				Assert.IsTrue(_culler.SplitsLargeLights);
+
+				var seen = new int[ClipClassJob.ClassCount];
+				var seenPerPool = new int[2];
+
+				void Check(LightTransformMode pool, RangeInt range, ClipClassCounts clipClasses, string name)
+				{
+					var classes = pool == LightTransformMode.Static ? staticClasses : dynamicClasses;
+					Assert.LessOrEqual(clipClasses.Stored, range.length, name);
+
+					var indices = _culler.GetIndices(range);
+					for (var i = 0; i < indices.Length; i++)
+					{
+						// The class whose run holds position i (past every stored run: general).
+						var expected = 0;
+						for (var run = clipClasses[0]; expected < ClipClassJob.General && i >= run; run += clipClasses[expected])
+							expected++;
+
+						Assert.AreEqual(expected, classes[(int)indices[i]],
+							$"{pool} {name}: light {indices[i]} at {i} of {indices.Length} ({clipClasses}).");
+						seen[expected]++;
+						seenPerPool[(int)pool]++;
+					}
+				}
+
+				foreach (var pool in new[] { LightTransformMode.Static, LightTransformMode.Dynamic })
+				{
+					Check(pool, _culler.InsideDraw(pool, out var insideClasses), insideClasses, "inside");
+					for (var lod = 0; lod < _culler.LodCount; lod++)
+					{
+						Check(pool, _culler.OutsideDraw(pool, lod, out var outsideClasses), outsideClasses, $"lod{lod}");
+						Check(pool, _culler.LargeDraw(pool, lod, out var largeClasses), largeClasses, $"large{lod}");
+					}
+				}
+
+				TestContext.WriteLine($"POINT CLASSES visible {_culler.Visible} (dropped {_culler.Dropped}; static {seenPerPool[0]}, " +
+				                      $"dynamic {seenPerPool[1]}): {string.Join(" / ", seen)}");
+				Assert.AreEqual(_culler.Visible, seen.Sum(), "Every visible light sits in exactly one class run.");
+
+				if (maxLights < MaxLights)
+				{
+					// A cut keeps each region's beginning (the first classes) and the static pool before the dynamic one.
+					Assert.Greater(_culler.Dropped, 0, "The maximum should cut some regions short.");
+					Assert.AreEqual(maxLights, _culler.Visible);
+					Assert.Greater(seen[ClipClassJob.NoBoxes], 0, "class 0");
+				}
+				else
+				{
+					for (var c = 0; c < seen.Length; c++)
+						Assert.Greater(seen[c], 0, $"class {c}");
+
+					Assert.Greater(seenPerPool[0], 0, "Static lights should be visible.");
+					Assert.Greater(seenPerPool[1], 0, "Dynamic lights should be visible.");
+					Assert.Greater(_culler.InsideDraw(LightTransformMode.Static).length, 0, "Some lights should use the inside pass.");
+				}
+
+				// Without the partition: no classes (every light counts as having several boxes).
+				_culler.Schedule(_store, camera, _store.StaticPointLightCount, _store.DynamicPointLightCount);
+				_culler.Complete(maxLights);
+				Assert.IsFalse(_culler.PartitionedByClipClass);
+				_culler.OutsideDraw(LightTransformMode.Static, 0, out var none);
+				Assert.AreEqual(0, none.Stored);
+			}
+			finally
+			{
+				// Empty the store first: its TransformAccessArray holds these Transforms.
+				_store.Clear();
+				foreach (var go in transforms)
+					Object.DestroyImmediate(go);
+			}
+		}
+
+		/// <summary>
+		/// The point pass draws every bucket (inside, each LOD, each LOD's large lights, per pool) as a range of one index
+		/// buffer: the kept lights of every slot back to back, static pool first, uploaded with one call into a buffer
+		/// sized for the visible lights. The ranges must tile [0, Visible) without gap or overlap, list no light twice
+		/// within a pool, hold only lights of their own pool, and the uploaded buffer must be those indices in that order;
+		/// also when the visible-light maximum cuts the list. Point twin of
+		/// <c>SpotLightCullingTests.Culling_DrawRanges_AreBackToBack_AndUploadedTogether</c> (the point culler's
+		/// compaction is its own copy), with both pools.
+		/// <para>Guards draws reading another bucket's lights (the wrong LOD mesh, the wrong pass) or indices past the
+		/// uploaded ones.</para>
+		/// </summary>
+		[Test]
+		public void Culling_DrawRanges_AreBackToBack_AndUploadedTogether([Values(MaxLights, 25)] int maxLights,
+			[Values(false, true)] bool splitLargeLights)
+		{
+			// Lights from right at the camera (inside pass) to far away (coarse LODs), large and small ones; every third
+			// one follows a Transform (the dynamic pool).
+			var transforms = new List<GameObject>();
+			try
+			{
+				for (var i = 0; i < 120; i++)
+				{
+					var position = new Vector3((i % 5 - 2) * 0.7f, 0f, 0.5f + i * 1.1f);
+					var range = 1f + i % 4;
+					if (i % 3 == 2)
+					{
+						var go = new GameObject("Fuluma Culling Test Light") { hideFlags = HideFlags.HideAndDontSave };
+						go.transform.position = position;
+						transforms.Add(go);
+						_store.AddPointLight(go.transform, Point(range));
+					}
+					else
+					{
+						_store.AddPointLight((float3)position, Point(range));
+					}
+				}
+
+				var largeScreenSize = splitLargeLights ? LightBufferScaling.DefaultLargeLightScreenSize : 0f;
+				_culler.Schedule(_store, CullingCamera(largeScreenSize), _store.StaticPointLightCount, _store.DynamicPointLightCount);
+				_culler.Complete(maxLights);
+				Assert.AreEqual(splitLargeLights, _culler.SplitsLargeLights);
+
+				var expected = new List<uint>();
+				var next = 0;
+				var filledRanges = 0;
+				var perPool = new int[2];
+
+				foreach (var pool in new[] { LightTransformMode.Static, LightTransformMode.Dynamic })
+				{
+					// Slot order within a pool: inside, the LODs, the large LODs.
+					var ranges = new List<RangeInt> { _culler.InsideDraw(pool) };
+					for (var lod = 0; lod < _culler.LodCount; lod++)
+						ranges.Add(_culler.OutsideDraw(pool, lod));
+					for (var lod = 0; lod < _culler.LodCount; lod++)
+						ranges.Add(_culler.LargeDraw(pool, lod));
+
+					var poolCount = pool == LightTransformMode.Static ? _store.StaticPointLightCount : _store.DynamicPointLightCount;
+					var inPool = new HashSet<uint>();
+
+					foreach (var range in ranges)
+					{
+						if (range.length == 0)
+							continue;
+
+						Assert.AreEqual(next, range.start, $"{pool}: draw ranges are back to back.");
+						next = range.end;
+						filledRanges++;
+
+						foreach (var index in _culler.GetIndices(range))
+						{
+							Assert.Less(index, (uint)poolCount, $"{pool}: an index beyond the pool.");
+							Assert.IsTrue(inPool.Add(index), $"{pool}: light {index} is listed twice.");
+							expected.Add(index);
+						}
+					}
+
+					perPool[(int)pool] = inPool.Count;
+				}
+
+				Assert.AreEqual(_culler.Visible, next, "The ranges cover every visible light.");
+				// A cut list ends inside the static pool's first buckets.
+				Assert.Greater(filledRanges, maxLights < MaxLights ? 1 : 3, "The scene should fill several buckets.");
+				if (splitLargeLights)
+					Assert.Greater(_culler.LowResolutionLights, 0, "The scene should have inside or large lights.");
+
+				if (maxLights < MaxLights)
+				{
+					Assert.Greater(_culler.Dropped, 0, "The maximum should cut the list.");
+					Assert.AreEqual(maxLights, _culler.Visible);
+				}
+				else
+				{
+					Assert.AreEqual(0, _culler.Dropped);
+					Assert.Greater(perPool[0], 0, "Static lights should be visible.");
+					Assert.Greater(perPool[1], 0, "Dynamic lights should be visible.");
+				}
+
+				GpuRequirement.IgnoreWithoutGraphicsDevice();
+				_culler.Upload();
+				Assert.AreEqual(math.ceilpow2(math.max(_culler.Visible, 64)), _culler.Buffer.count, "Sized for the visible lights.");
+				var uploaded = new uint[_culler.Visible];
+				_culler.Buffer.GetData(uploaded, 0, 0, uploaded.Length);
+				CollectionAssert.AreEqual(expected, uploaded);
+			}
+			finally
+			{
+				// Empty the store first: its TransformAccessArray holds these Transforms.
+				_store.Clear();
+				foreach (var go in transforms)
+					Object.DestroyImmediate(go);
+			}
+		}
+
+		/// <summary>
 		/// CPU time of culling 65536 static point lights for one camera, with the scenes and light sizes of
 		/// <c>SpotLightCullingTests.Benchmark_Culling65536Lights</c> (ranges 1 to 5, all around the camera or all in front
 		/// of it), so the two compare directly: all worker threads, one thread, and the index upload.

@@ -185,6 +185,126 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			AssertLightBoxes(linked, Reference(room, ClipBoxRole.Keep));
 		}
 
+		private FakePointLight CreatePointLight(bool activate, params ClipBoxSlot[] boxes)
+		{
+			var go = Track(new GameObject("Point"));
+			go.SetActive(false);
+			var light = go.AddComponent<FakePointLight>();
+			light.OverrideStore = _store;
+
+			var slots = ClipBoxSlots.None;
+			for (var i = 0; i < boxes.Length; i++)
+				slots[i] = boxes[i];
+
+			light.ClipBoxes = slots;
+			go.SetActive(activate);
+			return light;
+		}
+
+		/// <summary>
+		/// A <see cref="FakePointLight"/> uses its clip box slots like a spot light does: whichever of the light and its
+		/// boxes is enabled first, across a switch of its pool (Sync Transform re-registers it), when a box is disabled
+		/// and enabled again, and when the slots are replaced.
+		/// <para>Guards the point light component's box handling, new with point lights: the box tests so far only
+		/// create spot lights, and a point light's references live in the point pools.</para>
+		/// </summary>
+		[Test]
+		public void FakePointLight_UsesItsBoxes_WhicheverIsEnabledFirst_AndThroughAPoolSwitch()
+		{
+			// Boxes first.
+			var room = CreateBox(Vector3.zero, ClipBoxData.Default);
+			var neighbour = CreateBox(new Vector3(5f, 0f, 0f), ClipBoxData.Default, syncTransform: true);
+			var light = CreatePointLight(true, new ClipBoxSlot(room, ClipBoxRole.Keep), new ClipBoxSlot(neighbour, ClipBoxRole.Subtract));
+
+			Assert.AreEqual(FakeLightType.Point, LightHandleOf(light).Type);
+			AssertLightBoxes(light, Reference(room, ClipBoxRole.Keep), Reference(neighbour, ClipBoxRole.Subtract));
+			Assert.AreEqual(2, _store.GetPointLightClipBoxReferences(LightTransformMode.Static)[0].UsedCount, "In the point pool's references.");
+
+			// Light first: the boxes arrive later.
+			var late = CreateBox(new Vector3(-5f, 0f, 0f), ClipBoxData.Default, active: false);
+			var early = CreatePointLight(true, new ClipBoxSlot(late, ClipBoxRole.Keep));
+			AssertLightBoxes(early);
+			late.gameObject.SetActive(true);
+			AssertLightBoxes(early, Reference(late, ClipBoxRole.Keep));
+
+			// The other pool: a new registration with the same boxes.
+			var staticHandle = LightHandleOf(light);
+			light.SyncTransform = true;
+			Assert.AreEqual(LightTransformMode.Dynamic, LightHandleOf(light).Mode);
+			Assert.IsFalse(_store.Contains(staticHandle));
+			AssertLightBoxes(light, Reference(room, ClipBoxRole.Keep), Reference(neighbour, ClipBoxRole.Subtract));
+
+			// A box going away and coming back.
+			room.enabled = false;
+			AssertLightBoxes(light, Reference(neighbour, ClipBoxRole.Subtract));
+			room.enabled = true;
+			AssertLightBoxes(light, Reference(room, ClipBoxRole.Keep), Reference(neighbour, ClipBoxRole.Subtract));
+
+			// New slots replace the old ones; an empty slot in between is skipped.
+			var slots = ClipBoxSlots.None;
+			slots[2] = new ClipBoxSlot(late, ClipBoxRole.Subtract);
+			light.ClipBoxes = slots;
+			AssertLightBoxes(light, Reference(late, ClipBoxRole.Subtract));
+		}
+
+		/// <summary>
+		/// A <see cref="LinkedFakeLight"/> follows its <see cref="Light"/>'s type: Spot to Point to Spot replaces the fake
+		/// light each time (another type, another pool), and every replacement must carry the component's clip boxes
+		/// over; an unsupported type in between leaves no fake light, and the boxes are back with the next supported one.
+		/// <para>Guards boxes silently lost when a linked light changes type: the new registration is a different handle
+		/// in a different pool, and only the component knows its boxes.</para>
+		/// </summary>
+		[Test]
+		public void LinkedFakeLight_ChangingType_SpotPointSpot_KeepsItsBoxes()
+		{
+			var room = CreateBox(Vector3.zero, ClipBoxData.Default);
+			var pillar = CreateBox(new Vector3(1f, 0f, 0f), ClipBoxData.Default, syncTransform: true);
+
+			var go = Track(new GameObject("Linked"));
+			go.SetActive(false);
+			var unityLight = go.AddComponent<Light>();
+			unityLight.type = LightType.Spot;
+			var linked = go.AddComponent<LinkedFakeLight>();
+			linked.OverrideStore = _store;
+			linked.ClipBoxes = new ClipBoxSlots(new ClipBoxSlot(room, ClipBoxRole.Keep), new ClipBoxSlot(pillar, ClipBoxRole.Subtract));
+			go.SetActive(true);
+
+			var expected = new[] { Reference(room, ClipBoxRole.Keep), Reference(pillar, ClipBoxRole.Subtract) };
+			Assert.AreEqual(FakeLightType.Spot, LightHandleOf(linked).Type);
+			AssertLightBoxes(linked, expected);
+
+			unityLight.type = LightType.Point;
+			LinkedFakeLightSystem.PollAll();
+			Assert.AreEqual(FakeLightType.Point, LightHandleOf(linked).Type);
+			Assert.AreEqual(0, _store.SpotLightCount);
+			Assert.AreEqual(1, _store.PointLightCount);
+			AssertLightBoxes(linked, expected);
+			Assert.AreEqual(2, _store.GetPointLightClipBoxReferences(LightTransformMode.Static)[0].UsedCount, "In the point pool's references.");
+
+			// Dynamic as a point light, then back to a spot light in the dynamic pool.
+			linked.SyncTransform = true;
+			Assert.AreEqual(LightTransformMode.Dynamic, LightHandleOf(linked).Mode);
+			AssertLightBoxes(linked, expected);
+
+			unityLight.type = LightType.Spot;
+			LinkedFakeLightSystem.PollAll();
+			Assert.AreEqual(FakeLightType.Spot, LightHandleOf(linked).Type);
+			Assert.AreEqual(1, _store.DynamicSpotLightCount);
+			Assert.AreEqual(0, _store.PointLightCount);
+			AssertLightBoxes(linked, expected);
+
+			// No fake light for a directional Light; the boxes return with the point light.
+			unityLight.type = LightType.Directional;
+			LinkedFakeLightSystem.PollAll();
+			Assert.IsFalse(linked.HasFakeLight);
+			Assert.AreEqual(0, _store.SpotLightCount + _store.PointLightCount);
+
+			unityLight.type = LightType.Point;
+			LinkedFakeLightSystem.PollAll();
+			Assert.AreEqual(FakeLightType.Point, LightHandleOf(linked).Type);
+			AssertLightBoxes(linked, expected);
+		}
+
 		[Test]
 		public void PlayModeSwitch_RestoresBoxesAndReferences()
 		{

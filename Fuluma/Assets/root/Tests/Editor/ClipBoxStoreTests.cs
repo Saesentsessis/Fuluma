@@ -442,6 +442,136 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.IsTrue(_store.Contains(light), "Lights stay.");
 		}
 
+		/// <summary>
+		/// Boxes added after <see cref="LightStore.ClearClipBoxes"/>: removals before the clear shuffle the order in which
+		/// the slot allocator hands indices out again, so the first new box lands on a non-zero index with empty holes
+		/// below it (the only way into <c>ClipBoxArray.EnsureIndex</c>). Every old handle must stay dead even where its
+		/// index is reused, each new box must be the one stored at its index, the holes must contain nothing, and lights
+		/// must be able to reference the new boxes. Guards a stale handle reaching a new box (the same index after a
+		/// clear) and a light clipped by whatever a hole holds.
+		/// </summary>
+		[Test]
+		public void ClearClipBoxes_ThenAdd_KeepsIndicesHandlesAndBoxesConsistent()
+		{
+			var spot = _store.AddSpotLight(PlacementAt(float3.zero), SpotLightData.Default);
+			var point = _store.AddPointLight(float3.zero, PointLightData.Default);
+
+			var old = new ClipBoxHandle[6];
+			for (var i = 0; i < old.Length; i++)
+				old[i] = _store.AddClipBox(PlacementAt(new float3(i * 10f, 0f, 0f)), ClipBoxData.Default);
+
+			Assert.IsTrue(_store.SetClipBoxes(spot, new[] { ClipBoxReference.Keep(old[5]), ClipBoxReference.Subtract(old[2]) }));
+			Assert.IsTrue(_store.SetClipBoxes(point, new[] { ClipBoxReference.Keep(old[4]) }));
+
+			// Each removal swaps the allocator's last live slot into the freed place: the free order is no longer 0, 1, 2...
+			Assert.IsTrue(_store.Remove(old[1]));
+			Assert.IsTrue(_store.Remove(old[3]));
+			Assert.IsTrue(_store.Remove(old[0]));
+
+			_store.ClearClipBoxes();
+
+			Assert.AreEqual(0, _store.ClipBoxCount);
+			Assert.AreEqual(0, _store.ClipBoxIndexCount, "No indices are in use after a clear.");
+			foreach (var handle in old)
+				Assert.IsFalse(_store.Contains(handle), "A box from before the clear.");
+
+			var read = new ClipBoxReference[LightStore.MaxClipBoxesPerLight];
+			Assert.IsTrue(_store.TryGetClipBoxes(spot, read, out var count));
+			Assert.AreEqual(0, count, "The clear empties the lights' references.");
+			Assert.IsTrue(_store.TryGetClipBoxes(point, read, out count));
+			Assert.AreEqual(0, count);
+
+			// New boxes, each around its own point x = 100 + 10 i (unit cubes: they don't overlap).
+			var fresh = new List<ClipBoxHandle>();
+			var centers = new List<float3>();
+			var indices = new List<int>();
+
+			for (var i = 0; i < 9; i++)
+			{
+				var center = new float3(100f + i * 10f, 0f, 0f);
+				ClipBoxHandle handle;
+				if (i % 3 == 2)
+				{
+					// Every third box follows a Transform.
+					var transform = Track(new GameObject()).transform;
+					transform.position = center;
+					handle = _store.AddClipBox(transform, ClipBoxData.Default);
+				}
+				else
+				{
+					handle = _store.AddClipBox(PlacementAt(center), ClipBoxData.Default);
+				}
+
+				CollectionAssert.DoesNotContain(indices, handle.Slot.Index, "A live box's index was handed out again.");
+				fresh.Add(handle);
+				centers.Add(center);
+				indices.Add(handle.Slot.Index);
+
+				Assert.AreEqual(fresh.Count, _store.ClipBoxCount);
+				Assert.Less(handle.Slot.Index, _store.ClipBoxIndexCount, "The index count covers every live box.");
+
+				// Old handles stay dead, also the ones whose index a new box now has.
+				foreach (var stale in old)
+					Assert.IsFalse(_store.Contains(stale), $"The handle of old box {stale.Slot.Index} is valid again after {fresh.Count} adds.");
+
+				// Every box so far is the one stored at its index.
+				var boxes = _store.GetClipBoxes();
+				for (var b = 0; b < fresh.Count; b++)
+				{
+					Assert.IsTrue(_store.Contains(fresh[b]), $"New box {b}.");
+					for (var c = 0; c < centers.Count; c++)
+						Assert.AreEqual(b == c, boxes[indices[b]].Contains(centers[c]), $"Box {b} (index {indices[b]}) and the center of box {c}.");
+				}
+
+				// Indices without a live box hold a box that contains nothing.
+				for (var index = 0; index < _store.ClipBoxIndexCount; index++)
+				{
+					if (indices.Contains(index))
+						continue;
+
+					foreach (var holePoint in centers)
+						Assert.IsFalse(boxes[index].Contains(holePoint), $"The hole at index {index} contains a point.");
+					for (var o = 0; o < old.Length; o++)
+						Assert.IsFalse(boxes[index].Contains(new float3(o * 10f, 0f, 0f)), $"The hole at index {index} still holds old box {o}.");
+				}
+			}
+
+			TestContext.WriteLine($"Indices after the clear: {string.Join(", ", indices)}");
+			Assert.AreNotEqual(0, indices[0],
+				"The setup no longer makes the first box after the clear skip indices: this test doesn't reach the holes any more.");
+
+			// Lights reference the new boxes like any others (packed with the new indices).
+			var spotBoxes = new[] { ClipBoxReference.Keep(fresh[0]), ClipBoxReference.Subtract(fresh[2]) };
+			var pointBoxes = new[] { ClipBoxReference.Subtract(fresh[8]), ClipBoxReference.Keep(fresh[1]) };
+			Assert.IsTrue(_store.SetClipBoxes(spot, spotBoxes));
+			Assert.IsTrue(_store.SetClipBoxes(point, pointBoxes));
+
+			Assert.IsTrue(_store.TryGetClipBoxes(spot, read, out count));
+			Assert.AreEqual(2, count);
+			Assert.AreEqual(spotBoxes[0], read[0]);
+			Assert.AreEqual(spotBoxes[1], read[1]);
+			Assert.IsTrue(_store.TryGetClipBoxes(point, read, out count));
+			Assert.AreEqual(2, count);
+			Assert.AreEqual(pointBoxes[0], read[0]);
+			Assert.AreEqual(pointBoxes[1], read[1]);
+
+			var packed = _store.GetSpotLightClipBoxReferences(LightTransformMode.Static)[0];
+			Assert.AreEqual(PackedClipBoxReferences.Encode(indices[0], ClipBoxRole.Keep), packed[0]);
+			Assert.AreEqual(PackedClipBoxReferences.Encode(indices[2], ClipBoxRole.Subtract), packed[1]);
+
+			// The dynamic boxes follow their own Transforms after the clear.
+			_store.ScheduleDynamicClipBoxSync().Complete();
+			for (var b = 0; b < fresh.Count; b++)
+				Assert.IsTrue(_store.GetClipBoxes()[indices[b]].Contains(centers[b]), $"Box {b} after a dynamic sync.");
+
+			// An old reference can't be set, and removing a new box drops it from its lights only.
+			Assert.IsFalse(_store.SetClipBoxes(spot, new[] { ClipBoxReference.Keep(old[4]) }));
+			Assert.IsTrue(_store.Remove(fresh[2]));
+			Assert.IsTrue(_store.TryGetClipBoxes(spot, read, out count));
+			Assert.AreEqual(1, count);
+			Assert.AreEqual(spotBoxes[0], read[0]);
+		}
+
 		// ---------- Dirty ranges ----------
 
 		[Test]

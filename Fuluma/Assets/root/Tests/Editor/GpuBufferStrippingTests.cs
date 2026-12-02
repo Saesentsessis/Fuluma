@@ -7,6 +7,7 @@ using Saesentsessis.Fuluma.Tests.Editor.Utils;
 using Saesentsessis.Rendering.Capabilities;
 using Saesentsessis.Shaders.Stripping;
 using UnityEditor;
+using UnityEditor.Rendering;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
@@ -250,6 +251,181 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				settings, asset.Assets, warnings);
 			Assert.AreEqual(1, warnings.Count, string.Join("\n", warnings));
 			StringAssert.Contains("structured buffer spot light variants for Android on Vulkan", warnings[0]);
+		}
+
+		/// <summary>
+		/// The point light shader has the same GPU buffer type variants as the spot light shader, kept per compiler
+		/// platform by the same table. For every platform row the spot test checks, the point pattern must keep exactly
+		/// the buffer types the spot pattern keeps, and the build check must warn about a Custom selection that strips a
+		/// reachable point variant, naming the point light shader, while a spot-only selection warns only about spot
+		/// variants.
+		/// <para>Guards point lights drawing nothing in players of one platform (a point pattern built without the
+		/// platform, or the check looking only at the spot schema: both shaders were added at different times).</para>
+		/// </summary>
+		[Test]
+		public void PointLightVariants_FollowTheSamePlatformTable_AndTheBuildCheckCoversThem()
+		{
+			using var asset = new FeatureAsset(GpuBufferType.Auto);
+			var feature = asset.Feature;
+			var windows = BuildTarget.StandaloneWindows64;
+			var contexts = new[]
+			{
+				null,
+				new StrippingContext(windows, Array.Empty<RenderPipelineAsset>(), false),
+				Context(windows, GraphicsDeviceType.Direct3D11),
+				Context(windows, GraphicsDeviceType.Direct3D12),
+				Context(windows, GraphicsDeviceType.Direct3D12, GraphicsDeviceType.Direct3D11),
+				Context(BuildTarget.Android, GraphicsDeviceType.OpenGLES3),
+				Context(BuildTarget.Android, GraphicsDeviceType.Vulkan),
+				Context(BuildTarget.WebGL, GraphicsDeviceType.OpenGLES3)
+			};
+
+			var pointSchema = FulumaShaderKeywords.PointLight;
+			var pointGroup = pointSchema.IndexOf(FulumaShaderKeywords.GpuBufferType);
+			foreach (var type in new[] { GpuBufferType.Auto, GpuBufferType.PreferStructured, GpuBufferType.Constant })
+			{
+				feature.GpuBufferType = type;
+				for (var i = 0; i < contexts.Length; i++)
+				{
+					var spot = KeptBy(FulumaShaderStrippingSource.SpotLightPattern(feature, contexts[i]));
+					var point = FulumaShaderStrippingSource.VariantsOf(
+						pointSchema.GetValues(FulumaShaderStrippingSource.PointLightPattern(feature, contexts[i]), pointGroup));
+					Assert.AreEqual(spot, point, $"{type}, context {i}: the point shader keeps the spot shader's buffer types.");
+					Assert.AreNotEqual(GpuBufferVariants.None, point, $"{type}, context {i}: something is kept.");
+				}
+			}
+
+			feature.GpuBufferType = GpuBufferType.Auto;
+			var d3d12 = new[] { GraphicsDeviceType.Direct3D12 };
+			var warnings = new List<string>();
+
+			// Denied in the point schema only.
+			var pointOnly = new ShaderStrippingSettings { Mode = StrippingMode.Custom };
+			pointOnly.DefaultSelection.Deny(pointSchema, pointGroup, FulumaShaderKeywords.StructuredBuffers);
+			FulumaBufferTypeBuildCheck.Check(windows, d3d12, pointOnly, asset.Assets, warnings);
+			Assert.AreEqual(1, warnings.Count, string.Join("\n", warnings));
+			StringAssert.Contains("structured buffer point light variants for Standalone on Direct3D12", warnings[0]);
+
+			// Denied in the spot schema only: no word about point lights.
+			warnings.Clear();
+			FulumaBufferTypeBuildCheck.Check(windows, d3d12, CustomDenying(FulumaShaderKeywords.StructuredBuffers), asset.Assets, warnings);
+			Assert.AreEqual(1, warnings.Count, string.Join("\n", warnings));
+			StringAssert.Contains("spot light variants", warnings[0]);
+
+			// Denied in both: one warning each.
+			warnings.Clear();
+			var both = CustomDenying(FulumaShaderKeywords.StructuredBuffers);
+			both.DefaultSelection.Deny(pointSchema, pointGroup, FulumaShaderKeywords.StructuredBuffers);
+			FulumaBufferTypeBuildCheck.Check(windows, d3d12, both, asset.Assets, warnings);
+			Assert.AreEqual(2, warnings.Count, string.Join("\n", warnings));
+			StringAssert.Contains("spot light variants", warnings[0]);
+			StringAssert.Contains("point light variants", warnings[1]);
+		}
+
+		/// <summary>
+		/// A project often has several renderers (quality levels, a 2D and a 3D one), each with its own Fuluma feature and
+		/// settings. Automatic stripping must keep what every one of them draws with: one pattern per distinct feature
+		/// setup, every feature named once, for each of the three shaders.
+		/// <para>Guards a build that keeps only the first (or last) feature's variants: the other quality levels would
+		/// draw nothing in the player.</para>
+		/// </summary>
+		[Test]
+		public void Source_WithSeveralFeatures_KeepsEachOnesPattern()
+		{
+			using var first = new FeatureAsset(GpuBufferType.Auto);
+			using var second = new FeatureAsset(GpuBufferType.Constant);
+			using var twin = new FeatureAsset(GpuBufferType.Auto);
+			second.Feature.name = "Second Feature";
+			twin.Feature.name = "Twin Feature";
+			second.Feature.ScatteringPhase = ScatteringPhase.HenyeyGreenstein;
+			second.Feature.UseNearPlaneFade = first.Feature.UseNearPlaneFade == false;
+			second.Feature.LightBufferUpsample = LightBufferUpsample.Bilinear;
+			second.Feature.LightBufferScale = 0.5f;
+
+			var context = new StrippingContext(BuildTarget.StandaloneWindows64,
+				new RenderPipelineAsset[] { first.Asset, second.Asset, twin.Asset }, false)
+				.ForPlatform(ShaderCompilerPlatformOf(GraphicsDeviceType.Direct3D11), new[] { GraphicsDeviceType.Direct3D11 });
+			var source = new FulumaShaderStrippingSource();
+
+			foreach (var schema in source.Schemas)
+			{
+				var patterns = new List<VariantBits>();
+				var names = new List<string>();
+				source.CollectAutomaticPatterns(context, schema, patterns, names);
+
+				var expectedFirst = schema == FulumaShaderKeywords.SpotLight ? FulumaShaderStrippingSource.SpotLightPattern(first.Feature, context)
+					: schema == FulumaShaderKeywords.PointLight ? FulumaShaderStrippingSource.PointLightPattern(first.Feature, context)
+					: FulumaShaderStrippingSource.LightBufferPattern(first.Feature);
+				var expectedSecond = schema == FulumaShaderKeywords.SpotLight ? FulumaShaderStrippingSource.SpotLightPattern(second.Feature, context)
+					: schema == FulumaShaderKeywords.PointLight ? FulumaShaderStrippingSource.PointLightPattern(second.Feature, context)
+					: FulumaShaderStrippingSource.LightBufferPattern(second.Feature);
+
+				Assert.AreNotEqual(expectedFirst, expectedSecond, $"{schema.DisplayName}: the two setups should need different variants.");
+				Assert.AreEqual(2, patterns.Count, $"{schema.DisplayName}: one pattern per distinct setup (the twin shares the first's).");
+				CollectionAssert.Contains(patterns, expectedFirst, $"{schema.DisplayName}: the first feature's variants.");
+				CollectionAssert.Contains(patterns, expectedSecond, $"{schema.DisplayName}: the second feature's variants.");
+				Assert.AreEqual(3, names.Count, $"{schema.DisplayName}: every feature is named once: {string.Join(", ", names)}");
+			}
+		}
+
+		private static ShaderCompilerPlatform ShaderCompilerPlatformOf(GraphicsDeviceType api)
+		{
+			Assert.IsTrue(GraphicsApiPlatforms.TryGetCompilerPlatform(api, out var platform), api.ToString());
+			return platform;
+		}
+
+		/// <summary>
+		/// The build check has nothing to say when no pipeline asset holds a Fuluma feature, when every feature is
+		/// inactive (unless inactive sources are counted), when the build has no graphics API it knows, or outside Custom
+		/// mode: no warnings and no exception in any of those builds.
+		/// <para>Guards a build that fails or warns in a project that merely has the package installed.</para>
+		/// </summary>
+		[Test]
+		public void BuildCheck_WithoutFeaturesOrCustomMode_SaysNothing()
+		{
+			var warnings = new List<string>();
+			var windows = BuildTarget.StandaloneWindows64;
+			var d3d12 = new[] { GraphicsDeviceType.Direct3D12 };
+			var denying = CustomDenying(FulumaShaderKeywords.StructuredBuffers);
+
+			FulumaBufferTypeBuildCheck.Check(windows, d3d12, denying, Array.Empty<RenderPipelineAsset>(), warnings);
+			Assert.IsEmpty(warnings, "No pipeline assets.");
+
+			var plainRenderer = ScriptableObject.CreateInstance<UniversalRendererData>();
+			var plainAsset = UniversalRenderPipelineAsset.Create(plainRenderer);
+			try
+			{
+				FulumaBufferTypeBuildCheck.Check(windows, d3d12, denying, new RenderPipelineAsset[] { plainAsset, null }, warnings);
+				Assert.IsEmpty(warnings, "A pipeline without the feature, and a missing one.");
+			}
+			finally
+			{
+				Object.DestroyImmediate(plainAsset);
+				Object.DestroyImmediate(plainRenderer);
+			}
+
+			using var asset = new FeatureAsset(GpuBufferType.Auto);
+			FulumaBufferTypeBuildCheck.Check(windows, Array.Empty<GraphicsDeviceType>(), denying, asset.Assets, warnings);
+			Assert.IsEmpty(warnings, "No graphics APIs.");
+
+			foreach (var mode in (StrippingMode[])Enum.GetValues(typeof(StrippingMode)))
+			{
+				if (mode == StrippingMode.Custom)
+					continue;
+
+				var settings = CustomDenying(FulumaShaderKeywords.StructuredBuffers);
+				settings.Mode = mode;
+				FulumaBufferTypeBuildCheck.Check(windows, d3d12, settings, asset.Assets, warnings);
+				Assert.IsEmpty(warnings, $"{mode} mode.");
+			}
+
+			asset.Feature.SetActive(false);
+			FulumaBufferTypeBuildCheck.Check(windows, d3d12, denying, asset.Assets, warnings);
+			Assert.IsEmpty(warnings, "An inactive feature isn't built for.");
+
+			denying.CountInactiveSources = true;
+			FulumaBufferTypeBuildCheck.Check(windows, d3d12, denying, asset.Assets, warnings);
+			Assert.AreEqual(1, warnings.Count, "Counted when the settings count inactive sources.");
 		}
 
 		[Test]

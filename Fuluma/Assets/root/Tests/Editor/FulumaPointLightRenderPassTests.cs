@@ -33,59 +33,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		private int CountMaterials() => Resources.FindObjectsOfTypeAll<Material>().Count(m => m.shader == _shader);
 
 		/// <summary>
-		/// The glow along a ray by brute force (midpoint rule in s, 20000 steps over the chord in front of the camera): the
-		/// shader's model for a white light of intensity 1 at <paramref name="lightPosition"/>.
-		/// </summary>
-		private static double BruteForce(Ray ray, Vector3 lightPosition, float range, double g, bool unityFalloff, bool pointLamp,
-			System.Func<Vector3, bool> inRegion = null)
-		{
-			var origin = (double3)(float3)(ray.origin - lightPosition);
-			var direction = math.normalize((double3)(float3)ray.direction);
-			double r = range;
-
-			var tClosest = -math.dot(origin, direction);
-			var closest = origin + direction * tClosest;
-			var h2 = math.dot(closest, closest);
-			if (h2 >= r * r)
-				return 0.0;
-
-			var half = math.sqrt(r * r - h2);
-			var near = math.max(tClosest - half, 0.0);
-			var far = tClosest + half;
-			if (far <= near)
-				return 0.0;
-
-			// The lamp size pads h (FULUMA_SOURCE_RADIUS), or keeps it above FULUMA_POINT_LAMP_MIN_H for a point lamp.
-			var paddedH2 = pointLamp ? math.max(h2, 1e-8 * r * r) : h2 + 0.02 * 0.02 * r * r;
-
-			const int steps = 20000;
-			var ds = (far - near) / steps;
-			var sum = 0.0;
-			for (var i = 0; i < steps; i++)
-			{
-				var t = near + (i + 0.5) * ds;
-				var s = t - tClosest;
-				if (inRegion != null && inRegion(ray.origin + ray.direction.normalized * (float)t) == false)
-					continue;
-
-				var d2 = h2 + s * s;
-				var x = d2 / (r * r);
-				var window = unityFalloff ? math.saturate(1.0 - x * x) : math.saturate(1.0 - x);
-				var phase = 1.0;
-				if (g > 0.0)
-				{
-					var cos = -s / math.sqrt(math.max(d2, 1e-24));
-					phase = (1.0 - g * g) / math.pow(1.0 + g * g - 2.0 * g * cos, 1.5);
-				}
-
-				sum += window * window * phase / (paddedH2 + s * s) * ds;
-			}
-
-			return unityFalloff ? sum : sum * r / (4.0 * math.PI_DBL);
-		}
-
-		/// <summary>
-		/// One white point light seen from the origin along +z, against <see cref="BruteForce"/> on a grid of pixels: the
+		/// One white point light seen from the origin along +z, against the brute force (<see cref="BruteForceGlow"/>) on a grid of
+		/// pixels: the
 		/// worst relative error where the glow is at least 2% of the brightest compared pixel, fainter pixels within 1% of it.
 		/// </summary>
 		private static void CompareWithBruteForce(Vector3 lightPosition, float tolerance, float anisotropy = 0f,
@@ -114,7 +63,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 			var data = RenderScene.DefaultTestPointLight();
 			data.Range = range;
-			System.Func<Vector3, bool> inRegion = null;
+			var region = default(ClipRegion);
 			if (clipBoxSetup != null)
 			{
 				var boxes = FulumaSpotLightRenderPassTests.ClipBoxSetup(clipBoxSetup);
@@ -124,7 +73,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 				scene.UseClipBoxes(true, clipBoxPieceLimit);
 				scene.AddPointLight(lightPosition, data, references);
-				inRegion = point => FulumaSpotLightRenderPassTests.InClipRegion(boxes, point);
+				region = ClipRegion.From(boxes);
 			}
 			else
 			{
@@ -135,15 +84,22 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var glow = scene.RenderLightContribution(() => afterLitRender?.Invoke(scene.Feature.PointLightRenderPass));
 			scene.Feature.ForceGeneralClipVariant = false;
 
-			// The compared pixels only (the brute force is the slow part).
-			var expected = new double[Size * Size];
+			// The compared pixels only, all at once (Burst, in parallel).
+			var rays = new System.Collections.Generic.List<Ray>();
 			for (var y = 1; y < Size; y += 3)
 			for (var x = 1; x < Size; x += 3)
-			{
-				expected[y * Size + x] = BruteForce(scene.PixelRay(x, y), lightPosition, data.Range,
-					phase == ScatteringPhase.HenyeyGreenstein ? scene.Feature.ScatteringAnisotropy : 0.0,
-					falloff == DistanceFalloff.Unity, glare == LampGlare.Point, inRegion);
-			}
+				rays.Add(scene.PixelRay(x, y));
+
+			var light = new BruteForceGlow.PointLight(lightPosition, data.Range,
+				phase == ScatteringPhase.HenyeyGreenstein ? scene.Feature.ScatteringAnisotropy : 0.0, falloff == DistanceFalloff.Unity,
+				glare == LampGlare.Point);
+			var integrals = BruteForceGlow.Point(rays, light, region);
+
+			var expected = new double[Size * Size];
+			var rayIndex = 0;
+			for (var y = 1; y < Size; y += 3)
+			for (var x = 1; x < Size; x += 3)
+				expected[y * Size + x] = integrals[rayIndex++];
 
 			var brightest = expected.Max();
 			Assert.Greater(brightest, 0.0, "The light should be in view.");
@@ -327,6 +283,37 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		public void Render_MatchesBruteForce(float x, float y, float z)
 		{
 			CompareWithBruteForce(new Vector3(x, y, z), tolerance: 0.01f);
+		}
+
+		/// <summary>
+		/// An orthographic camera: every pixel's ray has its own origin and the same direction, which the shader
+		/// recomputes per pixel instead of taking the perspective shortcut from the vertex stage; the culler picks the
+		/// inside pass only when the near plane cuts the proxy. Light in front of the camera, off axis, and with the
+		/// camera's near plane inside it: each against the brute force, like the perspective cases.
+		/// <para>Guards point lights in orthographic views (2D games, the Scene view's Iso mode), which no unclipped
+		/// point test rendered.</para>
+		/// </summary>
+		[TestCase(0f, 0f, 7f, TestName = "Render_Orthographic_MatchesBruteForce(outside)")]
+		[TestCase(1.5f, -0.5f, 9f, TestName = "Render_Orthographic_MatchesBruteForce(off axis)")]
+		[TestCase(0.5f, -0.3f, 1.5f, TestName = "Render_Orthographic_MatchesBruteForce(near plane inside)")]
+		public void Render_Orthographic_MatchesBruteForce(float x, float y, float z)
+		{
+			CompareWithBruteForce(new Vector3(x, y, z), tolerance: 0.01f, orthographicSize: 4.5f);
+		}
+
+		/// <summary>
+		/// The model scales with the range (source radius, point lamp limit, falloff window are all fractions of it), so a
+		/// lamp of 5 cm and one of 30 m must match the brute force as well as the 4 m lamp of the other tests: the tiny one
+		/// seen from 20 cm (terms like 1/range² are at their largest), the huge one from inside (the longest chords).
+		/// <para>Guards precision loss at the ends of the range scale (half-precision per-light terms, the 1/range²
+		/// varying), invisible at the one range every other test uses.</para>
+		/// </summary>
+		[TestCase(0.05f, 0f, 0f, 0.2f, TestName = "Render_RangeExtremes_MatchBruteForce(5 cm)")]
+		[TestCase(30f, 6f, -4f, 20f, TestName = "Render_RangeExtremes_MatchBruteForce(30 m, camera inside)")]
+		[TestCase(30f, 0f, 0f, 45f, TestName = "Render_RangeExtremes_MatchBruteForce(30 m, outside)")]
+		public void Render_RangeExtremes_MatchBruteForce(float range, float x, float y, float z)
+		{
+			CompareWithBruteForce(new Vector3(x, y, z), tolerance: 0.01f, range: range);
 		}
 
 		[Test]
@@ -913,6 +900,174 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.IsTrue(recorded, "The camera-inside point light goes through the buffer.");
 			Assert.AreEqual(0, low.BadPixelCount);
 			Assert.AreEqual(Total(full), Total(low), 0.05 * Total(full), "The buffer should keep the total glow.");
+		}
+
+		/// <summary>
+		/// The feature's point light descriptor decides the pass's LODs: four LODs of both mesh kinds (one more than the
+		/// built-in set, so the descriptor visibly wins over the fallback) give four submeshes with each LOD's own
+		/// triangle count, and with Henyey-Greenstein each LOD draws with its own quality's material.
+		/// <para>Guards a point pass that ignores the feature's descriptor or builds its submeshes in another order than
+		/// the culler's LOD indices (the spot pass has this test; the point pass had none).</para>
+		/// </summary>
+		[Test]
+		public void Feature_DrawsWithEveryLodOfItsDescriptor()
+		{
+			var descriptor = ScriptableObject.CreateInstance<PointLightProxyArrayDescriptor>();
+			descriptor.SetLods(new[]
+			{
+				PointLightProxyDescriptor.Octahedron(0.3f, 3),
+				PointLightProxyDescriptor.Banded(0.1f, LightQuality.Fast, 8, 6, 4),
+				PointLightProxyDescriptor.Octahedron(0.03f, 1, LightQuality.Fast),
+				PointLightProxyDescriptor.Octahedron(0f, 0)
+			});
+
+			try
+			{
+				using var scene = new RenderScene(size: Size);
+				scene.UsePointLightLods(true);
+				scene.UsePointLightDescriptor(descriptor);
+				scene.UseScattering(ScatteringPhase.HenyeyGreenstein, 0.3f, DistanceFalloff.RangeScaled, LampGlare.None);
+				var pass = scene.Feature.PointLightRenderPass;
+
+				Assert.AreEqual(4, pass.LodCount);
+				Assert.AreEqual(4, pass.ProxyMesh.subMeshCount);
+				// An octahedron of resolution r has 8 (r + 1)^2 triangles.
+				Assert.AreEqual(8 * 16, pass.ProxyMesh.GetIndexCount(0) / 3, "LOD 0: octahedron 3.");
+				Assert.AreEqual(8 * 4, pass.ProxyMesh.GetIndexCount(2) / 3, "LOD 2: octahedron 1.");
+				Assert.AreEqual(8, pass.ProxyMesh.GetIndexCount(3) / 3, "LOD 3: octahedron 0.");
+				Assert.Greater(pass.ProxyMesh.GetIndexCount(1) / 3, 8u, "LOD 1: the banded sphere.");
+				Assert.Less(pass.ProxyMesh.GetIndexCount(1) / 3, 8u * 16u, "LOD 1: the banded sphere.");
+
+				Assert.AreEqual(LightQuality.Accurate, pass.LodQuality(0));
+				Assert.AreEqual(LightQuality.Fast, pass.LodQuality(1));
+				Assert.AreEqual(LightQuality.Fast, pass.LodQuality(2));
+				Assert.AreEqual(LightQuality.Accurate, pass.LodQuality(3));
+
+				// One light per LOD (range 1: screen size = 2 / (distance x 2 tan 30 deg)).
+				var data = RenderScene.DefaultTestPointLight();
+				data.Range = 1f;
+				scene.AddPointLight(new Vector3(0f, 0f, 3f), data); // 0.58
+				scene.AddPointLight(new Vector3(1f, 0f, 10f), data); // 0.17
+				scene.AddPointLight(new Vector3(-2f, 1f, 30f), data); // 0.058
+				scene.AddPointLight(new Vector3(3f, -2f, 90f), data); // 0.019
+
+				var perLod = new int[4];
+				var glow = scene.RenderLightContribution(() =>
+				{
+					var culler = scene.Feature.PointLightRenderPass.Culler;
+					for (var lod = 0; lod < 4; lod++)
+						perLod[lod] = culler.OutsideDraw(LightTransformMode.Static, lod).length;
+				});
+
+				CollectionAssert.AreEqual(new[] { 1, 1, 1, 1 }, perLod, "One light drawn with each LOD.");
+				Assert.AreEqual(0, glow.BadPixelCount);
+				Assert.Greater(Total(glow), 0.0);
+			}
+			finally
+			{
+				Object.DestroyImmediate(descriptor);
+			}
+		}
+
+		/// <summary>
+		/// Clip boxes that follow transforms reach the shader through the per-frame ring instead of the static box buffer
+		/// (or, with constant buffers, through the same per-camera table from other source data). A point light clipped by
+		/// following boxes must draw exactly like the same light clipped by the same boxes placed statically.
+		/// <para>Guards the point pass binding the wrong box buffer when a store switches to the ring (the spot pass has
+		/// this test; the point materials bind the shared box section on their own).</para>
+		/// </summary>
+		[TestCase("KeepMinusCutOut")]
+		[TestCase("RoomTwoPillars")]
+		public void Render_DynamicClipBoxes_MatchStaticOnes(string setup)
+		{
+			var boxes = FulumaSpotLightRenderPassTests.ClipBoxSetup(setup);
+
+			LightContribution Render(bool dynamic)
+			{
+				using var scene = new RenderScene(size: Size);
+				scene.SetCamera(Vector3.zero, Vector3.forward);
+				scene.UseClipBoxes(true);
+
+				var references = new ClipBoxReference[boxes.Length];
+				for (var i = 0; i < boxes.Length; i++)
+				{
+					var handle = dynamic
+						? scene.AddDynamicClipBox(boxes[i].placement, boxes[i].box)
+						: scene.AddClipBox(boxes[i].placement, boxes[i].box);
+					references[i] = new ClipBoxReference(handle, boxes[i].role);
+				}
+
+				var data = RenderScene.DefaultTestPointLight();
+				data.Range = 3f;
+				scene.AddPointLight(new Vector3(0f, 0.3f, 6f), data, references);
+
+				var glow = scene.RenderLightContribution(() =>
+				{
+					var pass = scene.Feature.PointLightRenderPass;
+					Assert.IsTrue(pass.LastRecordedClipBoxes, "The clip box variants should have drawn the light.");
+					// Only a structured-buffer mirror has box buffers; the constant path builds a table per camera.
+					if (pass.Mirror.ConstantBuffers == false)
+						Assert.AreEqual(dynamic, pass.Mirror.ClipBoxes.FromRing);
+				});
+				Assert.AreEqual(0, glow.BadPixelCount);
+				return glow;
+			}
+
+			var placed = Render(false);
+			var following = Render(true);
+			var unclipped = 0.0;
+			{
+				using var scene = new RenderScene(size: Size);
+				scene.SetCamera(Vector3.zero, Vector3.forward);
+				var data = RenderScene.DefaultTestPointLight();
+				data.Range = 3f;
+				scene.AddPointLight(new Vector3(0f, 0.3f, 6f), data);
+				unclipped = Total(scene.RenderLightContribution());
+			}
+
+			var worst = 0f;
+			for (var y = 0; y < Size; y++)
+			for (var x = 0; x < Size; x++)
+				worst = math.max(worst, math.abs(placed.Pixel(x, y).g - following.Pixel(x, y).g));
+
+			TestContext.WriteLine($"POINT DYNAMIC BOXES max {placed.MaxLuminance:F3}, worst difference {worst:F6}, " +
+			                      $"total {Total(placed):F2} of {unclipped:F2} unclipped");
+			Assert.Greater(placed.MaxLuminance, 0.05f, "The clipped light still glows.");
+			Assert.Less(Total(placed), 0.95 * unclipped, "The boxes should remove part of the glow.");
+			// The same matrices packed by two code paths (placement vs Transform): the spot test's limit.
+			Assert.Less(worst, 0.002f * math.max(1f, placed.MaxLuminance), "Following boxes clip like placed ones.");
+		}
+
+		/// <summary>
+		/// With more pieces along a ray than the Clip Box Piece Limit, the last pieces are merged, gaps included: the
+		/// four-piece setup is exact with a limit of 5 (checked against the brute force elsewhere) and brighter with 3.
+		/// The limit reaches the point shader through its own material constant.
+		/// <para>Guards a point pass that ignores the limit (always 3, or always the maximum): with 3 forced the exact
+		/// case would fail, with the maximum forced this one does.</para>
+		/// </summary>
+		[Test]
+		public void Render_PieceLimit_MergesTheExtraPieces()
+		{
+			var boxes = FulumaSpotLightRenderPassTests.ClipBoxSetup("FourPiecesExact");
+
+			double TotalWith(int limit)
+			{
+				using var scene = new RenderScene(size: Size);
+				scene.SetCamera(Vector3.zero, Vector3.forward);
+				scene.UseClipBoxes(true, limit);
+				var references = boxes.Select(b => new ClipBoxReference(scene.AddClipBox(b.placement, b.box), b.role)).ToArray();
+				var data = RenderScene.DefaultTestPointLight();
+				data.Range = 3f;
+				scene.AddPointLight(new Vector3(0f, 0.3f, 6f), data, references);
+				var glow = scene.RenderLightContribution();
+				Assert.AreEqual(0, glow.BadPixelCount);
+				return Total(glow);
+			}
+
+			var exact = TotalWith(5);
+			var merged = TotalWith(3);
+			TestContext.WriteLine($"POINT PIECES total glow: limit 5 {exact:F2}, limit 3 {merged:F2}");
+			Assert.Greater(merged, exact * 1.02, "Merging pieces should fill gaps.");
 		}
 
 		[Test]

@@ -287,6 +287,126 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.AreEqual(PackedClipBoxReferences.Empty, references[0]);
 		}
 
+		/// <summary>
+		/// Several point lights in both pools, each with its own set of boxes; then lights are removed from the middle of
+		/// each pool (the last light is swapped into the gap, and its references must move with it) and boxes are removed
+		/// (the references to them are dropped lazily, the remaining ones moving down in order). Every surviving light must
+		/// read exactly its own boxes, through the API and in the packed (GPU) list at its own index. Point twin of
+		/// <c>ClipBoxStoreTests.RemovingALight_KeepsReferencesAlignedWithTheLights</c> and
+		/// <c>RemovingABox_DropsItFromEveryLight_AndKeepsTheOtherReferencesFirst</c>; the point pool keeps its own
+		/// reference list.
+		/// <para>Guards a point light clipped by the boxes of the light that used to sit at its index, or by a box that
+		/// was removed.</para>
+		/// </summary>
+		[Test]
+		public void PointLights_KeepClipBoxReferencesAligned_ThroughRemovalsOfLightsAndBoxes()
+		{
+			var boxes = new ClipBoxHandle[5];
+			for (var i = 0; i < boxes.Length; i++)
+				boxes[i] = _store.AddClipBox(new Placement { Position = new Vector3(i, 0f, 0f), Rotation = quaternion.identity }, new ClipBoxData { Size = Vector3.one });
+
+			// Light i (range i + 1, which identifies it in the arrays) references boxes by this table; even lights are
+			// static, odd ones dynamic.
+			var table = new[]
+			{
+				new[] { 0 }, new[] { 1, 2 }, new int[0], new[] { 3 }, new[] { 0, 1, 2, 3 }, new[] { 4, 0 }, new[] { 2, 4 },
+				new[] { 1 }, new[] { 3, 2, 1 }, new[] { 4 }
+			};
+			var expected = new List<(LightHandle handle, float range, List<ClipBoxReference> references)>();
+
+			for (var i = 0; i < table.Length; i++)
+			{
+				var range = i + 1f;
+				var handle = i % 2 == 0
+					? _store.AddPointLight(new float3(i, 0f, 0f), PointData(range))
+					: _store.AddPointLight(CreateTransform(new Vector3(i, 0f, 0f)), PointData(range));
+
+				var references = new List<ClipBoxReference>();
+				for (var b = 0; b < table[i].Length; b++)
+					references.Add(new ClipBoxReference(boxes[table[i][b]], b % 2 == 0 ? ClipBoxRole.Keep : ClipBoxRole.Subtract));
+
+				Assert.IsTrue(_store.SetClipBoxes(handle, references.ToArray()));
+				expected.Add((handle, range, references));
+			}
+
+			void RemoveLight(int index)
+			{
+				Assert.IsTrue(_store.Remove(expected[index].handle));
+				expected.RemoveAt(index);
+			}
+
+			void RemoveBox(int box)
+			{
+				Assert.IsTrue(_store.Remove(boxes[box]));
+				foreach (var light in expected)
+					light.references.RemoveAll(reference => reference.Handle == boxes[box]);
+			}
+
+			void Verify(string when)
+			{
+				var read = new ClipBoxReference[LightStore.MaxClipBoxesPerLight];
+				foreach (var (handle, range, references) in expected)
+				{
+					Assert.IsTrue(_store.TryGetClipBoxes(handle, read, out var count), $"{when}: light with range {range}.");
+					Assert.AreEqual(references.Count, count, $"{when}: box count of the light with range {range}.");
+					for (var i = 0; i < count; i++)
+						Assert.AreEqual(references[i], read[i], $"{when}: box {i} of the light with range {range}.");
+
+					// The packed list, at the index where the light's transform record is.
+					var transforms = _store.GetPointLightTransforms(handle.Mode);
+					var packed = _store.GetPointLightClipBoxReferences(handle.Mode);
+					Assert.AreEqual(transforms.Length, packed.Length, $"{when}: one reference record per light ({handle.Mode}).");
+
+					var dense = -1;
+					for (var i = 0; i < transforms.Length; i++)
+					{
+						if (transforms[i].Range == range)
+							dense = i;
+					}
+
+					Assert.GreaterOrEqual(dense, 0, $"{when}: the light with range {range} is in its pool.");
+					Assert.AreEqual(references.Count, packed[dense].UsedCount, $"{when}: packed box count of the light with range {range}.");
+					for (var i = 0; i < references.Count; i++)
+					{
+						Assert.AreEqual(PackedClipBoxReferences.Encode(references[i].Handle.Slot.Index, references[i].Role), packed[dense][i],
+							$"{when}: packed box {i} of the light with range {range} (dense index {dense}).");
+					}
+				}
+
+				Assert.AreEqual(0, _store.PendingClipBoxRemovals, $"{when}: reading the packed lists flushes the queued removals.");
+			}
+
+			Verify("at the start");
+
+			// The first static and the first dynamic light: the last of each pool is swapped into its place.
+			RemoveLight(0);
+			RemoveLight(0);
+			Verify("after removing the first light of each pool");
+
+			// A box used by many lights, in different slots.
+			RemoveBox(2);
+			Assert.Greater(_store.PendingClipBoxRemovals, 0, "The removal is queued while the store has lights.");
+			Verify("after removing box 2");
+
+			// A box removal still queued when lights are removed.
+			RemoveBox(0);
+			RemoveLight(1);
+			RemoveLight(1);
+			Verify("after removing box 0 and two more lights");
+
+			// A new box takes a freed index; the lights that referenced the old box at that index don't get it.
+			var reused = _store.AddClipBox(new Placement { Rotation = quaternion.identity }, new ClipBoxData { Size = Vector3.one });
+			Assert.That(reused.Slot.Index, Is.EqualTo(boxes[2].Slot.Index).Or.EqualTo(boxes[0].Slot.Index), "The new box should reuse a freed index.");
+			Verify("after a new box reused an index");
+
+			RemoveBox(1);
+			RemoveBox(3);
+			RemoveBox(4);
+			Verify("after removing every original box");
+			foreach (var light in expected)
+				Assert.AreEqual(0, light.references.Count);
+		}
+
 		[Test]
 		public void ClearClipBoxes_EmptiesPointLightReferences()
 		{

@@ -123,6 +123,10 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		private bool _previousDepthTexture;
 		private CopyDepthMode _previousCopyDepthMode;
 		private DepthPrimingMode _previousDepthPrimingMode;
+#if UNITY_6000_2_OR_NEWER
+		private bool _prepassLayersReplaced;
+		private LayerMask _previousPrepassLayers;
+#endif
 
 		public RenderScene(int msaaSamples = 1, int size = 64)
 		{
@@ -255,6 +259,26 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			_rendererData.copyDepthMode = copyDepthMode;
 			_rendererData.depthPrimingMode = depthPrimingMode;
 		}
+
+#if UNITY_6000_2_OR_NEWER
+		/// <summary>
+		/// The layers the renderer's depth prepass draws, until <see cref="Dispose"/> (Unity 6.2 and newer: before, the
+		/// prepass draws the opaque layers).
+		/// </summary>
+		public void UsePrepassLayerMask(LayerMask layers)
+		{
+			if (_rendererData == null)
+				Assert.Ignore("The renderer isn't a UniversalRendererData.");
+
+			if (_prepassLayersReplaced == false)
+			{
+				_previousPrepassLayers = _rendererData.prepassLayerMask;
+				_prepassLayersReplaced = true;
+			}
+
+			_rendererData.prepassLayerMask = layers;
+		}
+#endif
 
 		/// <summary>
 		/// Lights only exist in the store during <see cref="RenderLightContribution"/>.
@@ -467,11 +491,13 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			Feature.LightBufferScale = scale;
 		}
 
-		public void AddOccluder(Vector3 position, Vector3 scale)
+		/// <param name="layer">The cube's layer (0: Default).</param>
+		public void AddOccluder(Vector3 position, Vector3 scale, int layer = 0)
 		{
 			var cube = Track(GameObject.CreatePrimitive(PrimitiveType.Cube));
 			cube.transform.position = position;
 			cube.transform.localScale = scale;
+			cube.layer = layer;
 		}
 
 		/// <summary>
@@ -601,6 +627,11 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 				_rendererData.copyDepthMode = _previousCopyDepthMode;
 				_rendererData.depthPrimingMode = _previousDepthPrimingMode;
 			}
+
+#if UNITY_6000_2_OR_NEWER
+			if (_prepassLayersReplaced)
+				_rendererData.prepassLayerMask = _previousPrepassLayers;
+#endif
 		}
 
 		/// <summary>
