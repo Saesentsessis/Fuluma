@@ -57,10 +57,8 @@ float FulumaBakeAsinh(float v)
 
 // window^2 (or the radial profile) * phase at angle phi for a ray at distance h (h2 = h^2) with padded distance H.
 // The table's column layout (_FulumaBakeSize.w: PointLightLookupAccuracy's value).
-#define FULUMA_BAKE_ANGLE_COLUMNS 0
+#define FULUMA_BAKE_SQRT_COLUMNS 0
 #define FULUMA_BAKE_ASINH_COLUMNS 1
-#define FULUMA_BAKE_LOG_COLUMNS 2
-#define FULUMA_BAKE_SQRT_COLUMNS 3
 
 uint FulumaBakeColumnLayout()
 {
@@ -68,8 +66,8 @@ uint FulumaBakeColumnLayout()
 }
 
 // The integrand at column coordinate x: the radial weight times the phase times dphi/dx, as the CPU jobs
-// (PointLightChordIntegrand, each layout job's ToU). Angle columns: u = 2x / (1 - x^2), 0 at x = +-1 (past the sphere). Asinh:
-// u = k sinh(x span). Log: u = k (exp(|x| span) - 1). Sqrt: u = span x^2 (span = the sphere's edge).
+// (PointLightChordIntegrand, each layout job's ToU). Sqrt: u = span x^2 (span = the sphere's edge). Asinh:
+// u = k sinh(x span).
 float FulumaBakeIntegrand(float x, float h2, float H, float span)
 {
     float u, dUDx;
@@ -79,25 +77,10 @@ float FulumaBakeIntegrand(float x, float h2, float H, float span)
         u = FULUMA_POINT_CHORD_COLUMN_SOFTNESS * sinh(x * span);
         dUDx = FULUMA_POINT_CHORD_COLUMN_SOFTNESS * span * cosh(x * span);
     }
-    else if (layout == FULUMA_BAKE_LOG_COLUMNS)
-    {
-        float grow = exp(abs(x) * span);
-        u = (x < 0.0 ? -1.0 : 1.0) * FULUMA_POINT_CHORD_COLUMN_SOFTNESS * (grow - 1.0);
-        dUDx = FULUMA_POINT_CHORD_COLUMN_SOFTNESS * span * grow;
-    }
-    else if (layout == FULUMA_BAKE_SQRT_COLUMNS)
+    else
     {
         u = (x < 0.0 ? -1.0 : 1.0) * span * x * x;
         dUDx = 2.0 * span * abs(x);
-    }
-    else
-    {
-        float denominator = 1.0 - x * x;
-        if (denominator <= 0.0)
-            return 0.0;
-
-        u = 2.0 * x / denominator;
-        dUDx = 2.0 * (1.0 + x * x) / (denominator * denominator);
     }
 
     float dPhiDx = dUDx / (1.0 + u * u);
@@ -128,24 +111,17 @@ float FulumaBakePaddedH(float h2)
 }
 
 // The integral of the segment between column - 1 and column of a row: Simpson's rule in the column coordinate, as the
-// CPU job. With chord columns, a row grazing the sphere (span 0) has none.
+// CPU job. A row grazing the sphere (span 0) has none.
 float FulumaBakeSegment(uint row, uint column)
 {
     float h = FulumaBakeRowDistance(row);
     float h2 = h * h;
     float H = FulumaBakePaddedH(h2);
     // The row's span (PointLightChordTable.ColumnSpan) from the sphere's edge in u.
-    float span = 0.0;
-    uint layout = FulumaBakeColumnLayout();
-    if (layout != FULUMA_BAKE_ANGLE_COLUMNS)
-    {
-        float edge = sqrt(max(1.0 - h2, 0.0)) / H;
-        span = layout == FULUMA_BAKE_ASINH_COLUMNS ? FulumaBakeAsinh(edge / FULUMA_POINT_CHORD_COLUMN_SOFTNESS)
-            : layout == FULUMA_BAKE_LOG_COLUMNS ? log(1.0 + edge / FULUMA_POINT_CHORD_COLUMN_SOFTNESS)
-            : edge;
-        if (span <= 0.0)
-            return 0.0;
-    }
+    float edge = sqrt(max(1.0 - h2, 0.0)) / H;
+    float span = FulumaBakeColumnLayout() == FULUMA_BAKE_ASINH_COLUMNS ? FulumaBakeAsinh(edge / FULUMA_POINT_CHORD_COLUMN_SOFTNESS) : edge;
+    if (span <= 0.0)
+        return 0.0;
 
     float x0 = FulumaBakeColumnX(column - 1);
     float x1 = FulumaBakeColumnX(column);

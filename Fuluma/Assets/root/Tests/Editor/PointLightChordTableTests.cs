@@ -88,19 +88,13 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		[TestCase(0.8f, false, false, 0.4f, 0.9f, TestName = "Bake_MatchesTheReference(g 0.8)")]
 		[TestCase(0.9f, false, false, 0.6f, 1.6f, TestName = "Bake_MatchesTheReference(g 0.9)")]
 		[TestCase(0.6f, true, false, 0.2f, 0.4f, TestName = "Bake_MatchesTheReference(unity falloff)")]
-		[TestCase(0.6f, false, true, 0.2f, 0.4f, TestName = "Bake_MatchesTheReference(point lamp)")]
+		[TestCase(0.6f, false, true, 1.0f, 1.0f, TestName = "Bake_MatchesTheReference(point lamp)")]
 		[TestCase(0f, false, false, 0.1f, 0.2f, PointLightLookupAccuracy.AccurateChordColumns, TestName = "Bake_MatchesTheReference(asinh columns, isotropic)")]
 		[TestCase(0.8f, false, false, 0.4f, 0.9f, PointLightLookupAccuracy.AccurateChordColumns, TestName = "Bake_MatchesTheReference(asinh columns, g 0.8)")]
 		[TestCase(0.6f, true, false, 0.2f, 0.4f, PointLightLookupAccuracy.AccurateChordColumns, TestName = "Bake_MatchesTheReference(asinh columns, unity falloff)")]
 		[TestCase(0.6f, false, true, 0.2f, 0.4f, PointLightLookupAccuracy.AccurateChordColumns, TestName = "Bake_MatchesTheReference(asinh columns, point lamp)")]
-		[TestCase(0f, false, false, 0.1f, 0.2f, PointLightLookupAccuracy.LogChordColumns, TestName = "Bake_MatchesTheReference(log columns, isotropic)")]
-		[TestCase(0.8f, false, false, 0.4f, 0.9f, PointLightLookupAccuracy.LogChordColumns, TestName = "Bake_MatchesTheReference(log columns, g 0.8)")]
-		[TestCase(0.6f, false, true, 0.2f, 0.4f, PointLightLookupAccuracy.LogChordColumns, TestName = "Bake_MatchesTheReference(log columns, point lamp)")]
-		[TestCase(0f, false, false, 0.1f, 0.2f, PointLightLookupAccuracy.SqrtChordColumns, TestName = "Bake_MatchesTheReference(sqrt columns, isotropic)")]
-		[TestCase(0.8f, false, false, 0.4f, 0.9f, PointLightLookupAccuracy.SqrtChordColumns, TestName = "Bake_MatchesTheReference(sqrt columns, g 0.8)")]
-		[TestCase(0.6f, false, true, 1.0f, 1.0f, PointLightLookupAccuracy.SqrtChordColumns, TestName = "Bake_MatchesTheReference(sqrt columns, point lamp)")]
 		public void Bake_MatchesTheReference(float anisotropy, bool unityFalloff, bool pointLamp, float p99Limit, float maxLimit,
-			PointLightLookupAccuracy layout = PointLightLookupAccuracy.FastAngleColumns)
+			PointLightLookupAccuracy layout = PointLightLookupAccuracy.SqrtChordColumns)
 		{
 			var table = PointLightChordTable.Create(ChordTableReference.Model(anisotropy, unityFalloff, pointLamp, layout));
 			try
@@ -161,8 +155,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		/// </summary>
 		[Test]
 		public void Columns_MappingsAreInversesWithTheirDerivative(
-			[Values(PointLightLookupAccuracy.FastAngleColumns, PointLightLookupAccuracy.AccurateChordColumns,
-				PointLightLookupAccuracy.LogChordColumns, PointLightLookupAccuracy.SqrtChordColumns)] PointLightLookupAccuracy layout,
+			[Values(PointLightLookupAccuracy.SqrtChordColumns, PointLightLookupAccuracy.AccurateChordColumns)] PointLightLookupAccuracy layout,
 			[Values(0.0, 0.3, 0.9)] double h)
 		{
 			var span = PointLightChordTable.ColumnSpan(h, false, layout);

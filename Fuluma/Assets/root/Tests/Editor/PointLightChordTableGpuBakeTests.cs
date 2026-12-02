@@ -160,14 +160,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		[TestCase(128, 0.6f, false, false, PointLightLookupAccuracy.AccurateChordColumns)]
 		[TestCase(128, 0.6f, true, true, PointLightLookupAccuracy.AccurateChordColumns)]
 		[TestCase(50, 0.8f, false, false, PointLightLookupAccuracy.AccurateChordColumns)]
-		[TestCase(128, 0.6f, false, false, PointLightLookupAccuracy.LogChordColumns)]
-		[TestCase(128, 0.6f, true, true, PointLightLookupAccuracy.LogChordColumns)]
-		[TestCase(50, 0.8f, false, false, PointLightLookupAccuracy.LogChordColumns)]
-		[TestCase(128, 0.6f, false, false, PointLightLookupAccuracy.SqrtChordColumns)]
-		[TestCase(128, 0.6f, true, true, PointLightLookupAccuracy.SqrtChordColumns)]
-		[TestCase(50, 0.8f, false, false, PointLightLookupAccuracy.SqrtChordColumns)]
 		public void Compute_MatchesTheCpuBake(int rows, float g, bool unity, bool lamp,
-			PointLightLookupAccuracy layout = PointLightLookupAccuracy.FastAngleColumns)
+			PointLightLookupAccuracy layout = PointLightLookupAccuracy.SqrtChordColumns)
 		{
 			if (GpuCapabilities.Current.SupportsComputeShaders == false || PointLightChordTableGpuBaker.KernelSupported(_compute) == false)
 				Assert.Ignore("No compute shaders.");
@@ -241,14 +235,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		[TestCase(128, 0.6f, false, false, PointLightLookupAccuracy.AccurateChordColumns)]
 		[TestCase(128, 0.6f, true, true, PointLightLookupAccuracy.AccurateChordColumns)]
 		[TestCase(50, 0.8f, false, false, PointLightLookupAccuracy.AccurateChordColumns)]
-		[TestCase(128, 0.6f, false, false, PointLightLookupAccuracy.LogChordColumns)]
-		[TestCase(128, 0.6f, true, true, PointLightLookupAccuracy.LogChordColumns)]
-		[TestCase(50, 0.8f, false, false, PointLightLookupAccuracy.LogChordColumns)]
-		[TestCase(128, 0.6f, false, false, PointLightLookupAccuracy.SqrtChordColumns)]
-		[TestCase(128, 0.6f, true, true, PointLightLookupAccuracy.SqrtChordColumns)]
-		[TestCase(50, 0.8f, false, false, PointLightLookupAccuracy.SqrtChordColumns)]
 		public void Triangle_MatchesTheCpuBake(int rows, float g, bool unity, bool lamp,
-			PointLightLookupAccuracy layout = PointLightLookupAccuracy.FastAngleColumns)
+			PointLightLookupAccuracy layout = PointLightLookupAccuracy.SqrtChordColumns)
 		{
 			var target = BakeWithTriangle(rows, g, unity, lamp, layout);
 			try

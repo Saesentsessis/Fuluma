@@ -39,7 +39,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		/// The bake's light model from the tests' flags.
 		/// </summary>
 		public static PointLightChordModel Model(float anisotropy, bool unityFalloff = false, bool pointLamp = false,
-			PointLightLookupAccuracy columns = PointLightLookupAccuracy.FastAngleColumns)
+			PointLightLookupAccuracy columns = PointLightLookupAccuracy.SqrtChordColumns)
 			=> new(anisotropy, unityFalloff ? DistanceFalloff.Unity : DistanceFalloff.RangeScaled, pointLamp ? LampGlare.Point : LampGlare.None,
 				columns);
 
@@ -57,7 +57,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		/// </summary>
 		public static double Chord(NativeArray<half2> data, double h, double phi0, double phi1, int rows = PointLightChordTable.Rows,
 			int columns = PointLightChordTable.Columns, bool pointLamp = false,
-			PointLightLookupAccuracy layout = PointLightLookupAccuracy.FastAngleColumns)
+			PointLightLookupAccuracy layout = PointLightLookupAccuracy.SqrtChordColumns)
 		{
 			var near = Lookup(data, h, phi0, rows, columns, pointLamp, layout);
 			var far = Lookup(data, h, phi1, rows, columns, pointLamp, layout);
@@ -70,7 +70,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		/// </summary>
 		public static double2 Lookup(NativeArray<half2> data, double h, double phi, int rows = PointLightChordTable.Rows,
 			int columns = PointLightChordTable.Columns, bool pointLamp = false,
-			PointLightLookupAccuracy layout = PointLightLookupAccuracy.FastAngleColumns)
+			PointLightLookupAccuracy layout = PointLightLookupAccuracy.SqrtChordColumns)
 		{
 			var row = math.sqrt(h) * (rows - 1);
 			var span = PointLightChordTable.ColumnSpan(h, pointLamp, layout);

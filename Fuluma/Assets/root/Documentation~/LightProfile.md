@@ -90,10 +90,8 @@ closest to the lamp, and `H² = h² + (0.02 × range)²`. With the feature's **L
 
 | Point Light Lookup Accuracy | Column `x` |
 |---|---|
-| **Fast Angle Columns** | `x = tan(φ / 2)`: `φ` from −90° to +90°, the same for every row |
-| **Accurate Chord Columns** | `u = sinh(x · A) / 4`, with `A = asinh(4 · u_edge)` and `u_edge = √(range² − h²) / H`: every row spans exactly its chord through the sphere (`u_edge`: where the ray leaves it), densest at the ray's closest point to the lamp |
-| **Log Chord Columns** | `u = sign(x) · (e^(abs(x) · L) − 1) / 4`, with `L = ln(1 + 4 · u_edge)`: the same chord, spread like the asinh layout |
-| **Sqrt Chord Columns** | `u = sign(x) · x² · u_edge`: the same chord, more columns toward its ends |
+| **Sqrt Chord Columns** (default) | `u = sign(x) · x² · u_edge`, with `u_edge = √(range² − h²) / H`: every row spans exactly its chord through the sphere (`u_edge`: where the ray leaves it), more columns toward its ends |
+| **Accurate Chord Columns** | `u = sinh(x · A) / 4`, with `A = asinh(4 · u_edge)`: densest at the ray's closest point to the lamp |
 
 A raw table must be authored for the layout the feature uses: with another one it draws wrong.
 

@@ -203,21 +203,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to the inner radius and then the fade (Light Profile manual page). The point record's reserved half is plain spare.
 - `PointLightData` gains `Profile`. A point light's GPU data is 16 B (color, intensity, the profile and 8 spare bytes);
   through constant buffers (OpenGL ES 3) a visible point light takes three 16 B rows (was two).
-- **Point Light Lookup Accuracy** (`PointLightLookupAccuracy`, feature-wide; default **Sqrt Chord Columns**, below):
-  **Fast Angle Columns** (the table's columns follow the angle seen from the lamp) or **Accurate Chord Columns** (each row along its own chord through the
-  light, uniform in `asinh(4u)` scaled to the row's sphere edge, `u = s / H`; keyword `_FULUMA_ACCURATE_CHORD_COLUMNS`,
-  stripping group Point Light Lookup Accuracy). The angle columns crowd the outer half of rays passing near the lamp into
-  2-3 columns: a camera inside a light looking away from the lamp sees rings around that direction (90% off with the
-  camera at 0.8 of the range at 128 rows, 490% at 32); the chord columns are 2.2% and 35% off there and as accurate
-  elsewhere, for an asinh per ray (fragment +14 DXBC instructions, +3 SFU, about +18% on the mobile cost model). Two
-  more chord layouts, being compared: **Log Chord Columns** (uniform in `log(1 + 4|u|)`, `_FULUMA_LOG_CHORD_COLUMNS`:
-  as accurate, +4 instructions, +2%) and **Sqrt Chord Columns** (uniform in `sqrt(|u| / u_edge)`,
-  `_FULUMA_SQRT_CHORD_COLUMNS`, the default: −5 instructions, −8%, below the angle columns, and −1 to −2% GPU cycles on
-  a Mali-G52 and a Mali-G77; inside looking away 0.3% off, rays very close to a Point lamp glare 0.7% of the brightest ray
-  vs 0.1%). The bakes integrate in the column coordinate for every
-  layout (no shared nodes job): one Burst job per layout (`PointLight{Angle,Asinh,Log,Sqrt}ColumnsBakeJob`) holds only
-  its mapping and node walk, the integration and the integrand are shared (`PointLightChordBake`,
-  `PointLightChordIntegrand`). Raw tables must be authored for the feature's layout (Light Profile manual page).
+- **Point Light Lookup Accuracy** (`PointLightLookupAccuracy`, feature-wide): every row of the lookup table spans its
+  own chord through the light, so a camera inside a light looking away from the lamp, or a surface inside a light, shows
+  no rings (columns by the angle seen from the lamp crowded the outer half of rays passing near the lamp into 2-3
+  columns: 90% off at 128 rows, 490% at 32). **Sqrt Chord Columns** (default: uniform in `sqrt(|u| / u_edge)`,
+  `u = s / H`; the cheapest, 0.5% off there) or **Accurate Chord Columns** (uniform in `asinh(4u)`, keyword
+  `_FULUMA_ACCURATE_CHORD_COLUMNS`, stripping group Point Light Lookup Accuracy: denser at the ray's closest point, so
+  rays passing very close to a Point lamp glare are 0.1% of the brightest ray off instead of 0.7%, for about a fifth
+  more point light shading). The bakes integrate in the column coordinate: one Burst job per layout
+  (`PointLightSqrtColumnsBakeJob`, `PointLightAsinhColumnsBakeJob`) holds only its mapping and node walk, the
+  integration and the integrand are shared (`PointLightChordBake`, `PointLightChordIntegrand`). The angle and log
+  layouts measured against them are archived. Raw tables must be authored for the feature's layout (Light Profile
+  manual page).
 - The CPU bake reads a raw table straight from its pixel data in a Burst job: one, two or four channels in 32 or 16-bit
   float or 8 or 16-bit normalized formats; other formats (or an unreadable texture) bake the profile's model, with one
   warning.

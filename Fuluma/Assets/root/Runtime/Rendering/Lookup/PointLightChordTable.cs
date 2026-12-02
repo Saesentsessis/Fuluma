@@ -22,17 +22,12 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 	/// </remarks>
 	/// <remarks>
 	/// Axes: row = sqrt(h / range) (uniform; dense near the lamp, where the glow changes fastest). Columns, x from -1 to 1
-	/// (<see cref="ColumnToU"/>), in one of four layouts (<see cref="PointLightLookupAccuracy"/>, the model's
-	/// <see cref="PointLightChordModel.Columns"/>), each baked by its own job (<see cref="PointLightChordBake"/>):
-	/// <list type="bullet">
-	/// <item>Angle columns (Fast): x = tan(phi / 2), the same for every row; the shader needs no transcendental per ray
-	/// (<c>sinPhi / (1 + cosPhi)</c>). They crowd the outer half of rays passing near the lamp into 2-3 columns, so a
-	/// camera inside a light looking away from it sees rings (90% off at 128 rows, the camera at 0.8 of the range).</item>
-	/// <item>Chord columns: each row spans its own chord through the sphere, u = s / H the position along the ray in
-	/// lamp-padded units, u_b the sphere's edge (<see cref="ChordEdge"/>), k = <see cref="ColumnSoftness"/>. Asinh
-	/// (Accurate): x = asinh(u / k) / asinh(u_b / k). Log: x = sign(u) log(1 + |u| / k) / log(1 + u_b / k). Sqrt:
-	/// x = sign(u) sqrt(|u| / u_b). Costs and accuracy: docs/dev/LookupTextures.md, "Per-row chord columns".</item>
-	/// </list>
+	/// (<see cref="ColumnToU"/>): each row spans its own chord through the sphere, u = s / H the position along the ray in
+	/// lamp-padded units, u_b the sphere's edge (<see cref="ChordEdge"/>), in one of two layouts
+	/// (<see cref="PointLightLookupAccuracy"/>, the model's <see cref="PointLightChordModel.Columns"/>), each baked by its own
+	/// job (<see cref="PointLightChordBake"/>): sqrt, x = sign(u) sqrt(|u| / u_b) (the default), or asinh (Accurate),
+	/// x = asinh(u / k) / asinh(u_b / k), k = <see cref="ColumnSoftness"/>. Costs and accuracy, and the angle and log
+	/// layouts compared with them (archived): docs/dev/LookupTextures.md, "Per-row chord columns".
 	/// RG16F, bilinear, clamp. The size is set by the rows; the table is always twice as wide. The constants here must
 	/// match <c>FulumaLightConstants.hlsl</c>; the GPU bake (<c>FulumaPointChordTableIntegrand.hlsl</c>) and the shader
 	/// repeat this file's axes.
@@ -128,19 +123,14 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		public static double ChordEdge(double h, bool pointLamp) => math.sqrt(math.max(1.0 - h * h, 0.0)) / PaddedH(h, pointLamp);
 
 		/// <summary>
-		/// A row's column span in a chord layout (each layout's bake job's <c>Span</c>); 0 for the angle columns and for a ray
-		/// grazing the sphere (the last row).
+		/// A row's column span (each layout's bake job's <c>Span</c>); 0 for a ray grazing the sphere (the last row).
 		/// </summary>
 		public static double ColumnSpan(double h, bool pointLamp, PointLightLookupAccuracy columns)
 		{
 			var edge = ChordEdge(h, pointLamp);
-			return columns switch
-			{
-				PointLightLookupAccuracy.AccurateChordColumns => PointLightAsinhColumnsBakeJob.Span(edge),
-				PointLightLookupAccuracy.LogChordColumns => PointLightLogColumnsBakeJob.Span(edge),
-				PointLightLookupAccuracy.SqrtChordColumns => PointLightSqrtColumnsBakeJob.Span(edge),
-				_ => 0.0
-			};
+			return columns == PointLightLookupAccuracy.AccurateChordColumns
+				? PointLightAsinhColumnsBakeJob.Span(edge)
+				: PointLightSqrtColumnsBakeJob.Span(edge);
 		}
 
 		/// <summary>
@@ -150,36 +140,21 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 
 		/// <summary>
 		/// u = s / H at column coordinate <paramref name="x"/> in a row with column span <paramref name="span"/>
-		/// (<see cref="ColumnSpan"/>), and dphi/dx there (phi = atan u): each layout's bake job's <c>ToU</c>. Angle columns at
-		/// x = +-1: u = +-<see cref="double.MaxValue"/> (past the sphere).
+		/// (<see cref="ColumnSpan"/>), and dphi/dx there (phi = atan u): each layout's bake job's <c>ToU</c>.
 		/// </summary>
 		public static double ColumnToU(double x, double span, PointLightLookupAccuracy columns, out double dPhiDx)
-		{
-			switch (columns)
-			{
-				case PointLightLookupAccuracy.AccurateChordColumns:
-					return PointLightAsinhColumnsBakeJob.ToU(x, span, out dPhiDx);
-				case PointLightLookupAccuracy.LogChordColumns:
-					return PointLightLogColumnsBakeJob.ToU(x, span, out dPhiDx);
-				case PointLightLookupAccuracy.SqrtChordColumns:
-					return PointLightSqrtColumnsBakeJob.ToU(x, span, out dPhiDx);
-				default:
-					return PointLightAngleColumnsBakeJob.ToU(x, out var u, out dPhiDx) ? u : math.sign(x) * double.MaxValue;
-			}
-		}
+			=> columns == PointLightLookupAccuracy.AccurateChordColumns
+				? PointLightAsinhColumnsBakeJob.ToU(x, span, out dPhiDx)
+				: PointLightSqrtColumnsBakeJob.ToU(x, span, out dPhiDx);
 
 		/// <summary>
 		/// The column coordinate x (-1 to 1, clamped) of u = s / H in a row with column span <paramref name="span"/>: each
 		/// layout's bake job's <c>ToColumn</c>.
 		/// </summary>
 		public static double UToColumn(double u, double span, PointLightLookupAccuracy columns)
-			=> columns switch
-			{
-				PointLightLookupAccuracy.AccurateChordColumns => PointLightAsinhColumnsBakeJob.ToColumn(u, span),
-				PointLightLookupAccuracy.LogChordColumns => PointLightLogColumnsBakeJob.ToColumn(u, span),
-				PointLightLookupAccuracy.SqrtChordColumns => PointLightSqrtColumnsBakeJob.ToColumn(u, span),
-				_ => PointLightAngleColumnsBakeJob.ToColumn(u)
-			};
+			=> columns == PointLightLookupAccuracy.AccurateChordColumns
+				? PointLightAsinhColumnsBakeJob.ToColumn(u, span)
+				: PointLightSqrtColumnsBakeJob.ToColumn(u, span);
 
 		/// <summary>
 		/// asinh, odd and without cancellation for negative arguments.
@@ -288,16 +263,9 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			if (ownCurve)
 				curve = new NativeArray<float>(0, Allocator.Persistent);
 
-			var handle = model.Columns switch
-			{
-				PointLightLookupAccuracy.AccurateChordColumns
-					=> new PointLightAsinhColumnsBakeJob(rows, columns, model, curve, table).Schedule(rows, 1, dependsOn),
-				PointLightLookupAccuracy.LogChordColumns
-					=> new PointLightLogColumnsBakeJob(rows, columns, model, curve, table).Schedule(rows, 1, dependsOn),
-				PointLightLookupAccuracy.SqrtChordColumns
-					=> new PointLightSqrtColumnsBakeJob(rows, columns, model, curve, table).Schedule(rows, 1, dependsOn),
-				_ => new PointLightAngleColumnsBakeJob(rows, columns, model, curve, table).Schedule(rows, 1, dependsOn)
-			};
+			var handle = model.Columns == PointLightLookupAccuracy.AccurateChordColumns
+				? new PointLightAsinhColumnsBakeJob(rows, columns, model, curve, table).Schedule(rows, 1, dependsOn)
+				: new PointLightSqrtColumnsBakeJob(rows, columns, model, curve, table).Schedule(rows, 1, dependsOn);
 
 			return ownCurve ? curve.Dispose(handle) : handle;
 		}

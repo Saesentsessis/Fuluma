@@ -88,8 +88,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private const string ClipBoxExcludeKeywordName = "_FULUMA_CLIP_BOX_EXCLUDE";
 		private const string TwoColorGradientKeywordName = "_FULUMA_2COLOR_GRADIENT_PROFILE";
 		private const string AccurateChordColumnsKeywordName = "_FULUMA_ACCURATE_CHORD_COLUMNS";
-		private const string LogChordColumnsKeywordName = "_FULUMA_LOG_CHORD_COLUMNS";
-		private const string SqrtChordColumnsKeywordName = "_FULUMA_SQRT_CHORD_COLUMNS";
 		private const string StructuredBuffersKeywordName = "_FULUMA_STRUCTURED_BUFFERS";
 		private const string ConstantBuffersKeywordName = "_FULUMA_CONSTANT_BUFFERS";
 		private const string LargeConstantBuffersKeywordName = "_FULUMA_CONSTANT_BUFFERS_LARGE";
@@ -313,8 +311,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private LocalKeyword _clipBoxExcludeKeyword;
 		private LocalKeyword _twoColorGradientKeyword;
 		private LocalKeyword _accurateChordColumnsKeyword;
-		private LocalKeyword _logChordColumnsKeyword;
-		private LocalKeyword _sqrtChordColumnsKeyword;
 
 		/// <summary>
 		/// The materials each pool draws with, by clip class (<see cref="ClipClassJob"/>). Each pool needs its own because
@@ -1095,8 +1091,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_clipBoxExcludeKeyword = new LocalKeyword(shader, ClipBoxExcludeKeywordName);
 			_twoColorGradientKeyword = new LocalKeyword(shader, TwoColorGradientKeywordName);
 			_accurateChordColumnsKeyword = new LocalKeyword(shader, AccurateChordColumnsKeywordName);
-			_logChordColumnsKeyword = new LocalKeyword(shader, LogChordColumnsKeywordName);
-			_sqrtChordColumnsKeyword = new LocalKeyword(shader, SqrtChordColumnsKeywordName);
 			_material.SetKeyword(_depthNoneKeyword, _useSceneDepth == false);
 			_material.SetFloat(OutsideZTestId, (float)(_useSceneDepth ? CompareFunction.LessEqual : CompareFunction.Always));
 			ApplyModelKeywords(_material);
@@ -1371,8 +1365,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			material.SetKeyword(_falloffUnityKeyword, _lookupModel.UnityFalloff);
 			material.SetKeyword(_pointLampKeyword, _lookupModel.PointLamp);
 			material.SetKeyword(_accurateChordColumnsKeyword, _lookupModel.Columns == PointLightLookupAccuracy.AccurateChordColumns);
-			material.SetKeyword(_logChordColumnsKeyword, _lookupModel.Columns == PointLightLookupAccuracy.LogChordColumns);
-			material.SetKeyword(_sqrtChordColumnsKeyword, _lookupModel.Columns == PointLightLookupAccuracy.SqrtChordColumns);
 		}
 
 		/// <summary>

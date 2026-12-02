@@ -95,10 +95,8 @@ namespace Saesentsessis.Fuluma.Editor.Build
 		/// </summary>
 		public static readonly KeywordGroup PointLightLookupAccuracy = new("pointLightLookupAccuracy", "Point Light Lookup Accuracy", new[]
 		{
-			KeywordValue.None("Fast Angle Columns"),
-			KeywordValue.Of("_FULUMA_ACCURATE_CHORD_COLUMNS", "Accurate Chord Columns"),
-			KeywordValue.Of("_FULUMA_LOG_CHORD_COLUMNS", "Log Chord Columns"),
-			KeywordValue.Of("_FULUMA_SQRT_CHORD_COLUMNS", "Sqrt Chord Columns")
+			KeywordValue.None("Sqrt Chord Columns"),
+			KeywordValue.Of("_FULUMA_ACCURATE_CHORD_COLUMNS", "Accurate Chord Columns")
 		});
 
 		public const int QualityAccurate = 0;

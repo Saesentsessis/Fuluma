@@ -156,16 +156,13 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 		/// <summary>
 		/// A camera inside the light, far from the lamp, looking away from it: only the outer part of each ray is in front of
-		/// the camera, which the table's columns must resolve along rays passing close to the lamp. The angle columns (Fast)
-		/// leave those to two or three texels and draw rings around the direction straight away from the lamp (90% off at
-		/// 128 rows with the camera at 0.8 of the range); the chord columns (Accurate) follow every row's chord.
+		/// the camera, which the table's columns must resolve along rays passing close to the lamp. Angle columns (archived)
+		/// left those to two or three texels and drew rings around the direction straight away from the lamp (90% off at
+		/// 128 rows with the camera at 0.8 of the range); the chord columns follow every row's chord.
 		/// </summary>
 		[TestCase(PointLightLookupAccuracy.AccurateChordColumns, 0.8f, 0f, 0.035f)]
 		[TestCase(PointLightLookupAccuracy.AccurateChordColumns, 0.8f, 0.8f, 0.035f)]
 		[TestCase(PointLightLookupAccuracy.AccurateChordColumns, 0.5f, 0f, 0.01f)]
-		[TestCase(PointLightLookupAccuracy.LogChordColumns, 0.8f, 0f, 0.035f)]
-		[TestCase(PointLightLookupAccuracy.LogChordColumns, 0.8f, 0.8f, 0.035f)]
-		[TestCase(PointLightLookupAccuracy.LogChordColumns, 0.5f, 0f, 0.01f)]
 		[TestCase(PointLightLookupAccuracy.SqrtChordColumns, 0.8f, 0f, 0.035f)]
 		[TestCase(PointLightLookupAccuracy.SqrtChordColumns, 0.8f, 0.8f, 0.035f)]
 		[TestCase(PointLightLookupAccuracy.SqrtChordColumns, 0.5f, 0f, 0.01f)]
@@ -183,8 +180,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		/// </summary>
 		[Test]
 		public void Render_EveryLayout_MatchesBruteForce(
-			[Values(PointLightLookupAccuracy.FastAngleColumns, PointLightLookupAccuracy.AccurateChordColumns,
-				PointLightLookupAccuracy.LogChordColumns, PointLightLookupAccuracy.SqrtChordColumns)] PointLightLookupAccuracy layout,
+			[Values(PointLightLookupAccuracy.SqrtChordColumns, PointLightLookupAccuracy.AccurateChordColumns)] PointLightLookupAccuracy layout,
 			[Values(0f, 0.8f)] float anisotropy,
 			[Values(LookupTableBaking.CPU, LookupTableBaking.PreferGPUCompute, LookupTableBaking.GPURaster)] LookupTableBaking baking)
 		{

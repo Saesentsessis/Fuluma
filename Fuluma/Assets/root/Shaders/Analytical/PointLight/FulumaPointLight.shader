@@ -83,9 +83,9 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
             // them apart, so monochrome lights keep the variant without it.
             #pragma multi_compile_local _ _FULUMA_2COLOR_GRADIENT_PROFILE
 
-            // The lookup table's column layout (feature setting Point Light Lookup Accuracy): angle columns, or each row
-            // along its own chord (accurate inside lights too), spread in asinh, log or sqrt (being compared).
-            #pragma multi_compile_local _ _FULUMA_ACCURATE_CHORD_COLUMNS _FULUMA_LOG_CHORD_COLUMNS _FULUMA_SQRT_CHORD_COLUMNS
+            // The lookup table's column layout (feature setting Point Light Lookup Accuracy): each row along its own chord,
+            // spread in sqrt (default) or asinh.
+            #pragma multi_compile_local _ _FULUMA_ACCURATE_CHORD_COLUMNS
 
             #include "FulumaPointLightInput.hlsl"
             #include "FulumaPointLightForwardPass.hlsl"
@@ -126,9 +126,9 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
             // them apart, so monochrome lights keep the variant without it.
             #pragma multi_compile_local _ _FULUMA_2COLOR_GRADIENT_PROFILE
 
-            // The lookup table's column layout (feature setting Point Light Lookup Accuracy): angle columns, or each row
-            // along its own chord (accurate inside lights too), spread in asinh, log or sqrt (being compared).
-            #pragma multi_compile_local _ _FULUMA_ACCURATE_CHORD_COLUMNS _FULUMA_LOG_CHORD_COLUMNS _FULUMA_SQRT_CHORD_COLUMNS
+            // The lookup table's column layout (feature setting Point Light Lookup Accuracy): each row along its own chord,
+            // spread in sqrt (default) or asinh.
+            #pragma multi_compile_local _ _FULUMA_ACCURATE_CHORD_COLUMNS
 
             #include "FulumaPointLightInput.hlsl"
             #include "FulumaPointLightForwardPass.hlsl"

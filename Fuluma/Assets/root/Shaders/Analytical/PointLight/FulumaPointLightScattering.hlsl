@@ -68,9 +68,7 @@ struct FulumaPointConstants
     float inverseH;
     float tableRow;     // the chord table's texture row for this ray
     float tableSlice;   // the light's slice of the table array
-#if defined(_FULUMA_ACCURATE_CHORD_COLUMNS) || defined(_FULUMA_LOG_CHORD_COLUMNS) || defined(_FULUMA_SQRT_CHORD_COLUMNS)
     float columnScale;  // texture columns per unit of the layout's warp: half the columns over the row's span
-#endif
 };
 
 // range2: range^2, inverseRange2: 1 / range^2 (per light, from the vertex stage).
@@ -89,7 +87,7 @@ FulumaPointConstants FulumaMakePointConstants(FulumaPointRay ray, float range2, 
     constants.tableRow = sqrt(sqrt(ray.h2 * inverseRange2)) * _FulumaPointChordScale.z + _FulumaPointChordScale.w;
     constants.tableSlice = s_FulumaPointChordSlice;
 
-    // Chord columns: the row's columns span its chord through the sphere (PointLightChordTable.ColumnSpan, ColumnToU),
+    // The row's columns span its chord through the sphere (PointLightChordTable.ColumnSpan, ColumnToU),
     // u_b = sqrt(range^2 - h^2) / H the sphere's edge. Every caller has h^2 < range^2, and the chord's half-length is
     // written as the glow computes it, so the compiler can share it.
 #if defined(_FULUMA_ACCURATE_CHORD_COLUMNS)
@@ -97,20 +95,15 @@ FulumaPointConstants FulumaMakePointConstants(FulumaPointRay ray, float range2, 
     float edge = sqrt(range2 - ray.h2) * constants.inverseH * (1.0 / FULUMA_POINT_CHORD_COLUMN_SOFTNESS);
     float span = log(edge + sqrt(edge * edge + 1.0));
     constants.columnScale = 0.5 * _FulumaPointChordScale.x * rcp(max(span, 1.0e-6));
-#elif defined(_FULUMA_LOG_CHORD_COLUMNS)
-    // x = log2(1 + |u| / k) / log2(1 + u_b / k) (the base cancels).
-    float edge = sqrt(range2 - ray.h2) * constants.inverseH * (1.0 / FULUMA_POINT_CHORD_COLUMN_SOFTNESS);
-    constants.columnScale = 0.5 * _FulumaPointChordScale.x * rcp(max(log2(1.0 + edge), 1.0e-6));
-#elif defined(_FULUMA_SQRT_CHORD_COLUMNS)
-    // x = sqrt(|u| / u_b) = sqrt(|s| / sqrt(range^2 - h^2)): the lamp size cancels.
+#else
+    // Sqrt columns: x = sqrt(|u| / u_b) = sqrt(|s| / sqrt(range^2 - h^2)): the lamp size cancels.
     constants.columnScale = 0.5 * _FulumaPointChordScale.x * rsqrt(max(sqrt(range2 - ray.h2), 1.0e-12));
 #endif
     return constants;
 }
 
-// The texture column of the ray's point at t, at texel centers. Angle columns: tan(phi / 2) = sin / (1 + cos) with
-// cos = rsqrt(1 + u^2), sin = u cos (no trigonometry). Chord columns: asinh(u / k) scaled to the row's span (odd, so
-// negative u loses no digits).
+// The texture column of the ray's point at t, at texel centers: sqrt(|s|), or asinh(u / k) (accurate), scaled to the
+// row's span, odd (negative s loses no digits). The angle and log layouts: Fuluma/Assets/Archive/PointLightColumnLayouts.
 float FulumaPointChordColumn(FulumaPointRay ray, FulumaPointConstants constants, float t)
 {
 #if defined(_FULUMA_ACCURATE_CHORD_COLUMNS)
@@ -118,19 +111,10 @@ float FulumaPointChordColumn(FulumaPointRay ray, FulumaPointConstants constants,
     float a = abs(v);
     float asinhA = log(a + sqrt(a * a + 1.0));
     return (v < 0.0 ? -asinhA : asinhA) * constants.columnScale + (0.5 * _FulumaPointChordScale.x + _FulumaPointChordScale.y);
-#elif defined(_FULUMA_LOG_CHORD_COLUMNS)
-    float v = (t - ray.tClosest) * constants.inverseH * (1.0 / FULUMA_POINT_CHORD_COLUMN_SOFTNESS);
-    float warped = log2(1.0 + abs(v));
-    return (v < 0.0 ? -warped : warped) * constants.columnScale + (0.5 * _FulumaPointChordScale.x + _FulumaPointChordScale.y);
-#elif defined(_FULUMA_SQRT_CHORD_COLUMNS)
+#else
     float s = t - ray.tClosest;
     float warped = sqrt(abs(s));
     return (s < 0.0 ? -warped : warped) * constants.columnScale + (0.5 * _FulumaPointChordScale.x + _FulumaPointChordScale.y);
-#else
-    float u = (t - ray.tClosest) * constants.inverseH;
-    float cosPhi = rsqrt(1.0 + u * u);
-    float tanHalf = u * cosPhi * rcp(1.0 + cosPhi);
-    return (0.5 * tanHalf + 0.5) * _FulumaPointChordScale.x + _FulumaPointChordScale.y;
 #endif
 }
 

@@ -17,10 +17,8 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 LAYOUTS = [
-    ("FastAngleColumns", "Fast Angle Columns", "x = tan(phi / 2), every row the same"),
-    ("AccurateChordColumns", "Accurate Chord Columns", "x = asinh(u / k) / asinh(u_b / k)"),
-    ("LogChordColumns", "Log Chord Columns", "x = log(1 + |u| / k) / log(1 + u_b / k)"),
     ("SqrtChordColumns", "Sqrt Chord Columns", "x = sqrt(|u| / u_b)"),
+    ("AccurateChordColumns", "Accurate Chord Columns", "x = asinh(u / k) / asinh(u_b / k)"),
 ]
 PATHS = [("cpu", "CPU (Burst job)"), ("compute", "GPU compute"), ("raster", "GPU raster (triangle)")]
 DECADES = 6.0

@@ -164,7 +164,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		[Tooltip("How the lookup table is baked: compute shader, a full-screen triangle (devices without compute shaders), or a CPU job. Each falls back to the next one when the device can't do it.")]
 		[SerializeField] private LookupTableBaking pointLightLookupBaking = LookupTableBaking.PreferGPUCompute;
 
-		[Tooltip("How the lookup table lays out its columns. Sqrt Chord Columns (default): each row along its own chord through the light, accurate from every viewpoint and the cheapest shading (rays very close to a Point lamp glare are a little less accurate). Fast Angle Columns: by the angle seen from the lamp; a camera inside a light looking away from its lamp, or a surface inside a light, can show rings. Accurate (asinh) and Log Chord Columns: chord layouts denser at the ray's closest point to the lamp, for about a fifth and a few percent more point light shading. Changing it rebakes the table.")]
+		[Tooltip("How the lookup table lays out its columns, each row along its own chord through the light. Sqrt Chord Columns (default): the cheapest shading, accurate from every viewpoint (rays very close to a Point lamp glare are a little less accurate). Accurate Chord Columns: denser at the ray's closest point to the lamp, also accurate there, for about a fifth more point light shading. Changing it rebakes the table.")]
 		[SerializeField] private PointLightLookupAccuracy pointLightLookupAccuracy = PointLightLookupAccuracy.SqrtChordColumns;
 
 		[Tooltip("Light profiles for the lookup table: a point light's Profile 1 uses the first entry, 2 the second, and so on; 0 uses the Scattering settings above. A profile takes a slice of the table (rows x rows x 8 bytes) only while lights use it.")]
@@ -518,7 +518,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 		/// <summary>
 		/// How the point light lookup table lays out its columns (<see cref="Rendering.Lookup.PointLightLookupAccuracy"/>):
-		/// angle columns, or one of the chord layouts accurate from every viewpoint. Applies from the next camera (every slice
+		/// sqrt or asinh (accurate) chord columns. Applies from the next camera (every slice
 		/// rebakes; the shader variant follows).
 		/// </summary>
 		public PointLightLookupAccuracy PointLightLookupAccuracy
@@ -1400,7 +1400,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			if ((uint)pointLightLookupBaking > (uint)LookupTableBaking.CPU)
 				pointLightLookupBaking = LookupTableBaking.PreferGPUCompute;
 
-			if ((uint)pointLightLookupAccuracy > (uint)PointLightLookupAccuracy.SqrtChordColumns)
+			if ((uint)pointLightLookupAccuracy > (uint)PointLightLookupAccuracy.AccurateChordColumns)
 				pointLightLookupAccuracy = PointLightLookupAccuracy.SqrtChordColumns;
 
 			lightProfileReleaseDelay = ClampFinite(lightProfileReleaseDelay, 0f, float.MaxValue,

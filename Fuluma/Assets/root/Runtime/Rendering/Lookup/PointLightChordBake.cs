@@ -6,8 +6,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 	/// <summary>
 	/// The steps every CPU bake of the chord table (<see cref="PointLightChordTable"/>) shares; one Burst job per column
 	/// layout holds only that layout's span, its x-to-u mapping and its walk along the nodes
-	/// (<see cref="PointLightAngleColumnsBakeJob"/>, <see cref="PointLightAsinhColumnsBakeJob"/>,
-	/// <see cref="PointLightLogColumnsBakeJob"/>, <see cref="PointLightSqrtColumnsBakeJob"/>).
+	/// (<see cref="PointLightSqrtColumnsBakeJob"/>, <see cref="PointLightAsinhColumnsBakeJob"/>).
 	/// </summary>
 	/// <remarks>
 	/// A row is the cumulative integral of window^2 * Henyey-Greenstein phase over the airlight angle

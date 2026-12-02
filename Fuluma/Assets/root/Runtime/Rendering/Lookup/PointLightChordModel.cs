@@ -25,7 +25,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		/// <param name="anisotropy">Clamped to 0 to <see cref="PointLightChordTable.MaxAnisotropy"/>.</param>
 		/// <param name="columns"><see cref="Columns"/>.</param>
 		public PointLightChordModel(float anisotropy, DistanceFalloff falloff, LampGlare glare,
-			PointLightLookupAccuracy columns = PointLightLookupAccuracy.FastAngleColumns)
+			PointLightLookupAccuracy columns = PointLightLookupAccuracy.SqrtChordColumns)
 		{
 			Anisotropy = PointLightChordTable.ClampAnisotropy(anisotropy);
 			Falloff = falloff;

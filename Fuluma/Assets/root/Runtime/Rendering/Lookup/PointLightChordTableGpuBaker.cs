@@ -203,7 +203,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 
 		private static void SetResampleProperties(MaterialPropertyBlock properties, int rows, int slice, Texture raw)
 		{
-			properties.SetVector(SizeId, SizeVector(rows, slice, PointLightLookupAccuracy.FastAngleColumns));
+			properties.SetVector(SizeId, SizeVector(rows, slice, PointLightLookupAccuracy.SqrtChordColumns));
 			properties.SetTexture(RawId, raw);
 		}
 

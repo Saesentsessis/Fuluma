@@ -951,6 +951,12 @@ The phones agree with the cost model: sqrt is the cheapest layout, log costs a f
 (user, 2026-12-02): Sqrt Chord Columns** (the feature's field and its sanitize fallback; `RenderScene` pins it, so the
 render tests cover the shipped layout; `Render_EveryLayout_MatchesBruteForce` covers the rest).
 
+**Angle and log layouts archived (user, 2026-12-02):** "sqrt looks spectacular, no artifacts whatsoever". Kept: Sqrt
+Chord Columns (`SqrtChordColumns = 0`, first in the dropdown, no keyword) and Accurate Chord Columns
+(`AccurateChordColumns = 1`, `_FULUMA_ACCURATE_CHORD_COLUMNS`); point schema 4320 variants. The angle and log layouts
+(their bake jobs, shader paths, GPU bake branches, keywords, tests) are a patch on the commit that had all four:
+`Fuluma/Assets/Archive/PointLightColumnLayouts/`. The numbers above stay as the record.
+
 **Preview:** `PointLightChordTableGpuBakeTests.Preview_SavesEveryLayoutAndBakePath` (with `FULUMA_TEST_IMAGE_DIR`) saves
 one table (128 rows, g 0.6) per layout and bake path; `docs/dev/Scripts/chord_table_sheet.py <dir>` makes the contact
 sheet (R red, G green, log scale; R / row total per row). Every GPU bake is within one half step of the CPU bake at the
