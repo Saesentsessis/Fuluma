@@ -17,7 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is inside or near always use LOD 0's quality. The built-in LODs and new descriptor assets stay Accurate.
 - Shader keyword `_FULUMA_ONE_SAMPLE` (the Fast variants). Automatic stripping keeps them only for features whose
   descriptor has a Fast LOD among the LODs it draws; Project Settings > Fuluma lists them as "Spot Light Quality".
-- **Fake point lights, in progress.** What exists:
+- **Fake point lights**: glowing spheres drawn next to spot lights by the same render feature, with every spot light
+  feature except cone-specific ones (wide cone precision). Not done yet: softness (an inner and an outer radius) and
+  performance numbers measured on devices. What they have:
   - Component `FakePointLight` (GameObject > Light > Volumetric > Fake Point Light): color, intensity and range around
     its Transform's position, static or following the Transform (Sync Transform), clip box slots like Fake Spot Light.
     Its Scene view gizmo is three circles at the range, in the light's color, with six handles on the axes to drag
@@ -33,7 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     LODs, each a sphere mesh (`PointLightProxyMesh`: Octahedron with a resolution and mapping, or Banded with ring
     resolutions), with a screen size and a `LightQuality`. Defaults: octahedron resolutions 3, 2, 1 and 0; without an
     asset a built-in set of three. Each LOD's mesh is scaled exactly as far as its flat faces need to enclose the
-    light's sphere. The Inspector has the spot descriptor's LOD bar and shows only the chosen mesh's fields.
+    light's sphere. The Inspector has the spot descriptor's LOD bar and shows only the chosen mesh's fields. Documented
+    on its own page (`PointLightProxyArrayDescriptor.md`).
   - Renderer feature settings under **Point Lights**: **Point Light Descriptor** (proxy LODs, built-in set when
     empty), **Max Point Lights** (per camera, default 65536, extra lights skipped with a warning), **Point Light Buffer
     Size** (initial GPU capacity, with its memory readout) and the point light shader (filled in by the Editor). Fidelity
@@ -62,6 +65,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `LightStore.SetClipBoxes(light, boxes)` returns false, and changes nothing, for a list that names the same box twice
+  (with either role). A component's clip box slots still count a repeated box once (the first slot's role).
 - The menu item GameObject > Light > Volumetric > Fake Light (Linked) is now **Fake Spot Light (Linked)** (next to
   Fake Point Light (Linked)); the component's Add Component name stays Fake Light (Linked).
 - Spot light pixels without any glow (the ray misses the light's volume, or the scene hides it) are discarded

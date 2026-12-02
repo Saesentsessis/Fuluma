@@ -12,8 +12,8 @@
 </div>
 
 **Fuluma** (Fake Unity Voluma) is a high-performance, drop-in URP renderer feature that brings cheap analytical (fake)
-volumetric light to your scenes: thousands of static and dynamic spot light cones glowing through the air, shaded
-analytically instead of ray-marched, mobile first and with desktop support, in every URP rendering path.
+volumetric light to your scenes: thousands of static and dynamic spot light cones and point light spheres glowing
+through the air, shaded analytically instead of ray-marched, mobile first and with desktop support, in every URP rendering path.
 
 ## The Problem & The Solution
 
@@ -55,30 +55,33 @@ usually does. Performance is the package's first priority; measured results are 
 
 Fuluma has one analytical light model. Its [Scattering](#scattering) settings (phase function, distance falloff,
 lamp glare) apply to every light a renderer feature draws; each light's look is then shaped by its color, intensity,
-range, cone angles and clip boxes rather than by per-light styling options. Per-light styling and more light models
+range, cone angles (spot lights) and clip boxes rather than by per-light styling options. Per-light styling and more light models
 are on the [roadmap](#upcoming-changes).
 
 ## Core Features
 
 - **Lights and authoring**
   - `FakeSpotLight`: a standalone fake spot light with color, intensity, range and inner/outer cone angles.
-  - `LinkedFakeLight`: turns an existing Unity spot `Light` into a fake one that follows its color, color
+  - `FakePointLight`: a standalone fake point light, a glowing sphere with color, intensity and range.
+  - `LinkedFakeLight`: turns an existing Unity spot or point `Light` into a fake one that follows its color, color
     temperature, intensity, range and angles, every frame or only while editing.
   - Every light is static (placed once, moved on request) or dynamic (follows its Transform every frame).
   - Light stores: lights register in a store, and each renderer feature draws one store, so scenes can split their
     lights between features and cameras.
 - **Rendering**
-  - Analytical in-scattering: inverse-square falloff with a smooth range cut-off and an inner/outer cone penumbra,
-    integrated along each view ray up to the scene depth. No raymarching, no noise, no temporal passes.
-  - Correct with the camera inside a cone; a near-plane fade hides the edge the near plane cuts through it.
+  - Analytical in-scattering: inverse-square falloff with a smooth range cut-off (and, for spot lights, an
+    inner/outer cone penumbra), integrated along each view ray up to the scene depth. Point lights are integrated
+    exactly in closed form. No raymarching, no noise, no temporal passes.
+  - Correct with the camera inside a light; a near-plane fade hides the edge the near plane cuts through it.
   - Works with URP's RenderGraph and Compatibility Mode, from Unity 2022.3.
   - Scattering options: Henyey-Greenstein forward scattering (beams faint from the side, bright toward their lamp),
     Unity's own light falloff (intensity means what a Unity Light's does) and point-lamp glare, each its own shader
     variant.
   - Fidelity features to trade quality against cost: scene depth, clip boxes, near-plane fade, wide cone precision
-    (exact glow near the axis of cones wider than about 160°) and proxy LODs.
-  - Shading quality per proxy LOD: Accurate, or Fast (one sample per view ray, about half the pixel cost), so far
-    lights can take the cheap path while close ones stay accurate.
+    (exact glow near the axis of cones wider than about 160°) and proxy LODs (spot and point lights separately).
+  - Shading quality per proxy LOD: Accurate, or Fast (for spot lights one sample per view ray, about half the pixel
+    cost; for point lights a cheaper Henyey-Greenstein estimate), so far lights can take the cheap path while close
+    ones stay accurate.
 - **Light buffer**
   - Shade the lights at a fraction of the camera resolution (0.01 to 1) and upscale them bilinearly or depth-aware.
   - Optionally only large lights go through the buffer; small ones stay at full resolution.
@@ -90,8 +93,8 @@ are on the [roadmap](#upcoming-changes).
   - Dedicated shader variants for the common combinations (one box, a room with a cut-out, two rooms, two
     cut-outs), so lights pay only for the boxes they use. More shaping and clipping features are planned.
 - **Culling and performance**
-  - Burst culling per camera on worker threads, overlapping URP's own culling: an exact cone test, proxy mesh LODs
-    by screen size, and lights the camera is outside of drawn with early depth rejection.
+  - Burst culling per camera on worker threads, overlapping URP's own culling: an exact cone or sphere test, proxy
+    mesh LODs by screen size, and lights the camera is outside of drawn with early depth rejection.
   - One instanced draw per pool, pass and LOD; GPU data uploaded only where it changed; dynamic data written through
     rotating buffers by jobs.
   - No managed allocations per frame: native memory, Burst jobs and pooled GPU buffers.
@@ -100,6 +103,7 @@ are on the [roadmap](#upcoming-changes).
     static lights in one Burst job. Components are optional.
 - **Editor tooling**
   - Scene view gizmos and handles for range, cone angles and clip boxes, and a combined inner/outer angle slider.
+    Static lights and boxes follow Scene view moves while editing.
   - An inspector status on every light and box: where it is registered, and which renderers draw its store, with a
     warning when none does.
   - Memory readouts next to every buffer capacity setting.
@@ -118,18 +122,20 @@ Fuluma is a 0.x preview: following Semantic Versioning, its public API may chang
 
 **Components**
 
-| Type               | Purpose                                                                   | Reference                                                                                                                      |
-|--------------------|---------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------|
-| `FakeSpotLight`    | A standalone fake spot light along the GameObject's forward axis.         | [Fake Spot Light](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/FakeSpotLight.md)        |
-| `LinkedFakeLight`  | A fake light that follows a Unity spot `Light` on the same GameObject.    | [Fake Light (Linked)](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/LinkedFakeLight.md)  |
-| `FakeLightClipBox` | An oriented box that limits where lights glow, as a Keep or Subtract box. | [Fake Light Clip Box](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/FakeLightClipBox.md) |
+| Type               | Purpose                                                                    | Reference                                                                                                                      |
+|--------------------|----------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------|
+| `FakeSpotLight`    | A standalone fake spot light along the GameObject's forward axis.          | [Fake Spot Light](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/FakeSpotLight.md)        |
+| `FakePointLight`   | A standalone fake point light around the GameObject's position.            | [Fake Point Light](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/FakePointLight.md)      |
+| `LinkedFakeLight`  | A fake light that follows a Unity spot or point `Light` on its GameObject. | [Fake Light (Linked)](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/LinkedFakeLight.md)  |
+| `FakeLightClipBox` | An oriented box that limits where lights glow, as a Keep or Subtract box.  | [Fake Light Clip Box](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/FakeLightClipBox.md) |
 
 **Assets**
 
-| Type                            | Purpose                                                                                          | Reference                                                                                                                                      |
-|---------------------------------|--------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------|
-| `LightStore`                    | Holds lights and clip boxes in native memory; the code API for adding, moving and removing them. | [Light Store](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/LightStore.md)                               |
-| `SpotLightProxyArrayDescriptor` | The proxy mesh LODs spot lights are drawn with, picked by screen size.                           | [Spot Light Proxy Array](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/SpotLightProxyArrayDescriptor.md) |
+| Type                             | Purpose                                                                                          | Reference                                                                                                                                        |
+|----------------------------------|--------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------|
+| `LightStore`                     | Holds lights and clip boxes in native memory; the code API for adding, moving and removing them. | [Light Store](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/LightStore.md)                                 |
+| `SpotLightProxyArrayDescriptor`  | The proxy mesh LODs spot lights are drawn with, picked by screen size.                           | [Spot Light Proxy Array](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/SpotLightProxyArrayDescriptor.md)   |
+| `PointLightProxyArrayDescriptor` | The proxy mesh LODs point lights are drawn with, picked by screen size.                          | [Point Light Proxy Array](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/PointLightProxyArrayDescriptor.md) |
 
 ## Quick Start
 
@@ -138,12 +144,13 @@ Fuluma is a 0.x preview: following Semantic Versioning, its public API may chang
 
    ![Fuluma Render Feature on a Universal Renderer, with its default settings](https://raw.githubusercontent.com/Saesentsessis/Fuluma/main/resources/images/FulumaRenderFeatureInspector.png)
 2. Add a light: **GameObject > Light > Volumetric > Fake Spot Light**, then aim it like any spot light (it shines
-   along its blue +Z axis). Its inspector shows whether a renderer feature draws it.
+   along its blue +Z axis), or **Fake Point Light** for a glowing sphere. Its inspector shows whether a renderer
+   feature draws it.
 
    ![The GameObject > Light > Volumetric menu](https://raw.githubusercontent.com/Saesentsessis/Fuluma/main/resources/images/CreateVolumetricLightMenu.png)
    ![A selected Fake Spot Light: its cone gizmo with range and angle handles, and its inspector with the status box](https://raw.githubusercontent.com/Saesentsessis/Fuluma/main/resources/images/FakeSpotLightGizmos.png)
-3. Already have Unity spot Lights? Add **Fake Light (Linked)** to them, and they glow with the Light's color,
-   intensity, range and angles.
+3. Already have Unity spot or point Lights? Add **Fake Light (Linked)** to them, and they glow with the Light's
+   color, intensity, range and angles.
 
 Lights can also be added from code, without components:
 
@@ -168,6 +175,11 @@ LightHandle lamp = store.AddSpotLight(
 
 // A dynamic light: follows a Transform every frame.
 LightHandle headlight = store.AddSpotLight(carTransform, light);
+
+// A point light: only a position.
+var bulb = PointLightData.Default;
+bulb.Range = 3f;
+LightHandle glow = store.AddPointLight(new Vector3(2f, 2.5f, 0f), bulb);
 
 // A clip box: the lamp glows only inside its room.
 ClipBoxHandle room = store.AddClipBox(
@@ -368,10 +380,14 @@ and, for Wide Cone Precision, on a desktop GPU; values on other hardware and in 
   and under 1% on a Mali-G77, at full resolution and with a 0.5 buffer; culling time didn't change measurably.
   Each LOD also picks its shading quality (Accurate or Fast) in the
   [Spot Light Proxy Array](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/SpotLightProxyArrayDescriptor.md#quality).
+- **Point Light LODs**: the same for point lights, with the
+  [Point Light Proxy Array](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/PointLightProxyArrayDescriptor.md).
+  On for new render features; features saved before point lights existed keep their flags, so tick it on them. Not
+  measured on devices yet.
 
 ### Shader Variant Stripping
 
-Fuluma's shaders have many keyword variants (4320 for the spot light shader). Player builds include only the ones you
+Fuluma's shaders have many keyword variants (8640 for the spot light shader, 4320 for the point light shader). Player builds include only the ones you
 need, chosen on **Project Settings > Fuluma**:
 
 - **Mode**
@@ -577,7 +593,9 @@ https://github.com/Saesentsessis/unity-shaderworks.git?path=unity-shaderworks/As
 
 Rough sketches, not commitments — anything here may change shape or not ship at all.
 
-- [ ] **Fake point lights**, with `LinkedFakeLight` following Unity point lights too.
+- [x] **Fake point lights**, with `LinkedFakeLight` following Unity point lights too (unreleased: in the next version).
+- [ ] **Point light softness**: an inner and an outer radius, like a spot light's inner and outer cone.
+- [ ] **Point light performance numbers** on phones and desktop GPUs, like the spot lights'.
 - [ ] **Data textures**, for devices without constant buffer offsets.
 - [ ] **Per-light styling and more light models**, beyond the Scattering settings shared by every light of a feature.
 - [ ] **More shaping and clipping features** beyond oriented clip boxes.

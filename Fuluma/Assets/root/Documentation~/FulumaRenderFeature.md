@@ -65,7 +65,7 @@ Each option is its own shader variant; see [Scattering](../README.md#scattering)
 
 | Property                 | Description                                                                                                                                                                                                                               | Default                     | Range           | Runtime change                                                                  |
 |--------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------|-----------------|---------------------------------------------------------------------------------|
-| Fidelity Features        | Optional parts of the rendering, each trading quality against cost: Scene Depth, Clip Boxes, Near Plane Fade, Wide Cone Precision, Spot Light LODs. See [Fidelity Features](../README.md#fidelity-features) for what each does and costs. | All but Wide Cone Precision | Any combination | Scene Depth and Spot Light LODs recreate the pass; the others apply immediately |
+| Fidelity Features        | Optional parts of the rendering, each trading quality against cost: Scene Depth, Clip Boxes, Near Plane Fade, Wide Cone Precision, Spot Light LODs, Point Light LODs. See [Fidelity Features](../README.md#fidelity-features) for what each does and costs. | All but Wide Cone Precision | Any combination | Scene Depth and the LOD flags recreate the passes; the others apply immediately |
 | Near Plane Fade Distance | Distance past the near clipping plane, along the view direction, over which the glow fades in (with Near Plane Fade on).                                                                                                                  | 0.5                         | ≥ 0.001         | Immediate                                                                       |
 
 **Memory**
@@ -109,6 +109,22 @@ Each option is its own shader variant; see [Scattering](../README.md#scattering)
 
 > [!NOTE]
 > **Max Spot Lights.** Visible lights past the limit are skipped, with a warning logged once.
+
+**Point Lights**
+
+| Property                | Description                                                                                                                                        | Default              | Range                                                     | Runtime change                                                      |
+|-------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------|----------------------|-----------------------------------------------------------|---------------------------------------------------------------------|
+| Point Light Descriptor  | Proxy mesh LODs for point lights, picked per light by its size on screen. See [Point Light Proxy Array](PointLightProxyArrayDescriptor.md).        | None (built-in set)  | Any Point Light Proxy Array                               | Recreates the pass                                                  |
+| Max Point Lights        | Most point lights drawn per camera, static and dynamic together. Visible lights past it are skipped, with a warning.                               | 65536                | ≥ 1                                                       | Immediate                                                           |
+| Point Light Buffer Size | Initial capacity, in point lights, of the store's GPU buffers; they grow when needed. The line under the field shows the GPU memory it allocates. | 256                  | ≥ 1 (allocates at least 64, rounded up to a power of two) | Inspector only; used when the store's GPU buffers are first created |
+| Point Light Shader      | `Hidden/Fuluma/Analytical/PointLight`, filled in by the Editor when empty so builds include it.                                                    | The package's shader | Shader                                                    | Recreates the pass                                                  |
+
+Point lights share the feature's Light Intensity, Scattering settings, Scene Depth, near-plane fade, clip boxes, light
+buffer and event with spot lights.
+
+> [!NOTE]
+> **Point Light LODs on existing features.** The fidelity flag is on for new render features. Features saved before
+> point lights existed keep their flags as they were: tick Point Light LODs on them, or every point light uses LOD0.
 
 > [!WARNING]
 > **Shaders in builds.** Builds include only referenced shaders. The Editor fills in empty shader fields; a build
