@@ -43,7 +43,7 @@ namespace Saesentsessis.Fuluma.Editor.Data
 
 		private static readonly GUIContent MixedAlphaNote = new("Alpha multiplies the intensity (0 = off, 1 = full).");
 		private static readonly GUIContent ProfileLabel = new("Profile",
-			"The light profile: how its haze scatters and fades. 0 is the render feature's own Scattering settings, 1 and up its Point Light Profiles. Only drawn with the feature's Point Light Lookup Table.");
+			"The light profile: how its haze scatters and fades. 0 is the render feature's own Scattering settings, 1 and up its Point Light Profiles.");
 		private static readonly GUIContent MixedProfile = new("—");
 		private static readonly GUIContent PreviewTooltip = new(string.Empty,
 			"The profile's lookup table: the angle along the view ray from left to right, the ray's distance from the lamp from bottom to top (square-root tone).");
@@ -230,9 +230,6 @@ namespace Saesentsessis.Fuluma.Editor.Data
 		{
 			if (feature == null)
 				return "No active render feature draws this light's store.";
-
-			if (feature.UsePointLightLookupTable == false)
-				return $"Unused: {feature.name}'s Point Light Lookup Table is off.";
 
 			for (var i = 1; i < Features.Count; i++)
 			{

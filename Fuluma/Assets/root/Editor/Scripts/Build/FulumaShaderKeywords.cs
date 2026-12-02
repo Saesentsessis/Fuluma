@@ -93,24 +93,6 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			KeywordValue.Of("_FULUMA_ONE_SAMPLE", "Fast")
 		});
 
-		/// <summary>
-		/// The shading quality of a point light proxy LOD (<c>PointLightProxyDescriptor.Quality</c>).
-		/// </summary>
-		public static readonly KeywordGroup PointLightQuality = new("pointLightQuality", "Point Light Quality", new[]
-		{
-			KeywordValue.None("Accurate"),
-			KeywordValue.Of("_FULUMA_ONE_SAMPLE", "Fast")
-		});
-
-		/// <summary>
-		/// The point light chord lookup table (any phase: it replaces the phase keyword).
-		/// </summary>
-		public static readonly KeywordGroup PointLightLookup = new("pointLightLookup", "Point Light Lookup Table", new[]
-		{
-			KeywordValue.None("Closed form and samples"),
-			KeywordValue.Of("_FULUMA_LUT", "Lookup table")
-		});
-
 		public static readonly KeywordGroup Upsample = new("upsample", "Light Buffer Upsample", new[]
 		{
 			KeywordValue.None("Bilinear"),
@@ -134,8 +116,8 @@ namespace Saesentsessis.Fuluma.Editor.Build
 
 		public static readonly ShaderKeywordSchema PointLight = new("pointLight", PointLightShaderName, "Point Light Shader", new[]
 		{
-			DepthSource, NearPlaneFade, ClipClass, ScatteringPhase, DistanceFalloff, LampGlare, GpuBufferType, PointLightQuality,
-			PointLightLookup
+			// No phase or quality: every point light draws through the chord table, which holds the phase.
+			DepthSource, NearPlaneFade, ClipClass, DistanceFalloff, LampGlare, GpuBufferType
 		});
 
 		public static readonly ShaderKeywordSchema LightBuffer = new("lightBuffer", LightBufferShaderName, "Light Buffer Shader", new[]

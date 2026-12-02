@@ -272,15 +272,10 @@ namespace Saesentsessis.Fuluma.Tests
 
 		/// <summary>
 		/// Player command-line switch followed by a LOD index n: point LODs on with the built-in octahedron LODs (resolution
-		/// 3 / 2 / 1 at 0.25 / 0.08 / 0), LODs from n on <see cref="LightQuality.Fast"/>.
+		/// 3 / 2 / 1 at 0.25 / 0.08 / 0), LODs from n on <see cref="LightQuality.Fast"/> (unused while every point light draws
+		/// through the lookup table: the switch only turns the LODs on).
 		/// </summary>
 		public const string PointFastFromLodArgument = "-fulumaPointFastFromLod";
-
-		/// <summary>
-		/// Player command-line switch: point lights draw Henyey-Greenstein through the chord lookup table
-		/// (<see cref="FulumaRenderFeature.UsePointLightLookupTable"/>).
-		/// </summary>
-		public const string PointLutArgument = "-fulumaPointLut";
 
 		/// <summary>
 		/// Player command-line switch followed by a row count: the lookup table's rows
@@ -322,7 +317,7 @@ namespace Saesentsessis.Fuluma.Tests
 
 		/// <summary>
 		/// The player's switches: its command line, or in a WebGL player (which has none) the page URL's query, e.g.
-		/// <c>index.html?-fulumaPointLut&amp;-fulumaPhase=HenyeyGreenstein</c> (a switch and its value joined by '=').
+		/// <c>index.html?-fulumaPointLods&amp;-fulumaPhase=HenyeyGreenstein</c> (a switch and its value joined by '=').
 		/// </summary>
 		private static string[] Arguments()
 		{
@@ -464,9 +459,6 @@ namespace Saesentsessis.Fuluma.Tests
 			if (TryGetArgumentValue(arguments, PointLutBakingArgument, out var bakingText)
 			    && System.Enum.TryParse(bakingText, true, out LookupTableBaking baking))
 				_feature.PointLightLookupBaking = baking;
-
-			if (System.Array.IndexOf(arguments, PointLutArgument) >= 0)
-				_feature.UsePointLightLookupTable = true;
 		}
 
 		/// <summary>
@@ -1200,15 +1192,11 @@ namespace Saesentsessis.Fuluma.Tests
 				text.Append('\n');
 
 				var pass = PointPassProperty?.GetValue(feature);
-				var usesTable = pass?.GetType().GetProperty("UsesLookupTable", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
-					?.GetValue(pass) is true;
 				var baking = pass?.GetType().GetProperty("LookupBaking", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
 					?.GetValue(pass);
 				text.AppendFormat("Point scattering {0} g {1:0.##}, LODs {2}, {3}\n", feature.ScatteringPhase, feature.ScatteringAnisotropy,
 					feature.UsePointLightLods ? "on" : "off",
-					usesTable
-						? $"lookup table {feature.PointLightLookupRows}x{2 * feature.PointLightLookupRows}, baked by {baking} (requested {feature.PointLightLookupBaking})"
-						: "closed form" + (feature.ScatteringPhase == ScatteringPhase.HenyeyGreenstein ? " + phase samples" : ""));
+					$"lookup table {feature.PointLightLookupRows}x{2 * feature.PointLightLookupRows}, baked by {baking} (requested {feature.PointLightLookupBaking})");
 			}
 
 			private string Format(int lightCount, bool dynamic, FulumaRenderFeature feature)

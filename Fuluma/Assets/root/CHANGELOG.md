@@ -18,8 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Shader keyword `_FULUMA_ONE_SAMPLE` (the Fast variants). Automatic stripping keeps them only for features whose
   descriptor has a Fast LOD among the LODs it draws; Project Settings > Fuluma lists them as "Spot Light Quality".
 - **Fake point lights**: glowing spheres drawn next to spot lights by the same render feature, with every spot light
-  feature except cone-specific ones (wide cone precision). Not done yet: softness (an inner and an outer radius) and
-  performance numbers measured on devices. What they have:
+  feature except cone-specific ones (wide cone precision). Not done yet: performance numbers measured on devices. What they have:
   - Component `FakePointLight` (GameObject > Light > Volumetric > Fake Point Light): color, intensity and range around
     its Transform's position, static or following the Transform (Sync Transform), clip box slots like Fake Spot Light.
     Its Scene view gizmo is three circles at the range, in the light's color, with six handles on the axes to drag
@@ -140,12 +139,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Point light lookup table** (prototype; renderer feature, Point Lights: **Point Light Lookup Table**,
-  `FulumaRenderFeature.UsePointLightLookupTable`): point lights draw through a pre-integrated chord table, two texture
-  fetches per light and ray, instead of the closed form plus phase samples. It holds the phase and the falloff's window,
-  so its accuracy doesn't depend on the anisotropy: within 1% of a brute-force integral where the Henyey-Greenstein
-  phase samples are 20% or more off (g 0.8 and above), at about the cost of isotropic scattering. Shader keyword
-  `_FULUMA_LUT`; the phase keyword is off while it draws (the falloff and lamp keywords stay).
+- **Point light lookup table**: every point light draws through a pre-integrated chord table, two texture fetches per
+  light and ray, whatever the phase, the falloff's window or the light's profile. It holds the phase and the window, so
+  its accuracy doesn't depend on the anisotropy: within 1% of a brute-force integral where few phase samples are 20% or
+  more off (g 0.8 and above). The falloff and lamp keywords stay (the light's scale and the ray's padding); the point
+  shader has no phase or quality keyword.
   - The table has two 16-bit channels (RG16F), accumulated from either end of the view ray's angle; the shader
     subtracts in the one with the smaller values, so dim rays keep their precision (a camera inside a
     forward-scattering light, looking away from the lamp).
@@ -170,14 +168,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fake Point Light's Inspector: a **Profile** field, a searchable list of the profiles of the feature that draws the
   light's store, each with a preview of its table, the chosen one's preview next to the field and a line saying what
   the light draws with (or why the profile is unused).
-- Shader stripping group "Point Light Lookup Table" (Project Settings > Fuluma).
 - Profiler marker `Fuluma.PointLights.LookupBake`; samplers "Fuluma Bake PointLight Chord Table" and "Fuluma Bake
   PointLight Chord Segments" (`FulumaProfiling.PointLookupTableName`, `PointLookupSegmentsName`).
 
 ### Changed
 
-- `PointLightData` gains `Profile`. A point light's GPU data is 16 B (color, intensity, a reserved half, the profile and
-  6 spare bytes); through constant buffers (OpenGL ES 3) a visible point light takes three 16 B rows (was two).
+- Point lights no longer have the closed form with Henyey-Greenstein phase samples (archived in the dev project): the
+  table replaces it, isotropic scattering included (OpenGL ES 3.2, 1024 isotropic point lights: +4% GPU cycles on a
+  Mali-G77, +2% on a Mali-G52, within 0.5% of the brute force). The point shader keeps an eighth of its variants (the
+  phase, Fast and lookup keywords are gone); the stripping schema's Point Light Shader loses its Scattering Phase and Point Light
+  Quality groups.
+- A point light proxy LOD's **Quality** is unused for now: every LOD draws through the table (kept for a cheaper table
+  mode later). The point pass draws one material set per pool (no per-quality materials).
+- Point light softness (an inner and an outer radius) is dropped from the plans: a Curve profile gives it, a flat core
+  to the inner radius and then the fade (Light Profile manual page). The point record's reserved half is plain spare.
+- `PointLightData` gains `Profile`. A point light's GPU data is 16 B (color, intensity, the profile and 8 spare bytes);
+  through constant buffers (OpenGL ES 3) a visible point light takes three 16 B rows (was two).
 
 ## [0.3.1] - 2026-12-01
 

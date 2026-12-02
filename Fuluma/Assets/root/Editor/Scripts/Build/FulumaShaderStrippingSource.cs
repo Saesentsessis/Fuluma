@@ -71,43 +71,12 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			if (feature.UseClipBoxes == false)
 				pattern = schema.WithValue(pattern, FulumaShaderKeywords.ClipClass, 0);
 
-			// The lookup table holds the phase and the window: with it the pass draws without the phase keyword (the falloff and
-			// lamp keywords stay), and only Accurate LODs (see PointQualities).
-			var lookup = feature.UsePointLightLookupTable;
-			pattern = schema.WithValue(pattern, FulumaShaderKeywords.ScatteringPhase,
-				lookup == false && feature.ScatteringPhase == ScatteringPhase.HenyeyGreenstein ? 1 : 0);
+			// The chord table holds the phase and the window; the falloff and lamp keywords pick the scale and the padding.
 			pattern = schema.WithValue(pattern, FulumaShaderKeywords.DistanceFalloff, feature.DistanceFalloff == DistanceFalloff.Unity ? 1 : 0);
 			pattern = schema.WithValue(pattern, FulumaShaderKeywords.LampGlare, feature.LampGlare == LampGlare.Point ? 1 : 0);
 			pattern = schema.WithValues(pattern, FulumaShaderKeywords.GpuBufferType,
 				KeywordValues(ReachableVariants(feature, context)));
-			pattern = schema.WithValues(pattern, FulumaShaderKeywords.PointLightQuality, PointQualities(feature));
-			pattern = schema.WithValue(pattern, FulumaShaderKeywords.PointLightLookup, lookup ? 1 : 0);
 			return pattern;
-		}
-
-		/// <summary>
-		/// The <see cref="FulumaShaderKeywords.PointLightQuality"/> values <paramref name="feature"/> can draw with: Accurate
-		/// always, Fast when one of the point LODs it draws uses it (as <see cref="Qualities"/> for spot lights; the built-in
-		/// point LODs are all Accurate) and the scattering is Henyey-Greenstein (isotropic point lights draw every LOD with
-		/// the Accurate variant: Fast would be the same code).
-		/// </summary>
-		internal static ulong PointQualities(FulumaRenderFeature feature)
-		{
-			var descriptor = feature.PointLightDescriptor;
-			if (descriptor == null || descriptor.LodCount == 0 || feature.ScatteringPhase != ScatteringPhase.HenyeyGreenstein
-			    || feature.UsePointLightLookupTable)
-				return 1UL << FulumaShaderKeywords.QualityAccurate;
-
-			var lods = descriptor.Lods;
-			var count = feature.UsePointLightLods ? System.Math.Min(lods.Length, PointLightProxyArrayDescriptor.MaxLodCount) : 1;
-			var values = 1UL << FulumaShaderKeywords.QualityAccurate;
-			for (var i = 0; i < count; i++)
-			{
-				if (lods[i] != null && lods[i].Quality == LightQuality.Fast)
-					values |= 1UL << FulumaShaderKeywords.QualityFast;
-			}
-
-			return values;
 		}
 
 		/// <summary>

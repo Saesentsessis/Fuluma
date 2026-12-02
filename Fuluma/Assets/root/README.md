@@ -70,8 +70,9 @@ are on the [roadmap](#upcoming-changes).
     lights between features and cameras.
 - **Rendering**
   - Analytical in-scattering: inverse-square falloff with a smooth range cut-off (and, for spot lights, an
-    inner/outer cone penumbra), integrated along each view ray up to the scene depth. Point lights are integrated
-    exactly in closed form. No raymarching, no noise, no temporal passes.
+    inner/outer cone penumbra), integrated along each view ray up to the scene depth. Point lights read the integral
+    from a pre-integrated lookup table (two texture fetches per light, whatever the phase), shaped per light by light
+    profiles. No raymarching, no noise, no temporal passes.
   - Correct with the camera inside a light; a near-plane fade hides the edge the near plane cuts through it.
   - Works with URP's RenderGraph and Compatibility Mode, from Unity 2022.3.
   - Scattering options: Henyey-Greenstein forward scattering (beams faint from the side, bright toward their lamp),
@@ -79,9 +80,8 @@ are on the [roadmap](#upcoming-changes).
     variant.
   - Fidelity features to trade quality against cost: scene depth, clip boxes, near-plane fade, wide cone precision
     (exact glow near the axis of cones wider than about 160°) and proxy LODs (spot and point lights separately).
-  - Shading quality per proxy LOD: Accurate, or Fast (for spot lights one sample per view ray, about half the pixel
-    cost; for point lights a cheaper Henyey-Greenstein estimate), so far lights can take the cheap path while close
-    ones stay accurate.
+  - Shading quality per spot light proxy LOD: Accurate, or Fast (one sample per view ray, about half the pixel cost),
+    so far lights can take the cheap path while close ones stay accurate.
 - **Light buffer**
   - Shade the lights at a fraction of the camera resolution (0.01 to 1) and upscale them bilinearly or depth-aware.
   - Optionally only large lights go through the buffer; small ones stay at full resolution.
@@ -594,7 +594,6 @@ https://github.com/Saesentsessis/unity-shaderworks.git?path=unity-shaderworks/As
 Rough sketches, not commitments — anything here may change shape or not ship at all.
 
 - [x] **Fake point lights**, with `LinkedFakeLight` following Unity point lights too (unreleased: in the next version).
-- [ ] **Point light softness**: an inner and an outer radius, like a spot light's inner and outer cone.
 - [ ] **Point light performance numbers** on phones and desktop GPUs, like the spot lights'.
 - [ ] **Data textures**, for devices without constant buffer offsets.
 - [ ] **Per-light styling and more light models**, beyond the Scattering settings shared by every light of a feature.

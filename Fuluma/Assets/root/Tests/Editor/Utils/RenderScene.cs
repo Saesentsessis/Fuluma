@@ -82,7 +82,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		private PointLightProxyArrayDescriptor _previousPointDescriptor;
 		private bool _pointLodsReplaced;
 		private bool _pointLookupReplaced;
-		private bool _previousPointLookup;
 		private int _previousPointLookupRows;
 		private bool _pointProfilesReplaced;
 		private LightProfile[] _previousPointProfiles;
@@ -333,21 +332,19 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		}
 
 		/// <summary>
-		/// The feature's point light chord lookup table setting until <see cref="Dispose"/> (off for every test unless set).
+		/// The feature's point light chord lookup table size and baking until <see cref="Dispose"/>.
 		/// </summary>
-		public void UsePointLightLookupTable(bool enabled, int rows = PointLightChordTable.Rows, LookupTableBaking baking = LookupTableBaking.PreferGPUCompute)
+		public void UsePointLightLookupTable(int rows = PointLightChordTable.Rows, LookupTableBaking baking = LookupTableBaking.PreferGPUCompute)
 		{
 			if (_pointLookupReplaced == false)
 			{
 				_previousPointLookupRows = Feature.PointLightLookupRows;
 				_previousPointLookupBaking = Feature.PointLightLookupBaking;
-				_previousPointLookup = Feature.UsePointLightLookupTable;
 				_pointLookupReplaced = true;
 			}
 
 			Feature.PointLightLookupRows = rows;
 			Feature.PointLightLookupBaking = baking;
-			Feature.UsePointLightLookupTable = enabled;
 		}
 
 		/// <summary>
@@ -633,7 +630,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			{
 				Feature.PointLightLookupRows = _previousPointLookupRows;
 				Feature.PointLightLookupBaking = _previousPointLookupBaking;
-				Feature.UsePointLightLookupTable = _previousPointLookup;
 			}
 
 			if (_scaleReplaced)

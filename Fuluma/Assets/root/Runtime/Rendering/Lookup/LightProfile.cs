@@ -9,8 +9,8 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 	/// feature's own Scattering settings).
 	/// </summary>
 	/// <remarks>
-	/// Only drawn through the point light lookup table (<c>FulumaRenderFeature.UsePointLightLookupTable</c>). Changing a
-	/// profile rebakes its slice on the next frame.
+	/// Point lights draw through it (their chord lookup table, one slice per profile); spot lights don't use profiles yet.
+	/// Changing a profile rebakes its slice on the next frame.
 	/// </remarks>
 	[CreateAssetMenu(fileName = "New Light Profile", menuName = "Saesentsessis/Fuluma/Light Profile")]
 	public class LightProfile : ScriptableObject

@@ -6,8 +6,8 @@ How a light's haze scatters and fades. A profile is shared by every light type: 
 table today; spot lights will bake the same description later.
 
 > [!NOTE]
-> Profiles are drawn only through the point light lookup table: turn on the render feature's **Point Light Lookup
-> Table**. Without it, every point light uses the feature's **Scattering** settings.
+> Point lights draw through their lookup table, so every point light uses its profile. Spot lights don't use profiles
+> yet.
 
 ## Using profiles
 
@@ -16,7 +16,7 @@ table today; spot lights will bake the same description later.
    second, and so on. **0** (the default) uses the feature's own **Scattering** settings.
 3. An index past the list, or an empty list entry, uses the feature's settings.
 
-Each profile is one slice of the lookup table: rows × rows × 4 bytes (64 KB at the default 128 rows). Editing a profile
+Each profile is one slice of the lookup table: rows × rows × 8 bytes (128 KB at the default 128 rows). Editing a profile
 rebakes its slice on the next frame; nothing is rebuilt.
 
 ## Sources
@@ -30,6 +30,9 @@ rebakes its slice on the next frame; nothing is rebuilt.
 - **Radial Profile** is the haze's brightness over the distance from the lamp: 0 is the lamp, 1 the light's range.
   Values past 1 count as 0. It replaces the whole radial weighting (the range-scaled window is `(1 - x²)²`); the light's
   intensity and range still scale it.
+- **A soft edge**, like a spot light's inner and outer cone: keys at (0, 1) and (inner radius / range, 1) with flat
+  tangents, then down to (1, 0) in whatever shape the transition should have. Inside the inner radius the haze keeps its
+  full brightness (the inverse-square falloff toward the lamp stays); past it, it fades to nothing at the range.
 - A curve or texture edited in place (not through the property setters) needs `MarkChanged()` to rebake.
 
 > [!WARNING]

@@ -20,7 +20,7 @@ struct FulumaPackedPointTransformData
 struct FulumaPackedPointLightData
 {
     uint packedColor;       // RGBA8, R in the lowest byte; A is an intensity multiplier
-    uint packedHalves;      // low 16 bits: half intensity, high 16 bits: reserved (0)
+    uint packedHalves;      // low 16 bits: half intensity, high 16 bits: spare (0)
     uint packedProfile;     // low 16 bits: the light's profile (its chord table slice), high 16 bits: spare (0)
     uint spare;             // 0; the struct is 16 B (PackedPointLightData.Size)
 };
@@ -35,18 +35,15 @@ CBUFFER_START(UnityPerMaterial)
     float _Intensity;
     float _FulumaNearFadeDistance;  // _FULUMA_NEAR_FADE: eye-depth distance past the near plane over which the glow fades in
     float _FulumaClipPieceLimit;    // _FULUMA_CLIP_BOXES: most pieces of a ray integrated (3 to 5), the rest merge
-    float4 _FulumaPhase;            // _FULUMA_PHASE_HG: (a, b, m) of the phase function, see FulumaPhaseHG
-    float4 _FulumaPointChordScale;  // _FULUMA_LUT: the chord table's addressing, see PointLightChordTable.ShaderScale
-    float _FulumaPointChordSlices;  // _FULUMA_LUT: slices in the table array (1 + the feature's light profiles)
+    float4 _FulumaPointChordScale;  // the chord table's addressing, see PointLightChordTable.ShaderScale
+    float _FulumaPointChordSlices;  // slices in the table array (1 + the feature's light profiles)
 CBUFFER_END
 
-#if defined(_FULUMA_LUT)
 // The chord table array Q(h, phi), one slice per light profile (PointLightChordTable.cs, PointLightChordTableHolder.cs):
 // rows = sqrt(h / range), columns = tan(phi / 2), any size (addressed through _FulumaPointChordScale). Bilinear and
 // clamped by the texture's own sampler state.
 TEXTURE2D_ARRAY(_FulumaPointChordTable);
 SAMPLER(sampler_FulumaPointChordTable);
-#endif
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Decoded light

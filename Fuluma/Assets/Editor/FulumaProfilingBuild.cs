@@ -53,7 +53,7 @@ public static class FulumaProfilingBuild
 	/// <summary>
 	/// The point light lookup table build (<see cref="BuildAndroidLutPlayer"/>): spot light variants pinned to one value
 	/// per group (depth sources and near fade kept), point light variants without clip boxes, with range-scaled falloff,
-	/// no glare and structured buffers, but every depth source, near fade, phase, quality and lookup table value.
+	/// no glare and structured buffers, but every depth source and near fade value.
 	/// </summary>
 	private static bool _pointLutVariants;
 

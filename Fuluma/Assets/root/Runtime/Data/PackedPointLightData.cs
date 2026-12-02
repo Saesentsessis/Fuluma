@@ -31,9 +31,9 @@ namespace Saesentsessis.Fuluma.Data
 		public half Intensity;      //  2 B
 
 		/// <summary>
-		/// Unused, 0. Kept for a softness setting (an inner radius as a fraction of the range), still being designed.
+		/// Unused, 0: room for authoring data.
 		/// </summary>
-		public half Reserved;       //  2 B
+		public ushort Spare0;       //  2 B
 
 		/// <summary>
 		/// The light's profile: its slice of the chord lookup table array (<see cref="PointLightData.Profile"/>).
@@ -43,19 +43,19 @@ namespace Saesentsessis.Fuluma.Data
 		/// <summary>
 		/// Unused, 0: padding to 16 B, room for authoring data.
 		/// </summary>
-		public ushort Spare0;       //  2 B
+		public ushort Spare1;       //  2 B
 
 		/// <summary>
 		/// Unused, 0: padding to 16 B, room for authoring data.
 		/// </summary>
-		public uint Spare1;         //  4 B
+		public uint Spare2;         //  4 B
 
 		/// <inheritdoc/>
 		public bool Equals(PackedPointLightData other)
 		{
 			return PackedColor == other.PackedColor && Intensity.value == other.Intensity.value
-			                                       && Reserved.value == other.Reserved.value && Profile == other.Profile
-			                                       && Spare0 == other.Spare0 && Spare1 == other.Spare1;
+			                                       && Spare0 == other.Spare0 && Profile == other.Profile
+			                                       && Spare1 == other.Spare1 && Spare2 == other.Spare2;
 		}
 
 		/// <inheritdoc/>
@@ -67,7 +67,7 @@ namespace Saesentsessis.Fuluma.Data
 		/// <inheritdoc/>
 		public override int GetHashCode()
 		{
-			return HashCode.Combine(PackedColor, Intensity.value, Reserved.value, Profile, Spare0, Spare1);
+			return HashCode.Combine(PackedColor, Intensity.value, Spare0, Profile, Spare1, Spare2);
 		}
 	}
 }

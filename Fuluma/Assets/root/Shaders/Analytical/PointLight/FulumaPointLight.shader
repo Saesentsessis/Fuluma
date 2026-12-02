@@ -5,8 +5,7 @@
 // Layout follows the spot light shader:
 //   FulumaPointLightInput.hlsl        GPU data layouts, material constants, decoding
 //   FulumaPointLightStorage.hlsl      where a drawn light's data comes from, per GPU buffer type
-//   FulumaPointLightScattering.hlsl   in-scattering: closed form for isotropic scattering, plus a Gauss-Legendre estimate
-//                                     of Henyey-Greenstein's deviation from it; or a pre-integrated chord table (_FULUMA_LUT)
+//   FulumaPointLightScattering.hlsl   in-scattering from a pre-integrated chord table, one slice per light profile
 //   FulumaPointLightForwardPass.hlsl  vertex/fragment programs
 //   ../ShaderLibrary/FulumaLightCommon.hlsl  light model constants, color decoding, phase function (shared)
 //   ../ShaderLibrary/FulumaSceneDepth.hlsl   scene depth and the distance to it along a ray (shared)
@@ -22,8 +21,7 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
         // Depth test of the outside pass: LessEqual, or Always when the feature doesn't use scene depth.
         [Enum(UnityEngine.Rendering.CompareFunction)] _FulumaOutsideZTest("Outside Pass Depth Test", Float) = 4
         _FulumaClipPieceLimit("Clip Box Piece Limit", Float) = 3
-        _FulumaPhase("Phase Constants", Vector) = (1, 1, 0, 0)
-        // The chord table array of _FULUMA_LUT and its slice count (PointLightChordTableHolder.cs); declared so material
+        // The chord table array and its slice count (PointLightChordTableHolder.cs); declared so material
         // copies carry them.
         [NoScaleOffset] _FulumaPointChordTable("Chord Table", 2DArray) = "" {}
         _FulumaPointChordSlices("Chord Table Slices", Float) = 1
@@ -71,19 +69,11 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
             // Fades the glow where the near plane cuts the proxy (only this pass's lights can be cut).
             #pragma multi_compile_local _ _FULUMA_NEAR_FADE
 
-            // Light model (feature settings "Scattering", shared with spot lights): phase function, distance falloff, lamp glare.
-            #pragma multi_compile_local _ _FULUMA_PHASE_HG
+            // Light model (feature settings "Scattering", shared with spot lights): the phase and the falloff's window are
+            // in the chord table; these two pick the light's scale (distance falloff) and the ray's padding (lamp glare),
+            // which the table's rows are baked with.
             #pragma multi_compile_local _ _FULUMA_FALLOFF_UNITY
             #pragma multi_compile_local _ _FULUMA_POINT_LAMP
-
-            // Shading quality of the drawn LOD (PointLightProxyDescriptor.Quality): Fast = 3 instead of 5 phase samples.
-            // Only Henyey-Greenstein uses samples; isotropic scattering is exact either way, so the pass sets it only
-            // with Henyey-Greenstein (isotropic Fast LODs draw with the Accurate variant).
-            #pragma multi_compile_local _ _FULUMA_ONE_SAMPLE
-
-            // Chord lookup table array (one slice per light profile, isotropic too) instead of the closed form and quadrature;
-            // the pass turns _FULUMA_PHASE_HG off with it (feature setting).
-            #pragma multi_compile_local _ _FULUMA_LUT
 
             // Lights limited by clip boxes, one variant per clip class (feature setting; only while the store uses boxes).
             #pragma multi_compile_local _ _FULUMA_CLIP_BOX_SINGLE _FULUMA_CLIP_BOX_PAIR _FULUMA_CLIP_BOX_UNION _FULUMA_CLIP_BOX_EXCLUDE _FULUMA_CLIP_BOXES
@@ -117,15 +107,8 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
 
             #pragma multi_compile_local _ _FULUMA_DEPTH_INPUT_ATTACHMENT _FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA _DEPTH_LOW_RES _DEPTH_NONE
 
-            #pragma multi_compile_local _ _FULUMA_PHASE_HG
             #pragma multi_compile_local _ _FULUMA_FALLOFF_UNITY
             #pragma multi_compile_local _ _FULUMA_POINT_LAMP
-
-            #pragma multi_compile_local _ _FULUMA_ONE_SAMPLE
-
-            // Chord lookup table array (one slice per light profile, isotropic too) instead of the closed form and quadrature;
-            // the pass turns _FULUMA_PHASE_HG off with it (feature setting).
-            #pragma multi_compile_local _ _FULUMA_LUT
 
             // Lights limited by clip boxes, one variant per clip class (feature setting; only while the store uses boxes).
             #pragma multi_compile_local _ _FULUMA_CLIP_BOX_SINGLE _FULUMA_CLIP_BOX_PAIR _FULUMA_CLIP_BOX_UNION _FULUMA_CLIP_BOX_EXCLUDE _FULUMA_CLIP_BOXES

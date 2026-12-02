@@ -18,7 +18,7 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 		[Tooltip("Smallest screen size (light's bounding-sphere diameter over the screen height) drawn with this LOD; smaller lights use the next one. Ignored on the last LOD.")]
 		[SerializeField, Min(0f)] private float screenSize;
 
-		[Tooltip("How accurately this LOD's lights are shaded. Lights the camera is inside or near always use LOD 0's quality.")]
+		[Tooltip("Unused for now: every point light draws through the lookup table, whatever its LOD. Kept for a cheaper table mode later.")]
 		[SerializeField] private LightQuality quality;
 
 		[Tooltip("Octahedron: a subdivided octahedron, the tightest sphere for its vertex count. Banded: rings of vertices, to fill the octahedron's vertex-count gaps.")]
@@ -50,7 +50,8 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 		public float ScreenSize => screenSize;
 
 		/// <summary>
-		/// How accurately this LOD's lights are shaded. Lights drawn by the camera-inside pass always use LOD 0's.
+		/// How accurately this LOD's lights are shaded. Unused for now: every point light draws through the chord lookup table,
+		/// whatever its LOD (kept for a cheaper table mode later).
 		/// </summary>
 		public LightQuality Quality => quality;
 

@@ -39,10 +39,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		public override void OnCameraSetup(CommandBuffer cmd, ref RenderingData renderingData)
 		{
-			if (_lookupActive == false)
+			if (IsCreated == false)
 				return;
 
-			// This frame's profile versions first: preparing the camera (which also refreshes) comes after this bake.
+			// This frame's settings and profile versions first: preparing the camera (which also refreshes) comes after this
+			// bake.
 			RefreshLookupTable();
 			if (_chordTable.Baking == LookupTableBaking.CPU)
 				return;

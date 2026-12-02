@@ -83,8 +83,9 @@ Because the table is baked from a description, the user can author the descripti
   along the distance, still two fetches. The light's color multiplies as now.
 - **Custom phase curve** over cos (any two-lobe or measured Mie curve; HG is one function). Baked into the same table.
 - **Per light profile**: a `Texture2DArray`, profile index in the point record's reserved half (`PackedPointLightData`
-  has a half `Reserved`, planned for softness). One material texture, no per-draw cost. The inner radius ("softness")
-  can be a profile family instead of an axis; a third table axis is possible but not needed.
+  had a half `Reserved`, then planned for softness). One material texture, no per-draw cost. The inner radius
+  ("softness") can be a profile family instead of an axis; a third table axis is possible but not needed. (Softness was
+  dropped on 2026-12-02: a Curve profile gives it; the half is spare now.)
 - **Authoring**: `LightProfile` ScriptableObject (curves + g + lamp size) baked on enable/OnValidate; "raw table" override
   texture for advanced users (format contract: R16F, row = h^2, column = tan(phi/2), cumulative from -90 degrees).
 
@@ -515,7 +516,8 @@ The user's decisions:
 
 What exists:
 
-- **Data.** `PackedPointLightData` is 16 B: color 4, half intensity 2, half reserved (softness) 2, `Profile` 2, spare 6.
+- **Data.** `PackedPointLightData` is 16 B: color 4, half intensity 2, spare 2 (was a reserved half for softness, dropped
+  2026-12-02), `Profile` 2, spare 6.
   `PointLightData.Profile` is a `ushort`.
   - Constant-buffer path: 3 rows per light instead of 2 (transform; light data; clip box references in xy, zw spare).
     A 16 KB window holds 341 lights instead of 512.
@@ -758,10 +760,31 @@ occluders' material) fails to compile for WebGL 2 on Unity 6000.7.0b4 (`'readonl
 storage-buffer qualifier) and the SRP Batcher then crashes drawing it ("memory access out of bounds" in
 `ScriptableBatchRenderer::ApplyShaderPass`): a Unity beta issue, not Fuluma's.
 
+### The table only (user, 2026-12-02)
+
+The closed form is gone from point lights: "Table should be used when profiled. We can fully exclude the other option
+(closed form) if possible. LUTs look too good to not use them." Profiles had silently done nothing while the table was
+off (that was never a decision, only how profiles came in, as the table's authoring side). Nothing blocks it: the
+table needs a filterable RG16F `Texture2DArray`, which OpenGL ES 3.0 and WebGL 2 have, and the CPU bake works where no
+GPU bake does.
+
+- **Isotropic too** (user: "Point lights are already dirt cheap, we can lose a bit of performance here"): OpenGL ES 3.2,
+  1024 point lights, the isotropic closed form 15.94 M / 58.34 M vs the table 16.64 M / 59.61 M (11T / 15C).
+- **Removed:** the feature's `UsePointLightLookupTable` (`pointLightLookupTable`), the point shader's `_FULUMA_LUT`,
+  `_FULUMA_PHASE_HG`, `_FULUMA_ONE_SAMPLE` and `_FulumaPhase`, the stripping schema's point Scattering Phase, Point Light
+  Quality and Point Light Lookup groups, the pass's per-quality materials, `UsesLookupTable`, `LodQuality`, the stress
+  test's `-fulumaPointLut` (`-fulumaPointLutRows` / `-fulumaPointLutBaking` stay). The closed-form shader files are
+  archived in `Fuluma/Assets/Archive/PointLightClosedForm/`.
+- **Kept, unused:** `PointLightProxyDescriptor.Quality` (user: "Keep, unused for now"), for a cheaper table mode later
+  (a lower-resolution table for far LODs: a second, smaller array or mip 1 of this one sampled at an explicit level,
+  since a `Texture2DArray`'s slices share one size).
+- **Pass:** `SetScattering` / `SetLookupTable(rows, baking, profiles)` only describe the table; it is created and
+  updated when a camera is prepared (`RefreshLookupTable`), so a feature rebuild doesn't bake twice.
+
 ### Not done / open
 
 - Steps 3-4 of section 7 (spot tables, composite LUT).
 - RGB tables; a tool baking raw tables into project textures.
 - The 15C's +6% from the profiles work: re-measure now that the slice varying is packed.
 - The point-lamp resolution limit above; Metal was compiled, not run.
-- A stress-test point light switch (see the profiling note).
+- A cheaper table mode for far LODs (the kept Quality field).

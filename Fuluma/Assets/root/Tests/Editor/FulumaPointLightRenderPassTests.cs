@@ -18,7 +18,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 	/// <summary>
 	/// <see cref="FulumaPointLightRenderPass"/>: building and releasing it, and point lights drawn through the project's
 	/// renderer against a brute-force integral of the model, at full resolution, through the light buffer, next to spot
-	/// lights, dynamic, through a coarse LOD and with Fast shading.
+	/// lights, dynamic and through a coarse LOD. Every point light draws through the chord lookup table.
 	/// </summary>
 	public class FulumaPointLightRenderPassTests
 	{
@@ -44,7 +44,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			GpuBufferType? bufferType = null, bool smallConstantWindow = false, string clipBoxSetup = null,
 			int clipBoxPieceLimit = FulumaSpotLightRenderPass.MinClipBoxPieces, float orthographicSize = 0f,
 			bool forceGeneralClipVariant = false, float range = 4f, float totalTolerance = 0.01f, int msaaSamples = 1,
-			bool lookupTable = false, int lookupRows = PointLightChordTable.Rows,
+			int lookupRows = PointLightChordTable.Rows,
 			LookupTableBaking lookupBaking = LookupTableBaking.PreferGPUCompute, LightProfile[] profiles = null,
 			ushort lightProfile = 0, double? expectedAnisotropy = null)
 		{
@@ -59,8 +59,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 			var phase = anisotropy > 0f ? ScatteringPhase.HenyeyGreenstein : ScatteringPhase.Isotropic;
 			scene.UseScattering(phase, anisotropy, falloff, glare);
-			if (lookupTable)
-				scene.UsePointLightLookupTable(true, lookupRows, lookupBaking);
+			scene.UsePointLightLookupTable(lookupRows, lookupBaking);
 			if (profiles != null)
 				scene.UsePointLightProfiles(profiles);
 			if (descriptor != null)
@@ -287,8 +286,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 		// ---------- Rendering ----------
 
-		// Isotropic scattering is exact in closed form; what's left is the half-float target (and the GPU's ~0.2%, see
-		// PointLightShaderTests).
+		// Isotropic scattering through the table (slice 0 baked with g 0); accuracy of the table itself:
+		// PointLightChordTableTests.
 		[TestCase(0f, 0f, 7f, TestName = "Render_MatchesBruteForce(outside)")]
 		[TestCase(1.5f, -0.5f, 9f, TestName = "Render_MatchesBruteForce(off axis)")]
 		[TestCase(0.5f, -0.3f, 1.5f, TestName = "Render_MatchesBruteForce(camera inside)")]
@@ -335,15 +334,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			CompareWithBruteForce(new Vector3(0.5f, 0f, 7f), tolerance: 0.01f, glare: LampGlare.Point);
 		}
 
-		// Henyey-Greenstein: the closed form plus a 5-point estimate of the deviation (within 4% at g = 0.3 in
-		// PointLightShaderTests).
-		[TestCase(0f, 0f, 7f, TestName = "Render_HenyeyGreenstein_MatchesBruteForce(outside)")]
-		[TestCase(0.5f, -0.3f, 1.5f, TestName = "Render_HenyeyGreenstein_MatchesBruteForce(camera inside)")]
-		public void Render_HenyeyGreenstein_MatchesBruteForce(float x, float y, float z)
-		{
-			CompareWithBruteForce(new Vector3(x, y, z), tolerance: 0.05f, anisotropy: 0.3f);
-		}
-
 		// The proxy only decides which pixels run the shader: the coarsest octahedron (8 faces, inflated by sqrt 3) gives the
 		// same picture. The light is far enough that the camera is outside the inflated proxy (range 4 x 1.73 plus the near
 		// padding), else the inside pass draws it with LOD 0.
@@ -370,28 +360,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			}
 		}
 
-		// Fast differs only in the Henyey-Greenstein estimate (3 points instead of 5). With g = 0.3 and the camera inside the
-		// light, measured 8.5% at the worst pixel (2026-11-30; Accurate: 3.2%).
-		[Test]
-		public void Render_Fast_MatchesBruteForce()
-		{
-			var descriptor = ScriptableObject.CreateInstance<PointLightProxyArrayDescriptor>();
-			descriptor.SetLods(new[] { PointLightProxyDescriptor.Octahedron(0f, 2, LightQuality.Fast) });
-
-			try
-			{
-				var fast = false;
-				CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.12f, anisotropy: 0.3f, descriptor: descriptor,
-					totalTolerance: 0.05f, afterLitRender: pass => fast = pass.StaticMaterial(LightQuality.Fast, 0) != null);
-				Assert.IsTrue(fast, "Henyey-Greenstein: the Fast LOD draws with the Fast variant.");
-			}
-			finally
-			{
-				Object.DestroyImmediate(descriptor);
-			}
-		}
-
-		// ---------- Chord lookup table (_FULUMA_LUT) ----------
+		// ---------- Chord lookup table ----------
 
 		// The camera inside a forward-scattering light, looking away from the lamp (behind the camera): every ray covers only
 		// the back-scatter half of the angle axis, where the glow is a small difference of large 16-bit values unless the
@@ -407,12 +376,12 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		public void Render_LookupTable_InsideLookingAway_MatchesBruteForce(float x, float y, float z, float anisotropy,
 			LookupTableBaking baking, float tolerance)
 		{
-			CompareWithBruteForce(new Vector3(x, y, z), tolerance, anisotropy: anisotropy, lookupTable: true, lookupBaking: baking,
+			CompareWithBruteForce(new Vector3(x, y, z), tolerance, anisotropy: anisotropy, lookupBaking: baking,
 				totalTolerance: tolerance);
 		}
 
-		// Henyey-Greenstein through the pre-integrated chord table (g 0 included: the table is then the plain window integral),
-		// every LOD drawing with the Accurate variant. Accuracy of the table itself: PointLightChordTableTests.
+		// Henyey-Greenstein through the pre-integrated chord table (g 0 included: the table is then the plain window integral).
+		// Accuracy of the table itself: PointLightChordTableTests.
 		[TestCase(0f, 0f, 7f, 0f, 0.01f, TestName = "Render_LookupTable_MatchesBruteForce(g 0, outside)")]
 		[TestCase(0.5f, -0.3f, 1.5f, 0f, 0.01f, TestName = "Render_LookupTable_MatchesBruteForce(g 0, camera inside)")]
 		[TestCase(0f, 0f, 7f, 0.3f, 0.02f, TestName = "Render_LookupTable_MatchesBruteForce(g 0.3, outside)")]
@@ -422,17 +391,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		[TestCase(0f, 0f, 7f, 0.9f, 0.1f, TestName = "Render_LookupTable_MatchesBruteForce(g 0.9, outside)")]
 		public void Render_LookupTable_MatchesBruteForce(float x, float y, float z, float anisotropy, float tolerance)
 		{
-			var lookup = false;
-			var quality = LightQuality.Fast;
-			CompareWithBruteForce(new Vector3(x, y, z), tolerance, anisotropy: anisotropy, lookupTable: true, totalTolerance: tolerance,
-				afterLitRender: pass =>
-				{
-					lookup = pass.UsesLookupTable && pass.StaticMaterial(LightQuality.Accurate, 0).IsKeywordEnabled("_FULUMA_LUT");
-					quality = pass.LodQuality(0);
-				});
-
-			Assert.IsTrue(lookup, "The draws should use the lookup variant.");
-			Assert.AreEqual(LightQuality.Accurate, quality);
+			CompareWithBruteForce(new Vector3(x, y, z), tolerance, anisotropy: anisotropy, totalTolerance: tolerance);
 		}
 
 		// The resolution is one number, rows; the table is twice as wide (also for odd and tiny sizes). The finer, the closer to
@@ -446,7 +405,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		{
 			// Read inside the callback: the pass (and its table) is rebuilt when the scene is disposed.
 			var size = Vector2Int.zero;
-			CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance, anisotropy: 0.8f, lookupTable: true, lookupRows: rows,
+			CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance, anisotropy: 0.8f, lookupRows: rows,
 				totalTolerance: tolerance, afterLitRender: pass => size = pass.ChordTable != null ? new Vector2Int(pass.ChordTable.width, pass.ChordTable.height) : size);
 
 			Assert.AreEqual(new Vector2Int(2 * rows, rows), size);
@@ -461,7 +420,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		{
 			var used = LookupTableBaking.CPU;
 			var texture = "";
-			CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.03f, anisotropy: 0.8f, lookupTable: true, lookupBaking: baking,
+			CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.03f, anisotropy: 0.8f, lookupBaking: baking,
 				totalTolerance: 0.03f, afterLitRender: pass =>
 				{
 					used = pass.LookupBaking;
@@ -480,7 +439,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			using var scene = new RenderScene(1, Size);
 			scene.SetCamera(Vector3.zero, Vector3.forward);
 			scene.UseScattering(ScatteringPhase.HenyeyGreenstein, 0.6f, DistanceFalloff.RangeScaled, LampGlare.None);
-			scene.UsePointLightLookupTable(true, 128, LookupTableBaking.CPU);
+			scene.UsePointLightLookupTable(128, LookupTableBaking.CPU);
 			scene.AddPointLight(new Vector3(0f, 0f, 7f), RenderScene.DefaultTestPointLight());
 
 			var reference = Total(scene.RenderLightContribution());
@@ -508,7 +467,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			using var scene = new RenderScene(1, Size);
 			scene.SetCamera(Vector3.zero, Vector3.forward);
 			scene.UseScattering(ScatteringPhase.HenyeyGreenstein, 0.6f, DistanceFalloff.RangeScaled, LampGlare.None);
-			scene.UsePointLightLookupTable(true, 100000);
+			scene.UsePointLightLookupTable(100000);
 			scene.AddPointLight(new Vector3(0f, 0f, 7f), RenderScene.DefaultTestPointLight());
 
 			var size = Vector2Int.zero;
@@ -524,26 +483,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		public void Render_LookupTable_FollowsTheScatteringSettings()
 		{
 			CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.03f, anisotropy: 0.6f, falloff: DistanceFalloff.Unity,
-				lookupTable: true, totalTolerance: 0.03f);
+				totalTolerance: 0.03f);
 			CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.03f, anisotropy: 0.6f, glare: LampGlare.Point,
-				lookupTable: true, totalTolerance: 0.03f);
-		}
-
-		// Isotropic scattering draws through the table too (slice 0 baked with g 0), with the phase keyword off: the table
-		// replaces that variant.
-		[Test]
-		public void Render_LookupTable_DrawsIsotropicScattering()
-		{
-			var lookup = false;
-			var phaseKeyword = true;
-			CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.01f, lookupTable: true, afterLitRender: pass =>
-			{
-				lookup = pass.UsesLookupTable;
-				phaseKeyword = pass.StaticMaterial(LightQuality.Accurate, 0).IsKeywordEnabled("_FULUMA_PHASE_HG");
-			});
-
-			Assert.IsTrue(lookup);
-			Assert.IsFalse(phaseKeyword, "The table replaces the phase keyword.");
+				totalTolerance: 0.03f);
 		}
 
 		// ---------- Light profiles (slices of the table array) ----------
@@ -580,7 +522,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			try
 			{
 				var slices = 0;
-				CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.03f, lookupTable: true, lookupBaking: baking,
+				CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.03f, lookupBaking: baking,
 					profiles: new[] { profile }, lightProfile: 1, expectedAnisotropy: 0.8, totalTolerance: 0.03f,
 					afterLitRender: pass => slices = pass.ChordTable != null ? TextureSlices(pass.ChordTable) : 0);
 				Assert.AreEqual(2, slices, "Slice 0 (the feature) and the profile's.");
@@ -605,7 +547,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var profile = Profile(LightProfileSource.Model, 0.8f);
 			try
 			{
-				CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.01f, lookupTable: true, profiles: new[] { profile },
+				CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.01f, profiles: new[] { profile },
 					lightProfile: 7, expectedAnisotropy: 0.0);
 			}
 			finally
@@ -623,7 +565,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var profile = Profile(LightProfileSource.Curve, 0.6f);
 			try
 			{
-				CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.03f, lookupTable: true, lookupBaking: baking,
+				CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.03f, lookupBaking: baking,
 					profiles: new[] { profile }, lightProfile: 1, expectedAnisotropy: 0.6, totalTolerance: 0.03f);
 			}
 			finally
@@ -642,7 +584,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var profile = Profile(LightProfileSource.RawTable, 0f, raw);
 			try
 			{
-				CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.03f, lookupTable: true, lookupBaking: baking,
+				CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.03f, lookupBaking: baking,
 					profiles: new[] { profile }, lightProfile: 1, expectedAnisotropy: 0.6, totalTolerance: 0.03f);
 			}
 			finally
@@ -663,7 +605,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			{
 				using var scene = new RenderScene(1, Size);
 				scene.SetCamera(Vector3.zero, Vector3.forward);
-				scene.UsePointLightLookupTable(true, PointLightChordTable.Rows, baking);
+				scene.UsePointLightLookupTable(PointLightChordTable.Rows, baking);
 				scene.UsePointLightProfiles(profile);
 				var data = RenderScene.DefaultTestPointLight();
 				data.Profile = 1;
@@ -691,7 +633,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var profile = Profile(LightProfileSource.Model, 0.8f);
 			try
 			{
-				CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.03f, bufferType: GpuBufferType.Constant, lookupTable: true,
+				CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.03f, bufferType: GpuBufferType.Constant,
 					profiles: new[] { profile }, lightProfile: 1, expectedAnisotropy: 0.8, totalTolerance: 0.03f);
 			}
 			finally
@@ -700,7 +642,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			}
 		}
 
-		// Clip pieces are two fetches each: one class per integration path (loops over two and three pieces, the general walk).
+		// Clip pieces are two fetches each, with Henyey-Greenstein: one class per integration path (loops over two and three
+		// pieces, the general walk).
 		[TestCase("KeepLowerPart")]
 		[TestCase("KeepMinusCutOut")]
 		[TestCase("TwoRoomsApart")]
@@ -711,7 +654,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		{
 			var clipped = false;
 			CompareWithBruteForce(new Vector3(0f, 0.3f, 6f), tolerance: 0.04f, range: 3f, clipBoxSetup: setup, anisotropy: 0.6f,
-				clipBoxPieceLimit: pieceLimit, lookupTable: true, totalTolerance: 0.03f,
+				clipBoxPieceLimit: pieceLimit, totalTolerance: 0.03f,
 				afterLitRender: pass => clipped = pass.LastRecordedClipBoxes);
 			Assert.IsTrue(clipped, "The clip box variants should have drawn the light.");
 		}
@@ -720,33 +663,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		public void Render_LookupTable_ConstantBuffers_MatchBruteForce()
 		{
 			CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.03f, anisotropy: 0.6f, bufferType: GpuBufferType.Constant,
-				lookupTable: true, totalTolerance: 0.03f);
-		}
-
-		// Isotropic scattering is exact either way, so Fast LODs draw with the Accurate variant: no Fast material.
-		[Test]
-		public void Render_FastLod_Isotropic_DrawsWithTheAccurateVariant()
-		{
-			var descriptor = ScriptableObject.CreateInstance<PointLightProxyArrayDescriptor>();
-			descriptor.SetLods(new[] { PointLightProxyDescriptor.Octahedron(0f, 2, LightQuality.Fast) });
-
-			try
-			{
-				LightQuality quality = default;
-				var fastMaterial = true;
-				CompareWithBruteForce(new Vector3(0f, 0f, 7f), tolerance: 0.01f, descriptor: descriptor, afterLitRender: pass =>
-				{
-					quality = pass.LodQuality(0);
-					fastMaterial = pass.StaticMaterial(LightQuality.Fast, 0) != null;
-				});
-
-				Assert.AreEqual(LightQuality.Accurate, quality);
-				Assert.IsFalse(fastMaterial, "No Fast material with isotropic scattering.");
-			}
-			finally
-			{
-				Object.DestroyImmediate(descriptor);
-			}
+				totalTolerance: 0.03f);
 		}
 
 		// The same model through constant buffers (OpenGL ES 3 and the like): records gathered per camera, bound in windows.
@@ -806,7 +723,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		// ---------- Clip boxes ----------
 
 		// The spot light tests' box setups around (0, 0, 6), on a point light there: each clip class's variant (and the
-		// general walk) against the brute force over the same region. Every piece is integrated in closed form.
+		// general walk) against the brute force over the same region. Every piece is two table fetches.
 		[TestCase("KeepLowerPart")]
 		[TestCase("SubtractMiddle")]
 		[TestCase("LShapedRoom")]
@@ -1259,7 +1176,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		/// <summary>
 		/// The feature's point light descriptor decides the pass's LODs: four LODs of both mesh kinds (one more than the
 		/// built-in set, so the descriptor visibly wins over the fallback) give four submeshes with each LOD's own
-		/// triangle count, and with Henyey-Greenstein each LOD draws with its own quality's material.
+		/// triangle count. Their authored quality is unused (every LOD draws through the table).
 		/// <para>Guards a point pass that ignores the feature's descriptor or builds its submeshes in another order than
 		/// the culler's LOD indices (the spot pass has this test; the point pass had none).</para>
 		/// </summary>
@@ -1291,11 +1208,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				Assert.AreEqual(8, pass.ProxyMesh.GetIndexCount(3) / 3, "LOD 3: octahedron 0.");
 				Assert.Greater(pass.ProxyMesh.GetIndexCount(1) / 3, 8u, "LOD 1: the banded sphere.");
 				Assert.Less(pass.ProxyMesh.GetIndexCount(1) / 3, 8u * 16u, "LOD 1: the banded sphere.");
-
-				Assert.AreEqual(LightQuality.Accurate, pass.LodQuality(0));
-				Assert.AreEqual(LightQuality.Fast, pass.LodQuality(1));
-				Assert.AreEqual(LightQuality.Fast, pass.LodQuality(2));
-				Assert.AreEqual(LightQuality.Accurate, pass.LodQuality(3));
 
 				// One light per LOD (range 1: screen size = 2 / (distance x 2 tan 30 deg)).
 				var data = RenderScene.DefaultTestPointLight();

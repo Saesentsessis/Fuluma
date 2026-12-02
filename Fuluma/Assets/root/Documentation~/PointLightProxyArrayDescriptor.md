@@ -23,9 +23,8 @@ sphere, not how the glow looks.
   that miss the sphere.
 - **Screen sizes.** A light uses the first LOD whose screen size it reaches (its diameter over the screen height); the
   last LOD takes every smaller light. Screen sizes must not increase from one LOD to the next.
-- **Quality.** Each LOD picks **Accurate** or **Fast**. With isotropic scattering both are exact (the glow is
-  integrated in closed form), so Fast LODs draw with the Accurate shader. With Henyey-Greenstein scattering, Accurate
-  estimates the phase function's deviation with five samples per view ray, Fast with three.
+- **Quality.** Each LOD picks **Accurate** or **Fast**, but point lights don't use it for now: every point light draws
+  through the lookup table, whatever its LOD. It is kept for a cheaper table mode later.
 
 Assign the asset to the render feature's **Point Light Descriptor**. Without one, the feature uses a built-in set of
 three LODs:
@@ -49,7 +48,7 @@ inspector has the same LOD bar as the spot light asset and shows only the chosen
 |-------------------------|---------------------------------------------------------------------------------|-----------------|-----------------|-------------------------------------------------------------|
 | LODs                    | Proxy LODs, finest first, with non-increasing screen sizes. At most 8 are used. | None (built-in) | 1 to 8          | Applies when a feature's pass is next recreated (see below) |
 | LODs > Screen Size      | Smallest screen size drawn with this LOD; smaller lights use the next one.      | Per LOD         | ≥ 0             | As above                                                    |
-| LODs > Quality          | How accurately this LOD's lights are shaded: Accurate or Fast.                  | Accurate        | -               | As above                                                    |
+| LODs > Quality          | Accurate or Fast; unused by point lights for now (see Quality above).           | Accurate        | -               | As above                                                    |
 | LODs > Mesh             | Octahedron or Banded.                                                           | Octahedron      | -               | As above                                                    |
 | LODs > Resolution       | Octahedron: vertices added inside each edge.                                    | Per LOD         | 0 to 32         | As above                                                    |
 | LODs > Mapping          | Octahedron: Cubic Warp or Equal Area.                                           | Cubic Warp      | -               | As above                                                    |

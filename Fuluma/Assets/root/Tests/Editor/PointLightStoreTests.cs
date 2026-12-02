@@ -71,7 +71,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var light = _store.GetPointLights(LightTransformMode.Static)[0];
 			Assert.AreEqual(2f, (float)light.Intensity);
 			Assert.AreEqual(128u, light.PackedColor >> 24, "Alpha in the highest byte.");
-			Assert.AreEqual(0, light.Reserved.value);
+			Assert.AreEqual(0, light.Spare0);
 		}
 
 		[Test]

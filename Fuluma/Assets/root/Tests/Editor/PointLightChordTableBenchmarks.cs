@@ -129,43 +129,30 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var feature = scene.Feature;
 			TestContext.WriteLine($"BENCHMARK point pass CPU, {SystemInfo.processorType}");
 
-			// Settings (the feature setters re-apply the scattering: the pass's SetLookupTable + SetScattering). CPU bake: a
-			// change only schedules its jobs, the next camera completes and uploads them (Benchmark_GpuBake has the GPU
-			// bakes). Through the scene, so the asset's settings come back afterwards.
-			scene.UsePointLightLookupTable(true, PointLightChordTable.Rows, LookupTableBaking.CPU);
-			TestContext.WriteLine("  UsePointLightLookupTable off then on, same model (no rebake): "
-			                      + Percentiles(Time(() => { feature.UsePointLightLookupTable = false; feature.UsePointLightLookupTable = true; }, 50)));
+			// Settings (the feature setters re-apply the scattering: the pass's SetLookupTable + SetScattering, which only
+			// describe the table). CPU bake: the next camera schedules a changed slice's jobs, completes and uploads them
+			// (Benchmark_GpuBake has the GPU bakes). Through the scene, so the asset's settings come back afterwards.
+			scene.UsePointLightLookupTable(PointLightChordTable.Rows, LookupTableBaking.CPU);
+			scene.RenderLightContribution();
 
 			var toggle = false;
-			TestContext.WriteLine("  ScatteringAnisotropy changed, table on (schedules the bake): "
+			TestContext.WriteLine("  ScatteringAnisotropy changed (describes the table only): "
 			                      + Percentiles(Time(() => { toggle = !toggle; feature.ScatteringAnisotropy = toggle ? 0.6f : 0.7f; }, 50)));
 			scene.RenderLightContribution();
 
-			TestContext.WriteLine("  ScatteringAnisotropy changed, then a render (completes and uploads the bake): "
+			TestContext.WriteLine("  ScatteringAnisotropy changed, then a render (bakes and uploads the slice): "
 			                      + Percentiles(Time(() => { toggle = !toggle; feature.ScatteringAnisotropy = toggle ? 0.6f : 0.7f; scene.RenderLightContribution(); }, 50)));
 
 			feature.ScatteringAnisotropy = 0.6f;
-			TestContext.WriteLine("  ScatteringAnisotropy same value (no rebake, table on): "
+			TestContext.WriteLine("  ScatteringAnisotropy same value: "
 			                      + Percentiles(Time(() => feature.ScatteringAnisotropy = 0.6f, 200)));
 
-			feature.UsePointLightLookupTable = false;
-			toggle = false;
-			TestContext.WriteLine("  ScatteringAnisotropy changed (table off, no bake): "
-			                      + Percentiles(Time(() => { toggle = !toggle; feature.ScatteringAnisotropy = toggle ? 0.6f : 0.7f; }, 200)));
-			feature.ScatteringAnisotropy = 0.6f;
-
-			// Per camera: the table is a texture on the holder materials, synced to the copies only when a holder changes, so
-			// the camera's binding is the same work either way. Whole-render wall time (readback included) with the table off
-			// and on, interleaved: the difference is the CPU cost per camera (profiler recorders don't update within one
-			// frame, which a test never leaves).
-			for (var round = 0; round < 3; round++)
-			foreach (var lookup in new[] { false, true })
-			{
-				feature.UsePointLightLookupTable = lookup;
-				scene.RenderLightContribution();
-				var samples = Time(() => scene.RenderLightContribution(), 100, warmUp: 5);
-				TestContext.WriteLine($"  whole render (1 camera, 1 light, readback), table {(lookup ? "on " : "off")}: {Percentiles(samples)}");
-			}
+			// Per camera: the table is a texture on the holder materials, synced to the copies only when a holder changes.
+			// Whole-render wall time (readback included; profiler recorders don't update within one frame, which a test never
+			// leaves).
+			scene.RenderLightContribution();
+			var samples = Time(() => scene.RenderLightContribution(), 100, warmUp: 5);
+			TestContext.WriteLine($"  whole render (1 camera, 1 light, readback): {Percentiles(samples)}");
 		}
 
 		[Test]

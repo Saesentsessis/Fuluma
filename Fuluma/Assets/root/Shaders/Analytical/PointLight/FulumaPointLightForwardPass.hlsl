@@ -12,7 +12,7 @@ struct Attributes
 
 // Where the small flat values go, so they add no varying row (GLES 3 devices may have 15; every row is read per
 // pixel). Flat values share rows only with flat ones, interpolated with interpolated ones:
-// - the one-box variant's role rides in box 0's flat term (w: +1 keep, -1 subtract; with the table, times slice + 1),
+// - the one-box variant's role rides in box 0's flat term (w: +1 keep, -1 subtract, times slice + 1),
 //   so it keeps no references row;
 // - the table's slice (the light's profile) joins the general variant's references row (z) or box 0's flat term (w) in
 //   the pair, union and exclude variants; without clip boxes it has a row of its own (4 rows, far below the limit):
@@ -21,14 +21,12 @@ struct Attributes
 #if defined(_FULUMA_CLIP_BOX_SINGLE)
 #define FULUMA_POINT_ROLE_IN_BOX0
 #endif
-#if defined(FULUMA_POINT_LUT)
 #if defined(_FULUMA_CLIP_BOXES)
 #define FULUMA_POINT_SLICE_IN_REFERENCES
 #elif defined(FULUMA_CLIP_BOX_VARYINGS)
 #define FULUMA_POINT_SLICE_IN_BOX0
 #else
 #define FULUMA_POINT_SLICE_OWN_ROW
-#endif
 #endif
 
 // The light is decoded once per vertex and handed to the fragment stage as flat varyings, like the spot light's.
@@ -98,10 +96,8 @@ float FulumaPointChordSliceOf(Varyings input)
     return abs(input.clipBox0FlatW.w) - 1.0;
 #elif defined(FULUMA_POINT_SLICE_IN_BOX0)
     return input.clipBox0FlatW.w;
-#elif defined(FULUMA_POINT_SLICE_OWN_ROW)
-    return input.chordSlice;
 #else
-    return 0.0;
+    return input.chordSlice;
 #endif
 }
 
@@ -123,12 +119,8 @@ Varyings FulumaPointLightVertex(Attributes input)
     output.positionCS = TransformWorldToHClip(positionWS);
     output.viewVectorWS = positionWS - cameraPosition;
     output.lightToCameraRange = float4(cameraPosition - light.position, light.range);
-#if defined(FULUMA_POINT_LUT)
     // A profile past the feature's list draws with slice 0 (PointLightData.Profile).
     uint slice = light.profile < (uint)_FulumaPointChordSlices ? light.profile : 0u;
-#else
-    uint slice = 0u;
-#endif
     output.radianceInverseRange2 = float4(light.radiance * FulumaPointLightScale(light.range),
         rcp(light.range * light.range));
 #if defined(FULUMA_POINT_SLICE_OWN_ROW)
@@ -201,9 +193,7 @@ float FulumaPointLightScatteringInRegion(FulumaPointRay ray, float range2, float
 // away.
 half4 FulumaPointLightGlow(Varyings input)
 {
-#if defined(FULUMA_POINT_LUT)
     s_FulumaPointChordSlice = FulumaPointChordSliceOf(input);
-#endif
 
     float inverseViewLength = rsqrt(dot(input.viewVectorWS, input.viewVectorWS));
     float3 rayToLight, rayDirection;
@@ -222,8 +212,8 @@ half4 FulumaPointLightGlow(Varyings input)
     float near = max(ray.tClosest - halfChord, 0.0);
     float far = ray.tClosest + halfChord;
 
-#if defined(FULUMA_POINT_LUT) && !defined(FULUMA_CLIPPING)
-    // Lookup table: the near end doesn't depend on the scene, so its fetch is issued now and overlaps the depth read below;
+#if !defined(FULUMA_CLIPPING)
+    // Unclipped: the near end doesn't depend on the scene, so its fetch is issued now and overlaps the depth read below;
     // the far end follows once the depth is known, and the difference and the 1 / H scale come last.
     FulumaPointConstants constants = FulumaMakePointConstants(ray, range2, inverseRange2);
     float2 tableNear = FulumaSamplePointChordTable(ray, constants, near);
@@ -231,7 +221,7 @@ half4 FulumaPointLightGlow(Varyings input)
 
     // Stop at the first opaque surface; a sphere behind the camera or behind the scene leaves here.
     far = min(far, FulumaSceneDistance(input.positionCS.xy, rayDirection));
-#if defined(FULUMA_POINT_LUT) && !defined(FULUMA_CLIPPING)
+#if !defined(FULUMA_CLIPPING)
     // No early return here: an empty chord (far == near) gives two equal fetches, a glow of exactly 0, and a branch would
     // let the compiler sink the near fetch below it, next to its use (measured in the DXBC).
     far = max(far, near);
@@ -247,10 +237,8 @@ half4 FulumaPointLightGlow(Varyings input)
         return half4(0.0, 0.0, 0.0, 0.0);
 
     float scattering = FulumaPointLightScatteringInRegion(ray, range2, inverseRange2, region, near, far);
-#elif defined(FULUMA_POINT_LUT)
-    float scattering = FulumaPointChordDifference(tableNear, FulumaSamplePointChordTable(ray, constants, far)) * constants.inverseH;
 #else
-    float scattering = FulumaPointLightScattering(ray, range2, inverseRange2, near, far);
+    float scattering = FulumaPointChordDifference(tableNear, FulumaSamplePointChordTable(ray, constants, far)) * constants.inverseH;
 #endif
 
     return half4(input.radianceInverseRange2.xyz * (scattering * FulumaPointNearFade(input)), 0.0);

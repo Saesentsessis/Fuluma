@@ -155,10 +155,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		[Tooltip("Hidden/Fuluma/Analytical/PointLight by default (filled in by the Editor when empty, so builds include it).")]
 		[SerializeField] private Shader pointLightShader;
 
-		[Tooltip("Prototype: draws point lights through a pre-integrated chord lookup table (two texture fetches per light and ray, whatever the phase) instead of the closed form plus a few phase samples. Accurate at high anisotropy where the samples fail, and per-light profiles. Slice 0 is baked from the Scattering settings.")]
-		[SerializeField] private bool pointLightLookupTable;
-
-		[Tooltip("Rows of the lookup table; it is always twice as wide. More rows are more accurate; the table costs rows x rows x 8 bytes per slice and a rebake whenever the scattering settings change.")]
+		[Tooltip("Rows of the lookup table every point light draws through (a pre-integrated chord table: two texture fetches per light and ray, whatever the phase or profile); it is always twice as wide. More rows are more accurate; the table costs rows x rows x 8 bytes per slice and a rebake whenever the scattering settings change.")]
 		[SerializeField, Range(PointLightChordTable.MinRows, PointLightChordTable.MaxRows)] private int pointLightLookupRows = PointLightChordTable.Rows;
 
 		[Tooltip("How the lookup table is baked: compute shader, a full-screen triangle (devices without compute shaders), or a CPU job. Each falls back to the next one when the device can't do it.")]
@@ -493,23 +490,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// Draws the point lights through the pre-integrated chord lookup table (<c>_FULUMA_LUT</c>,
-		/// docs/dev/LookupTextures.md) instead of the closed form and the phase samples, whatever the phase, with per-light
-		/// profiles (<see cref="PointLightProfiles"/>). Applies immediately (slices rebake when their settings change).
-		/// </summary>
-		public bool UsePointLightLookupTable
-		{
-			get => pointLightLookupTable;
-			set
-			{
-				pointLightLookupTable = value;
-				ApplyScattering();
-			}
-		}
-
-		/// <summary>
-		/// Rows of the point light chord lookup table (<see cref="UsePointLightLookupTable"/>); the table is always twice as
-		/// wide, so its resolution is one number. Applies immediately (the texture is recreated and rebaked).
+		/// Rows of the chord lookup table every point light draws through (a pre-integrated table, docs/dev/LookupTextures.md,
+		/// one slice per light profile); the table is always twice as wide, so its resolution is one number. Applies from the
+		/// next camera that draws (the texture is recreated and rebaked).
 		/// </summary>
 		public int PointLightLookupRows
 		{
@@ -522,7 +505,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// How the point light lookup table is baked (<see cref="LookupTableBaking"/>). Applies immediately (the texture is
+		/// How the point light lookup table is baked (<see cref="LookupTableBaking"/>). Applies from the next camera (the texture is
 		/// recreated and rebaked).
 		/// </summary>
 		public LookupTableBaking PointLightLookupBaking
@@ -537,7 +520,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 		/// <summary>
 		/// Light profiles of the point light lookup table: <see cref="Data.PointLightData.Profile"/> n uses entry n - 1; 0 uses
-		/// the Scattering settings. Applies immediately (a changed count recreates the table; changed profiles rebake their
+		/// the Scattering settings. Applies from the next camera (a changed count recreates the table; changed profiles rebake their
 		/// slices). The array is the feature's own: change it through this setter.
 		/// </summary>
 		public LightProfile[] PointLightProfiles
@@ -1153,7 +1136,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private void ApplyScattering()
 		{
 			_spotLightRenderPass?.SetScattering(scatteringPhase, scatteringAnisotropy, distanceFalloff, lampGlare);
-			_pointLightRenderPass?.SetLookupTable(pointLightLookupTable, pointLightLookupRows, pointLightLookupBaking, pointLightProfiles);
+			_pointLightRenderPass?.SetLookupTable(pointLightLookupRows, pointLightLookupBaking, pointLightProfiles);
 			_pointLightRenderPass?.SetScattering(scatteringPhase, scatteringAnisotropy, distanceFalloff, lampGlare);
 		}
 

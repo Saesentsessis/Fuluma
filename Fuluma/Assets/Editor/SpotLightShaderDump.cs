@@ -55,8 +55,8 @@ namespace Saesentsessis.Fuluma.Editor.Tools
 			new[] { "_FULUMA_PHASE_HG", "_FULUMA_FALLOFF_UNITY", "_FULUMA_POINT_LAMP" }
 		};
 
-		// The point light shader's variants: depth sources, near fade, the light model, Fast, every clip class, and the
-		// constant-buffer path (16 and 64 KB windows) with and without clip boxes.
+		// The point light shader's variants (every one reads the chord table): depth sources, near fade, falloff and lamp,
+		// every clip class, and the constant-buffer path (16 and 64 KB windows) with and without clip boxes.
 		private static readonly string[][] PointVariants =
 		{
 			Array.Empty<string>(),
@@ -64,19 +64,9 @@ namespace Saesentsessis.Fuluma.Editor.Tools
 			new[] { "_DEPTH_LOW_RES" },
 			new[] { "_DEPTH_NONE" },
 			new[] { "_FULUMA_NEAR_FADE" },
-			new[] { "_FULUMA_PHASE_HG" },
-			new[] { "_FULUMA_PHASE_HG", "_FULUMA_ONE_SAMPLE" },
-			new[] { "_FULUMA_LUT" },
-			new[] { "_FULUMA_LUT", "_FULUMA_DEPTH_INPUT_ATTACHMENT" },
-			new[] { "_FULUMA_LUT", "_FULUMA_FALLOFF_UNITY", "_FULUMA_POINT_LAMP" },
 			new[] { "_FULUMA_FALLOFF_UNITY" },
 			new[] { "_FULUMA_POINT_LAMP" },
-			new[] { "_FULUMA_LUT", "_FULUMA_CLIP_BOX_SINGLE" },
-			new[] { "_FULUMA_LUT", "_FULUMA_CLIP_BOX_PAIR" },
-			new[] { "_FULUMA_LUT", "_FULUMA_CLIP_BOX_EXCLUDE" },
-			new[] { "_FULUMA_LUT", "_FULUMA_CLIP_BOXES" },
-			new[] { "_FULUMA_PHASE_HG", "_FULUMA_CLIP_BOX_SINGLE" },
-			new[] { "_FULUMA_PHASE_HG", "_FULUMA_CLIP_BOXES" },
+			new[] { "_FULUMA_FALLOFF_UNITY", "_FULUMA_POINT_LAMP" },
 			new[] { "_FULUMA_CLIP_BOX_SINGLE" },
 			new[] { "_FULUMA_CLIP_BOX_PAIR" },
 			new[] { "_FULUMA_CLIP_BOX_UNION" },

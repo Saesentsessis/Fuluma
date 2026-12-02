@@ -9,7 +9,7 @@ using Unity.Scripting.LifecycleManagement;
 namespace Saesentsessis.Fuluma.Rendering.Lookup
 {
 	/// <summary>
-	/// The point light's pre-integrated chord table (shader keyword <c>_FULUMA_LUT</c>, Henyey-Greenstein only): for a ray
+	/// The point light's pre-integrated chord table, which every point light draws through: for a ray
 	/// at distance h from the lamp, <c>Q(h, phi)</c> = the integral of window^2 * phase over the airlight angle from -90
 	/// degrees to phi, in units of the light's range (one table serves every range). A chord's glow is
 	/// <c>scale / H * (Q(h, phi1) - Q(h, phi0))</c>: two fetches. Study: docs/dev/LookupTextures.md.

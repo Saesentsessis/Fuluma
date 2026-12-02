@@ -26,8 +26,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 	/// Built like <see cref="FulumaSpotLightRenderPass"/>: the store's GPU mirror (<c>LightGpuMirror</c>, shared with the
 	/// spot lights) uploads once per frame; per camera this pass culls the lights on the CPU (<c>PointLightCuller</c>,
 	/// started from <c>OnCameraPreCull</c> and waited for when the graph executes), binds the mirror's buffers and the
-	/// visible-index list, and issues one instanced draw per pool (static, dynamic), shading quality, clip class, shader pass
-	/// and proxy LOD: the inside pass always with LOD0, the outside pass with the LOD culling picked from each light's screen
+	/// visible-index list, and issues one instanced draw per pool (static, dynamic), clip class, shader pass and proxy LOD: the inside pass always with LOD0, the outside pass with the LOD culling picked from each light's screen
 	/// size.
 	/// The LODs of the <see cref="PointLightProxyArrayDescriptor"/> are submeshes of one mesh, each a sphere already
 	/// inflated to enclose the light's range.
@@ -80,11 +79,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private const string DepthLowResKeywordName = "_DEPTH_LOW_RES";
 		private const string DepthNoneKeywordName = "_DEPTH_NONE";
 		private const string NearFadeKeywordName = "_FULUMA_NEAR_FADE";
-		private const string PhaseHenyeyGreensteinKeywordName = "_FULUMA_PHASE_HG";
 		private const string FalloffUnityKeywordName = "_FULUMA_FALLOFF_UNITY";
 		private const string PointLampKeywordName = "_FULUMA_POINT_LAMP";
-		private const string OneSampleKeywordName = "_FULUMA_ONE_SAMPLE";
-		private const string LookupKeywordName = "_FULUMA_LUT";
 		private const string ClipBoxesKeywordName = "_FULUMA_CLIP_BOXES";
 		private const string ClipBoxSingleKeywordName = "_FULUMA_CLIP_BOX_SINGLE";
 		private const string ClipBoxPairKeywordName = "_FULUMA_CLIP_BOX_PAIR";
@@ -95,20 +91,15 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private const string LargeConstantBuffersKeywordName = "_FULUMA_CONSTANT_BUFFERS_LARGE";
 
 		/// <summary>
-		/// Shading qualities (<see cref="LightQuality"/>): each has its own material per pool, resolution and clip class.
-		/// </summary>
-		private const int QualityCount = 2;
-
-		/// <summary>
 		/// Clip classes drawn with their own material (<see cref="ClipClassJob"/>): no boxes, one box, keep minus subtract,
 		/// two keeps, two subtracts, general.
 		/// </summary>
 		private const int ClipClassCount = ClipClassJob.ClassCount;
 
 		/// <summary>
-		/// Materials per pool and resolution: one per quality and clip class (<see cref="MaterialIndex"/>).
+		/// Materials per pool and resolution: one per clip class.
 		/// </summary>
-		private const int MaterialSetSize = QualityCount * ClipClassCount;
+		private const int MaterialSetSize = ClipClassCount;
 
 		private static readonly int OutsideZTestId = Shader.PropertyToID("_FulumaOutsideZTest");
 		private static readonly int TransformsId = Shader.PropertyToID("_FulumaPointTransforms");
@@ -116,7 +107,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private static readonly int MsaaSampleCountId = Shader.PropertyToID("_FulumaMsaaSampleCount");
 		private static readonly int IntensityId = Shader.PropertyToID("_Intensity");
 		private static readonly int NearFadeDistanceId = Shader.PropertyToID("_FulumaNearFadeDistance");
-		private static readonly int PhaseId = Shader.PropertyToID("_FulumaPhase");
 		private static readonly int ChordTableId = Shader.PropertyToID("_FulumaPointChordTable");
 		private static readonly int ChordScaleId = Shader.PropertyToID("_FulumaPointChordScale");
 		private static readonly int ChordSlicesId = Shader.PropertyToID("_FulumaPointChordSlices");
@@ -168,44 +158,29 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			var culler = data.Culler;
 			var small = data.DrawSet != DrawSet.Large;
 			var large = data.DrawSet != DrawSet.Small;
-			var lodCount = math.min(culler.LodCount, data.LodQualities.Length);
-			var lodQualities = data.LodQualities;
+			var lodCount = math.min(culler.LodCount, data.LodCount);
 
-			// Material by material (quality, clip class), then LOD by LOD: blending is additive, so the order is free. Each LOD
-			// draws with its own quality; the inside pass always uses LOD0, and so LOD0's quality.
+			// Material by material (clip class), then LOD by LOD: blending is additive, so the order is free. The inside pass
+			// always uses LOD0.
 			var materials = pool == LightTransformMode.Static ? data.StaticMaterials : data.DynamicMaterials;
 			var classCount = data.ClipClasses ? ClipClassCount : 1;
-			for (var quality = 0; quality < QualityCount; quality++)
+			for (var clipClass = 0; clipClass < classCount; clipClass++)
 			{
-				if ((data.QualityMask & (1 << quality)) == 0)
-					continue;
+				var material = materials[clipClass];
 
-				for (var clipClass = 0; clipClass < classCount; clipClass++)
+				if (large)
+					Draw(cmd, data, material, clipClass, InsidePass, 0, culler.InsideDraw(pool, out var clipClasses), clipClasses);
+
+				for (var lod = 0; lod < lodCount; lod++)
 				{
-					var material = materials[MaterialIndex((LightQuality)quality, clipClass)];
+					if (small)
+						Draw(cmd, data, material, clipClass, OutsidePass, lod, culler.OutsideDraw(pool, lod, out var clipClasses), clipClasses);
 
-					if (large && (int)lodQualities[0] == quality)
-						Draw(cmd, data, material, clipClass, InsidePass, 0, culler.InsideDraw(pool, out var clipClasses), clipClasses);
-
-					for (var lod = 0; lod < lodCount; lod++)
-					{
-						if ((int)lodQualities[lod] != quality)
-							continue;
-
-						if (small)
-							Draw(cmd, data, material, clipClass, OutsidePass, lod, culler.OutsideDraw(pool, lod, out var clipClasses), clipClasses);
-
-						if (large)
-							Draw(cmd, data, material, clipClass, OutsidePass, lod, culler.LargeDraw(pool, lod, out var clipClasses), clipClasses);
-					}
+					if (large)
+						Draw(cmd, data, material, clipClass, OutsidePass, lod, culler.LargeDraw(pool, lod, out var clipClasses), clipClasses);
 				}
 			}
 		}
-
-		/// <summary>
-		/// A material's index in its set: by quality, then clip class.
-		/// </summary>
-		private static int MaterialIndex(LightQuality quality, int clipClass) => (int)quality * ClipClassCount + clipClass;
 
 		/// <summary>
 		/// One clip class's lights of one region (all of it without clip boxes). A region lists its classes in order
@@ -329,11 +304,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private LocalKeyword _depthLowResKeyword;
 		private LocalKeyword _depthNoneKeyword;
 		private LocalKeyword _nearFadeKeyword;
-		private LocalKeyword _phaseHenyeyGreensteinKeyword;
 		private LocalKeyword _falloffUnityKeyword;
 		private LocalKeyword _pointLampKeyword;
-		private LocalKeyword _oneSampleKeyword;
-		private LocalKeyword _lookupKeyword;
 		private LocalKeyword _clipBoxesKeyword;
 		private LocalKeyword _clipBoxSingleKeyword;
 		private LocalKeyword _clipBoxPairKeyword;
@@ -341,9 +313,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private LocalKeyword _clipBoxExcludeKeyword;
 
 		/// <summary>
-		/// The materials each pool draws with, by quality (<see cref="LightQuality"/>; Fast adds <c>_FULUMA_ONE_SAMPLE</c>)
-		/// and then clip class (<see cref="ClipClassJob"/>; see <see cref="MaterialIndex"/>). Each pool needs its own because
-		/// the pool's buffers are bound on the materials. The static Accurate entry without boxes is the holder itself
+		/// The materials each pool draws with, by clip class (<see cref="ClipClassJob"/>). Each pool needs its own because
+		/// the pool's buffers are bound on the materials. The static entry without boxes is the holder itself
 		/// (<see cref="_material"/> / <see cref="_lowResolutionMaterial"/>); every other one is a copy, created on first use
 		/// and synced from its holder when that changed (<see cref="_holderVersion"/>).
 		/// </summary>
@@ -388,33 +359,17 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private int[] _lodTriangles;
 
 		/// <summary>
-		/// Each LOD's authored shading quality (the inside pass uses LOD0's).
+		/// The chord lookup table (<see cref="PointLightChordTable"/>) every point light draws through: an array, one slice per
+		/// light profile (slice 0: the feature's Scattering settings). Created and kept up to date when a camera is prepared
+		/// (<see cref="RefreshLookupTable"/>), so the setters only describe it. The LODs' authored
+		/// <see cref="LightQuality"/> is unused (kept for a cheaper table mode later).
 		/// </summary>
-		private LightQuality[] _lodQualities;
-
-		/// <summary>
-		/// The quality each LOD draws with, and a bit per quality any LOD draws with: Fast only differs from Accurate with
-		/// Henyey-Greenstein scattering (fewer phase samples; isotropic scattering is exact either way), so with isotropic
-		/// scattering every LOD draws with the Accurate variant (one material set, and stripping keeps no Fast variant).
-		/// </summary>
-		private LightQuality[] _drawQualities;
-		private int _qualityMask;
-		private bool _phaseHenyeyGreenstein;
-
-		/// <summary>
-		/// The chord lookup table (<see cref="PointLightChordTable"/>, keyword <c>_FULUMA_LUT</c>): an array, one slice per
-		/// light profile (slice 0: the feature's Scattering settings, isotropic too). In use whenever requested; it replaces
-		/// the closed form and the phase keyword, and every LOD draws with the Accurate variant (Fast's samples don't exist
-		/// in it).
-		/// </summary>
-		private bool _lookupRequested;
-		private bool _lookupActive;
 		private int _lookupRows = PointLightChordTable.Rows;
 		private LookupTableBaking _lookupBaking;
 		private PointLightChordTableHolder _chordTable;
 
 		/// <summary>
-		/// The scattering settings the table is baked for (set with them, used only while the table is).
+		/// The scattering settings slice 0 is baked from, and the falloff and lamp every slice uses.
 		/// </summary>
 		private PointLightChordModel _lookupModel;
 
@@ -600,19 +555,13 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// <summary>
 		/// Proxy LODs drawn (submeshes of <see cref="ProxyMesh"/>).
 		/// </summary>
-		internal int LodCount => _lodQualities?.Length ?? 0;
+		internal int LodCount => _lodScreenSizes?.Length ?? 0;
 
 		/// <summary>
-		/// The shading quality LOD <paramref name="lod"/> draws with: its authored one with Henyey-Greenstein scattering,
-		/// else Accurate (see <see cref="_drawQualities"/>).
+		/// The material the static pool's lights of a clip class drew with at full resolution, or null if none was needed
+		/// yet (tests).
 		/// </summary>
-		internal LightQuality LodQuality(int lod) => _drawQualities[lod];
-
-		/// <summary>
-		/// The material the static pool's lights of a quality and clip class drew with at full resolution, or null if none
-		/// was needed yet (tests).
-		/// </summary>
-		internal Material StaticMaterial(LightQuality quality, int clipClass) => _staticMaterials[MaterialIndex(quality, clipClass)];
+		internal Material StaticMaterial(int clipClass) => _staticMaterials[clipClass];
 
 		/// <summary>
 		/// Whether this pass limits lights by their clip boxes (see <see cref="SetClipBoxes"/>).
@@ -676,23 +625,18 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				if (_lowResolutionMaterial != null)
 					SetBufferTypeKeyword(_lowResolutionMaterial);
 
-				// The quality copies sync their keywords from the holders.
+				// The clip class copies sync their keywords from the holders.
 				_holderVersion++;
 			}
 		}
 
 		/// <summary>
-		/// Whether the draws read the chord table (requested, and Henyey-Greenstein scattering is on).
+		/// The chord table texture, once a camera was prepared (tests).
 		/// </summary>
-		internal bool UsesLookupTable => _lookupActive;
+		internal Texture ChordTable => _chordTable?.Table;
 
 		/// <summary>
-		/// The chord table texture while the table is in use (tests).
-		/// </summary>
-		internal Texture ChordTable => _lookupActive ? _chordTable?.Table : null;
-
-		/// <summary>
-		/// What baked the table (the requested type, or the fallback the device needed), while the table is in use (tests).
+		/// What baked the table (the requested type, or the fallback the device needed), once a camera was prepared (tests).
 		/// </summary>
 		internal LookupTableBaking LookupBaking => _chordTable?.Baking ?? LookupTableBaking.CPU;
 
@@ -712,47 +656,36 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 		/// <summary>
 		/// The light model's optional parts, shared with the spot lights (see
-		/// <see cref="FulumaSpotLightRenderPass.SetScattering"/>).
+		/// <see cref="FulumaSpotLightRenderPass.SetScattering"/>): slice 0 of the chord table is baked from them, and every
+		/// slice uses the falloff and lamp. The table follows when the next camera is prepared.
 		/// </summary>
 		public void SetScattering(ScatteringPhase phase, float anisotropy, DistanceFalloff falloff, LampGlare glare)
 		{
-			var phaseConstants = FulumaSpotLightRenderPass.PhaseConstants(anisotropy);
-
-			ApplyScattering(_material, phase, phaseConstants, falloff, glare);
-			ApplyScattering(_lowResolutionMaterial, phase, phaseConstants, falloff, glare);
-
-			// Fast differs from Accurate only with Henyey-Greenstein (see _drawQualities).
-			_phaseHenyeyGreenstein = phase == ScatteringPhase.HenyeyGreenstein;
 			// Slice 0: the feature's own model (isotropic: g 0).
-			_lookupModel = new PointLightChordModel(_phaseHenyeyGreenstein ? anisotropy : 0f, falloff, glare);
-			ApplyLookup();
-
+			_lookupModel = new PointLightChordModel(phase == ScatteringPhase.HenyeyGreenstein ? anisotropy : 0f, falloff, glare);
+			ApplyModelKeywords(_material);
+			ApplyModelKeywords(_lowResolutionMaterial);
 			_holderVersion++;
 		}
 
 		/// <summary>
-		/// Draws the point lights through the chord lookup table (<see cref="PointLightChordTable"/>) instead of the closed
-		/// form and quadrature, isotropic or not: an array with one slice per light profile, slice 0 baked from the
-		/// scattering settings, slice n from <paramref name="profiles"/>[n - 1] (a light's
-		/// <see cref="Data.PointLightData.Profile"/>). Slices rebake when their settings or profiles change (no pass rebuild).
-		/// Applies immediately.
+		/// The chord lookup table (<see cref="PointLightChordTable"/>) the point lights draw through: an array with one
+		/// slice per light profile, slice 0 baked from the scattering settings, slice n from
+		/// <paramref name="profiles"/>[n - 1] (a light's <see cref="Data.PointLightData.Profile"/>). Slices rebake when their
+		/// settings or profiles change (no pass rebuild); the table follows when the next camera is prepared.
 		/// </summary>
-		/// <param name="enabled">Whether to use the table.</param>
 		/// <param name="rows">The table's rows (clamped to <see cref="PointLightChordTable.MinRows"/> to
 		/// <see cref="PointLightChordTable.MaxRows"/>); it is always twice as wide. Changing it recreates the texture.</param>
 		/// <param name="baking">How the table is baked; a type the device can't do falls back (see
 		/// <see cref="LookupTableBaking"/>, <see cref="LookupBaking"/>). Changing it recreates the texture.</param>
 		/// <param name="profiles">The feature's light profiles (null: none); empty entries bake slice 0's model. Changing the
 		/// count recreates the texture.</param>
-		public void SetLookupTable(bool enabled, int rows = PointLightChordTable.Rows,
+		public void SetLookupTable(int rows = PointLightChordTable.Rows,
 			LookupTableBaking baking = LookupTableBaking.PreferGPUCompute, LightProfile[] profiles = null)
 		{
-			_lookupRequested = enabled;
 			_lookupRows = PointLightChordTable.ClampRows(rows);
 			_lookupBaking = baking;
 			_lookupProfiles = profiles ?? System.Array.Empty<LightProfile>();
-			ApplyLookup();
-			_holderVersion++;
 		}
 
 		/// <summary>
@@ -895,22 +828,22 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			// A CPU bake in flight is uploaded now; a GPU bake is recorded by the path's own hook (RecordLookupBake,
 			// OnCameraSetup).
-			if (_lookupActive)
-				_chordTable.BeforeCamera();
+			_chordTable.BeforeCamera();
 		}
 
 		/// <summary>
-		/// Re-describes the table's slices before a camera uses them: profiles edited since (their versions) rebake their
-		/// slices; a recreated table goes to the holders before the copies sync from them. Called when preparing a camera,
-		/// and before that by the Compatibility path's bake (OnCameraSetup runs before any pass prepares the camera).
+		/// Creates the table on first use and re-describes its slices before a camera uses them: changed settings and
+		/// profiles edited since (their versions) rebake their slices; a recreated table goes to the holders before the
+		/// copies sync from them. Called when preparing a camera, and before that by the Compatibility path's bake
+		/// (OnCameraSetup runs before any pass prepares the camera).
 		/// </summary>
 		private void RefreshLookupTable()
 		{
-			if (_lookupActive == false || UpdateLookupTable() == false)
+			if (UpdateLookupTable() == false)
 				return;
 
-			ApplyLookup(_material);
-			ApplyLookup(_lowResolutionMaterial);
+			ApplyLookupTable(_material);
+			ApplyLookupTable(_lowResolutionMaterial);
 			_holderVersion++;
 		}
 
@@ -938,8 +871,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			data.Mirror = _mirror;
 			data.ConstantWindows = _constantWindows;
 			data.Mesh = _proxyMesh;
-			data.LodQualities = _drawQualities;
-			data.QualityMask = _qualityMask;
+			data.LodCount = _lodScreenSizes.Length;
 			data.StaticMaterials = lowResolution ? _staticLowResolutionMaterials : _staticMaterials;
 			data.DynamicMaterials = lowResolution ? _dynamicLowResolutionMaterials : _dynamicMaterials;
 			data.ClipClasses = _clipBoxesActive;
@@ -980,13 +912,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_proxyMesh = lods.Mesh;
 			_lodScreenSizes = lods.ScreenSizes;
 			_lodInflations = lods.Inflations;
-			_lodQualities = lods.Qualities;
-			_drawQualities = new LightQuality[lods.Count];
 			_lodTriangles = new int[lods.Count];
 			for (var lod = 0; lod < lods.Count; lod++)
 				_lodTriangles[lod] = (int)(_proxyMesh.GetIndexCount(lod) / 3);
-
-			UpdateDrawQualities();
 
 			_material = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
 
@@ -995,11 +923,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_depthLowResKeyword = new LocalKeyword(shader, DepthLowResKeywordName);
 			_depthNoneKeyword = new LocalKeyword(shader, DepthNoneKeywordName);
 			_nearFadeKeyword = new LocalKeyword(shader, NearFadeKeywordName);
-			_phaseHenyeyGreensteinKeyword = new LocalKeyword(shader, PhaseHenyeyGreensteinKeywordName);
 			_falloffUnityKeyword = new LocalKeyword(shader, FalloffUnityKeywordName);
 			_pointLampKeyword = new LocalKeyword(shader, PointLampKeywordName);
-			_oneSampleKeyword = new LocalKeyword(shader, OneSampleKeywordName);
-			_lookupKeyword = new LocalKeyword(shader, LookupKeywordName);
 			_clipBoxesKeyword = new LocalKeyword(shader, ClipBoxesKeywordName);
 			_clipBoxSingleKeyword = new LocalKeyword(shader, ClipBoxSingleKeywordName);
 			_clipBoxPairKeyword = new LocalKeyword(shader, ClipBoxPairKeywordName);
@@ -1007,19 +932,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_clipBoxExcludeKeyword = new LocalKeyword(shader, ClipBoxExcludeKeywordName);
 			_material.SetKeyword(_depthNoneKeyword, _useSceneDepth == false);
 			_material.SetFloat(OutsideZTestId, (float)(_useSceneDepth ? CompareFunction.LessEqual : CompareFunction.Always));
-		}
-
-		/// <summary>
-		/// The quality each LOD draws with (see <see cref="_drawQualities"/>) and their mask.
-		/// </summary>
-		private void UpdateDrawQualities()
-		{
-			_qualityMask = 0;
-			for (var lod = 0; lod < _lodQualities.Length; lod++)
-			{
-				_drawQualities[lod] = _phaseHenyeyGreenstein && _lookupActive == false ? _lodQualities[lod] : LightQuality.Accurate;
-				_qualityMask |= 1 << (int)_drawQualities[lod];
-			}
+			ApplyModelKeywords(_material);
 		}
 
 		/// <summary>
@@ -1033,10 +946,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_lowResolutionMaterial.SetKeyword(_depthNoneKeyword, _useSceneDepth == false);
 			_lowResolutionMaterial.SetFloat(OutsideZTestId, _material.GetFloat(OutsideZTestId));
 			SetBufferTypeKeyword(_lowResolutionMaterial);
+			ApplyModelKeywords(_lowResolutionMaterial);
 		}
 
 		/// <summary>
-		/// The GPU buffer type's keyword (one of the set is always on); the quality copies inherit it.
+		/// The GPU buffer type's keyword (one of the set is always on); the clip class copies inherit it.
 		/// </summary>
 		private void SetBufferTypeKeyword(Material material)
 		{
@@ -1126,45 +1040,38 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			var transforms = dynamic ? _mirror.PointLights.DynamicTransforms : _mirror.PointLights.StaticTransforms;
 			var lights = dynamic ? _mirror.PointLights.DynamicLights : _mirror.PointLights.StaticLights;
 
-			for (var quality = 0; quality < QualityCount; quality++)
+			for (var clipClass = 0; clipClass < classCount; clipClass++)
 			{
-				if ((_qualityMask & (1 << quality)) == 0)
+				var material = MaterialFor(holder, materials, syncedVersions, clipClass, dynamic);
+				material.SetInteger(MsaaSampleCountId, msaaSamples);
+
+				// Constant buffers: the records and the box table are bound per draw (ExecuteDraws, DrawLightWindows).
+				if (_mirror.ConstantBuffers)
 					continue;
 
-				for (var clipClass = 0; clipClass < classCount; clipClass++)
-				{
-					var material = MaterialFor(holder, materials, syncedVersions, (LightQuality)quality, clipClass, dynamic);
-					material.SetInteger(MsaaSampleCountId, msaaSamples);
+				material.SetBuffer(TransformsId, transforms);
+				material.SetBuffer(LightsId, lights);
 
-					// Constant buffers: the records and the box table are bound per draw (ExecuteDraws, DrawLightWindows).
-					if (_mirror.ConstantBuffers)
-						continue;
+				if (_clipBoxesActive == false)
+					continue;
 
-					material.SetBuffer(TransformsId, transforms);
-					material.SetBuffer(LightsId, lights);
-
-					if (_clipBoxesActive == false)
-						continue;
-
-					material.SetBuffer(ClipBoxesId, _mirror.ClipBoxes.Buffer);
-					material.SetBuffer(ClipBoxReferencesId,
-						dynamic ? _mirror.PointLights.DynamicClipBoxReferences : _mirror.PointLights.StaticClipBoxReferences);
-				}
+				material.SetBuffer(ClipBoxesId, _mirror.ClipBoxes.Buffer);
+				material.SetBuffer(ClipBoxReferencesId,
+					dynamic ? _mirror.PointLights.DynamicClipBoxReferences : _mirror.PointLights.StaticClipBoxReferences);
 			}
 		}
 
 		/// <summary>
-		/// A pool's material for a quality and clip class, created on first use and synced from the holder when the holder
-		/// changed since: the static set's Accurate material without boxes is the holder itself; every other one copies the
-		/// holder's properties and keywords and adds its quality and clip class keywords.
+		/// A pool's material for a clip class, created on first use and synced from the holder when the holder changed
+		/// since: the static set's material without boxes is the holder itself; every other one copies the holder's
+		/// properties and keywords and adds its clip class keyword.
 		/// </summary>
-		private Material MaterialFor(Material holder, Material[] materials, int[] syncedVersions, LightQuality quality,
-			int clipClass, bool dynamic)
+		private Material MaterialFor(Material holder, Material[] materials, int[] syncedVersions, int clipClass, bool dynamic)
 		{
-			if (quality == LightQuality.Accurate && clipClass == ClipClassJob.NoBoxes && dynamic == false)
+			if (clipClass == ClipClassJob.NoBoxes && dynamic == false)
 				return materials[0] = holder;
 
-			var index = MaterialIndex(quality, clipClass);
+			var index = clipClass;
 			var material = materials[index];
 			if (material != null && syncedVersions[index] == _holderVersion)
 				return material;
@@ -1172,7 +1079,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			material = materials[index] ??= new Material(holder.shader) { hideFlags = HideFlags.HideAndDontSave };
 			syncedVersions[index] = _holderVersion;
 			material.CopyPropertiesFromMaterial(holder);
-			material.SetKeyword(_oneSampleKeyword, quality == LightQuality.Fast);
 			material.SetKeyword(_clipBoxSingleKeyword, clipClass == ClipClassJob.OneBox);
 			material.SetKeyword(_clipBoxPairKeyword, clipClass == ClipClassJob.KeepMinusSubtract);
 			material.SetKeyword(_clipBoxUnionKeyword, clipClass == ClipClassJob.TwoKeeps);
@@ -1276,32 +1182,17 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			material.SetFloat(NearFadeDistanceId, distance);
 		}
 
-		private void ApplyScattering(Material material, ScatteringPhase phase, Vector4 phaseConstants, DistanceFalloff falloff,
-			LampGlare glare)
+		/// <summary>
+		/// The falloff's scale and the lamp's padding: keywords (constants in the shader: material values cost 1.8% GPU time
+		/// on a Mali-G77, docs/dev/LookupTextures.md, "Cost isolation"); the table holds the phase and the window.
+		/// </summary>
+		private void ApplyModelKeywords(Material material)
 		{
 			if (material == null)
 				return;
 
-			material.SetKeyword(_phaseHenyeyGreensteinKeyword, phase == ScatteringPhase.HenyeyGreenstein);
-			material.SetVector(PhaseId, phaseConstants);
-			material.SetKeyword(_falloffUnityKeyword, falloff == DistanceFalloff.Unity);
-			material.SetKeyword(_pointLampKeyword, glare == LampGlare.Point);
-		}
-
-		/// <summary>
-		/// Sets the lookup keyword and table on both holders, and has the table rebaked (deferred) when its settings changed.
-		/// </summary>
-		private void ApplyLookup()
-		{
-			_lookupActive = _lookupRequested && _material != null;
-			if (_lookupActive)
-				UpdateLookupTable();
-
-			ApplyLookup(_material);
-			ApplyLookup(_lowResolutionMaterial);
-
-			if (_lodQualities != null)
-				UpdateDrawQualities();
+			material.SetKeyword(_falloffUnityKeyword, _lookupModel.UnityFalloff);
+			material.SetKeyword(_pointLampKeyword, _lookupModel.PointLamp);
 		}
 
 		/// <summary>
@@ -1328,22 +1219,15 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			return _chordTable.Update(_lookupRows, _lookupSlices, _lookupBaking);
 		}
 
-		private void ApplyLookup(Material material)
+		/// <summary>
+		/// The table, its addressing and its slice count on a holder.
+		/// </summary>
+		private void ApplyLookupTable(Material material)
 		{
 			if (material == null)
 				return;
 
-			// The table holds the phase, isotropic included: the phase keyword is off while it draws. The falloff's scale and the
-			// lamp's padding stay keywords (constants in the shader: material values cost 1.8% GPU time on a Mali-G77,
-			// docs/dev/LookupTextures.md, "Cost isolation").
-			material.SetKeyword(_lookupKeyword, _lookupActive);
-			material.SetKeyword(_phaseHenyeyGreensteinKeyword, _phaseHenyeyGreenstein && _lookupActive == false);
-			material.SetKeyword(_falloffUnityKeyword, _lookupModel.UnityFalloff);
-			material.SetKeyword(_pointLampKeyword, _lookupModel.PointLamp);
-			material.SetTexture(ChordTableId, _lookupActive ? _chordTable.Table : null);
-			if (_lookupActive == false)
-				return;
-
+			material.SetTexture(ChordTableId, _chordTable.Table);
 			material.SetVector(ChordScaleId, PointLightChordTable.ShaderScale(_chordTable.Rows));
 			material.SetFloat(ChordSlicesId, _chordTable.SliceCount);
 		}
@@ -1394,17 +1278,15 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			public Camera Camera;
 			public DrawSet DrawSet;
 			public Mesh Mesh;
-			public LightQuality[] LodQualities;
 
 			/// <summary>
-			/// A bit per quality some LOD uses: only those materials are bound.
+			/// Proxy LODs (submeshes of <see cref="Mesh"/>).
 			/// </summary>
-			public int QualityMask;
+			public int LodCount;
 
 			/// <summary>
-			/// Each pool's materials by quality and clip class (bound per camera, <see cref="BindMaterials"/>; see
-			/// <see cref="MaterialIndex"/>); only each quality's plain material is used while <see cref="ClipClasses"/> is
-			/// false.
+			/// Each pool's materials by clip class (bound per camera, <see cref="BindMaterials"/>); only the plain one is
+			/// used while <see cref="ClipClasses"/> is false.
 			/// </summary>
 			public Material[] StaticMaterials;
 			public Material[] DynamicMaterials;

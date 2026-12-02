@@ -41,10 +41,9 @@ namespace Saesentsessis.Fuluma.Data
 
 		/// <summary>
 		/// The light's profile: an index into the render feature's Point Light Profiles, 1 for its first entry; 0 (the
-		/// default) uses the feature's own Scattering settings. Only the chord lookup table reads it
-		/// (<c>FulumaRenderFeature.UsePointLightLookupTable</c>); an index past the list draws with profile 0.
+		/// default) uses the feature's own Scattering settings. An index past the list draws with profile 0.
 		/// </summary>
-		[Tooltip("Light profile: an index into the render feature's Point Light Profiles, 1 for its first entry; 0 uses the feature's Scattering settings. Only read with the point light lookup table.")]
+		[Tooltip("Light profile: an index into the render feature's Point Light Profiles, 1 for its first entry; 0 uses the feature's Scattering settings.")]
 		public ushort Profile;
 
 		public bool Equals(PointLightData other)
