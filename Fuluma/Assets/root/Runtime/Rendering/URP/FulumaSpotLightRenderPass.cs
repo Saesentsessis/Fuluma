@@ -109,8 +109,10 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private const int InsidePass = 0;
 		private const int OutsidePass = 1;
 
-		private const string DepthInputKeywordName = "_DEPTH_AS_INPUT_ATTACHMENT";
-		private const string DepthInputMsaaKeywordName = "_DEPTH_AS_INPUT_ATTACHMENT_MSAA";
+		// Fuluma's own names, not URP's _DEPTH_AS_INPUT_ATTACHMENT(_MSAA): URP's build stripper removes every shader's variants
+		// with those unless a Render Objects feature uses them (FulumaSpotLightInput.hlsl).
+		private const string DepthInputKeywordName = "_FULUMA_DEPTH_INPUT_ATTACHMENT";
+		private const string DepthInputMsaaKeywordName = "_FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA";
 		private const string DepthLowResKeywordName = "_DEPTH_LOW_RES";
 		private const string DepthNoneKeywordName = "_DEPTH_NONE";
 		private const string ClipBoxesKeywordName = "_FULUMA_CLIP_BOXES";
@@ -163,6 +165,17 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// Whether full-resolution draws can read the camera's depth attachment as an input attachment. The API exists
 		/// from Unity 6000.6; older versions always read URP's depth texture instead.
 		/// </summary>
+		/// <summary>
+		/// Whether this Unity version can bind the depth as an input attachment at all (6000.6+); before, the shader's input
+		/// attachment variants compile as the depth-texture path.
+		/// </summary>
+		internal const bool DepthInputAttachmentApiAvailable =
+#if UNITY_6000_6_OR_NEWER
+			true;
+#else
+			false;
+#endif
+
 		private static bool DepthInputAttachmentSupported
 #if UNITY_6000_6_OR_NEWER
 			=> SystemInfo.supportsDepthAttachmentAsInputAttachment;

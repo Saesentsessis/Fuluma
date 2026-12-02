@@ -138,8 +138,10 @@ When a build for one API looks wrong, read the override for that target and API 
 Spot light groups and their values (`_` = none): `gpuBufferType` (0.3.0 and newer; no `_`, every variant has one:
 `_FULUMA_STRUCTURED_BUFFERS`, `_FULUMA_CONSTANT_BUFFERS` = 16 KB windows, `_FULUMA_CONSTANT_BUFFERS_LARGE` = 64 KB
 windows; stripped per graphics API in both modes, so a Custom denial of a value a device of that API picks makes the
-build warn), `depthSource` (`_`, `_DEPTH_AS_INPUT_ATTACHMENT`,
-`_DEPTH_AS_INPUT_ATTACHMENT_MSAA`, `_DEPTH_LOW_RES`, `_DEPTH_NONE`), `nearPlaneFade` (`_`, `_FULUMA_NEAR_FADE`),
+build warn), `depthSource` (`_`, `_FULUMA_DEPTH_INPUT_ATTACHMENT`, `_FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA`,
+`_DEPTH_LOW_RES`, `_DEPTH_NONE`; up to 0.3.1 the input attachment values were URP's `_DEPTH_AS_INPUT_ATTACHMENT(_MSAA)`,
+which URP's build stripper removed from players: on Unity 6.6+ the glow then ignored scene depth in players only),
+`nearPlaneFade` (`_`, `_FULUMA_NEAR_FADE`),
 `clipClass` (`_`, `_FULUMA_CLIP_BOX_SINGLE`, `_FULUMA_CLIP_BOX_PAIR`, `_FULUMA_CLIP_BOX_UNION`,
 `_FULUMA_CLIP_BOX_EXCLUDE`, `_FULUMA_CLIP_BOXES`), `wideConePrecision` (`_`, `_FULUMA_WIDE_CONES`), `scatteringPhase`
 (`_`, `_FULUMA_PHASE_HG`), `distanceFalloff` (`_`, `_FULUMA_FALLOFF_UNITY`), `lampGlare` (`_`, `_FULUMA_POINT_LAMP`).

@@ -28,8 +28,10 @@ namespace Saesentsessis.Fuluma.Editor.Build
 		public static readonly KeywordGroup DepthSource = new("depthSource", "Scene Depth Source", new[]
 		{
 			KeywordValue.None("Depth texture"),
-			KeywordValue.Of("_DEPTH_AS_INPUT_ATTACHMENT", "Depth input attachment"),
-			KeywordValue.Of("_DEPTH_AS_INPUT_ATTACHMENT_MSAA", "Depth input attachment (MSAA)"),
+			// Renamed from URP's keywords, which URP's build stripper removes from every shader; settings saved with the
+			// old names still apply.
+			KeywordValue.Of("_FULUMA_DEPTH_INPUT_ATTACHMENT", "Depth input attachment", "_DEPTH_AS_INPUT_ATTACHMENT"),
+			KeywordValue.Of("_FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA", "Depth input attachment (MSAA)", "_DEPTH_AS_INPUT_ATTACHMENT_MSAA"),
 			KeywordValue.Of("_DEPTH_LOW_RES", "Downsampled depth (light buffer)"),
 			KeywordValue.Of("_DEPTH_NONE", "No scene depth")
 		});

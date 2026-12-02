@@ -457,6 +457,100 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 		// ---------- Shader ----------
 
+		/// <summary>
+		/// The depth input attachment variants compile on every graphics API players can use, both stages of both passes,
+		/// and their fragment code reads Fuluma's own input attachment declaration (any API's framebuffer-input form), while
+		/// the depth-texture variant doesn't. Fuluma declares it itself since URP strips its own keywords' variants
+		/// (FulumaSpotLightInput.hlsl).
+		/// </summary>
+		[Test]
+		public void Shader_DepthInputAttachmentVariants_CompileOnEveryApi()
+		{
+			var targets = new List<(UnityEditor.Rendering.ShaderCompilerPlatform platform, BuildTarget target, string buffers)>
+			{
+				(UnityEditor.Rendering.ShaderCompilerPlatform.D3D, BuildTarget.StandaloneWindows64, "_FULUMA_STRUCTURED_BUFFERS"),
+				(UnityEditor.Rendering.ShaderCompilerPlatform.Vulkan, BuildTarget.Android, "_FULUMA_STRUCTURED_BUFFERS"),
+				(UnityEditor.Rendering.ShaderCompilerPlatform.GLES3x, BuildTarget.Android, "_FULUMA_CONSTANT_BUFFERS"),
+				(UnityEditor.Rendering.ShaderCompilerPlatform.Metal, BuildTarget.iOS, "_FULUMA_STRUCTURED_BUFFERS")
+			};
+
+			// Not in 6000.3's enum.
+			if (System.Enum.TryParse<UnityEditor.Rendering.ShaderCompilerPlatform>("D3D12", out var d3d12))
+				targets.Add((d3d12, BuildTarget.StandaloneWindows64, "_FULUMA_STRUCTURED_BUFFERS"));
+
+			var framebufferInput = new System.Text.RegularExpressions.Regex("fbinput|fbfetch|subpass",
+				System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+			var subShader = ShaderUtil.GetShaderData(_shader).GetSubshader(0);
+			var failures = new List<string>();
+			var compiled = 0;
+
+			for (var passIndex = 0; passIndex < subShader.PassCount; passIndex++)
+			{
+				var pass = subShader.GetPass(passIndex);
+				foreach (var (platform, target, buffers) in targets)
+				foreach (var depth in new[] { null, "_FULUMA_DEPTH_INPUT_ATTACHMENT", "_FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA" })
+				{
+					var keywords = depth == null ? new[] { buffers } : new[] { buffers, depth };
+					var what = $"{pass.Name} {platform} {depth ?? "depth texture"}";
+
+					byte[] fragment = null;
+					foreach (var stage in new[] { UnityEditor.Rendering.ShaderType.Vertex, UnityEditor.Rendering.ShaderType.Fragment })
+					{
+						var info = pass.CompileVariant(stage, keywords, platform, target, forExternalTool: true);
+						compiled++;
+						if (info.Success == false)
+							failures.Add($"{what} {stage}: {string.Join(" | ", info.Messages.Select(m => m.message))}");
+						else if (stage == UnityEditor.Rendering.ShaderType.Fragment)
+							fragment = info.ShaderData;
+					}
+
+					if (fragment == null)
+						continue;
+
+					// Before 6000.6 nothing binds an input attachment: every variant is the depth-texture path.
+					var expectsInput = depth != null && FulumaSpotLightRenderPass.DepthInputAttachmentApiAvailable;
+					var readsInput = ReadsFramebufferInput(pass, keywords, platform, target, fragment, framebufferInput);
+					if (readsInput != expectsInput)
+						failures.Add($"{what}: framebuffer input {(expectsInput ? "missing" : "present")} in the fragment code");
+				}
+			}
+
+			TestContext.WriteLine($"{compiled} stage compilations over {targets.Count} graphics APIs.");
+			Assert.IsEmpty(failures, string.Join("\n", failures));
+		}
+
+		/// <summary>
+		/// Whether a compiled fragment variant reads a framebuffer input. Vulkan and GLES 3 give no preprocessed code: Vulkan's
+		/// SPIR-V is searched for a subpass image (OpTypeImage with Dim SubpassData, 6), GLES 3's GLSL for Core's input name;
+		/// the others' preprocessed code for any API's framebuffer-input form.
+		/// </summary>
+		private static bool ReadsFramebufferInput(ShaderData.Pass pass, string[] keywords, UnityEditor.Rendering.ShaderCompilerPlatform platform,
+			BuildTarget target, byte[] fragment, System.Text.RegularExpressions.Regex framebufferInput)
+		{
+			if (platform == UnityEditor.Rendering.ShaderCompilerPlatform.Vulkan)
+			{
+				Assert.IsTrue(fragment.Length > 20 && System.BitConverter.ToUInt32(fragment, 0) == 0x07230203, "Plain SPIR-V.");
+				for (var word = 5; word + 3 < fragment.Length / 4;)
+				{
+					var instruction = System.BitConverter.ToUInt32(fragment, word * 4);
+					var opcode = instruction & 0xFFFF;
+					if (opcode == 25 && System.BitConverter.ToUInt32(fragment, (word + 3) * 4) == 6)
+						return true;
+
+					word += (int)math.max(1u, instruction >> 16);
+				}
+
+				return false;
+			}
+
+			if (platform == UnityEditor.Rendering.ShaderCompilerPlatform.GLES3x)
+				return framebufferInput.IsMatch(System.Text.Encoding.ASCII.GetString(fragment));
+
+			var code = pass.PreprocessVariant(UnityEditor.Rendering.ShaderType.Fragment, keywords, platform, target, stripLineDirectives: true);
+			Assert.IsTrue(code.Success && string.IsNullOrEmpty(code.PreprocessedCode) == false, $"{platform}: preprocessed code.");
+			return framebufferInput.IsMatch(code.PreprocessedCode);
+		}
+
 		[Test]
 		public void Shader_AllVariantsCompile_WithoutErrors()
 		{
@@ -465,7 +559,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 			try
 			{
-				string[] depthSources = { null, "_DEPTH_AS_INPUT_ATTACHMENT", "_DEPTH_AS_INPUT_ATTACHMENT_MSAA" };
+				string[] depthSources = { null, "_FULUMA_DEPTH_INPUT_ATTACHMENT", "_FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA" };
 
 				ShaderUtil.ClearShaderMessages(shader);
 

@@ -57,7 +57,7 @@ struct FulumaPackedSpotLightData
 // The light data's buffers and loaders, per GPU buffer type.
 #include "FulumaSpotLightStorage.hlsl"
 
-// MSAA sample count of the depth input attachment (only read by the _DEPTH_AS_INPUT_ATTACHMENT_MSAA variant).
+// MSAA sample count of the depth input attachment (only read by the _FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA variant).
 int _FulumaMsaaSampleCount;
 
 // Shape of the proxy LOD this draw uses, set per draw by the pass (SpotLightProxyShape.cs). x: cos(pi / rim segments),
@@ -135,18 +135,30 @@ FulumaSpotLight FulumaDecodeSpotLight(FulumaPackedTransformData transform, Fulum
 FULUMA_LOW_RES_DEPTH_TEXTURE(_FulumaLowResDepth);
 #endif
 
+// The depth input attachment, declared here rather than through URP's FetchSceneDepth (DeclareDepthTexture.hlsl): URP
+// declares that only under its own keywords _DEPTH_AS_INPUT_ATTACHMENT(_MSAA), and URP's build stripper removes the
+// variants of every shader using those keywords unless a Render Objects feature reads depth that way
+// (ShaderScriptableStripper.StripUnusedFeatures_RenderObjectDepthInputAttachment, URP 17.7). Players then drew with the
+// depth-texture variant, without that texture: the glow ignored the scene. Same declaration and load as URP's (Core's
+// framebuffer-input macros). Index 0 matches the pass's SetInputAttachment. Before Unity 6000.6 (UNITY_VERSION
+// 60060000) nothing binds it: those versions compile these variants as the depth-texture path.
+#if defined(_FULUMA_DEPTH_INPUT_ATTACHMENT) && UNITY_VERSION >= 60060000
+#define FULUMA_READS_DEPTH_INPUT_ATTACHMENT
+FRAMEBUFFER_INPUT_X_FLOAT(0);
+#elif defined(_FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA) && UNITY_VERSION >= 60060000
+#define FULUMA_READS_DEPTH_INPUT_ATTACHMENT_MSAA
+FRAMEBUFFER_INPUT_X_FLOAT_MS(0);
+#endif
+
 float LoadFulumaSceneDepth(float2 fragCoord)
 {
 #if defined(_DEPTH_LOW_RES)
     return FULUMA_LOAD_LOW_RES_DEPTH(_FulumaLowResDepth, uint2(fragCoord));
-#elif defined(_DEPTH_AS_INPUT_ATTACHMENT) && UNITY_VERSION >= 60060000
-    // URP declares FetchSceneDepth from Unity 6000.6 (UNITY_VERSION is 60060000 there: 6000.3.0 is 60030000, measured).
-    // Fuluma never enables the input attachment variants before that (no API to bind it), so older versions
-    // compile them as the depth-texture path below.
-    return FetchSceneDepth(fragCoord);
-#elif defined(_DEPTH_AS_INPUT_ATTACHMENT_MSAA) && UNITY_VERSION >= 60060000
+#elif defined(FULUMA_READS_DEPTH_INPUT_ATTACHMENT)
+    return LOAD_FRAMEBUFFER_INPUT_X(0, fragCoord).r;
+#elif defined(FULUMA_READS_DEPTH_INPUT_ATTACHMENT_MSAA)
     // Nearest of all samples: the glow never reaches past geometry covering any part of the pixel.
-    float nearest = FetchSceneDepth(fragCoord, 0);
+    float nearest = LOAD_FRAMEBUFFER_INPUT_X_MS(0, 0, fragCoord).r;
 
     UNITY_UNROLL
     for (int i = 1; i < FULUMA_MAX_MSAA_SAMPLES; i++)
@@ -154,7 +166,7 @@ float LoadFulumaSceneDepth(float2 fragCoord)
         if (i >= _FulumaMsaaSampleCount)
             break;
 
-        float sampleDepth = FetchSceneDepth(fragCoord, i);
+        float sampleDepth = LOAD_FRAMEBUFFER_INPUT_X_MS(0, i, fragCoord).r;
     #if UNITY_REVERSED_Z
         nearest = max(nearest, sampleDepth);
     #else
