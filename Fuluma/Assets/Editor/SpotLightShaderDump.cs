@@ -39,8 +39,8 @@ namespace Saesentsessis.Fuluma.Editor.Tools
 		private static readonly string[][] DepthVariants =
 		{
 			Array.Empty<string>(),
-			new[] { "_DEPTH_AS_INPUT_ATTACHMENT" },
-			new[] { "_DEPTH_AS_INPUT_ATTACHMENT_MSAA" },
+			new[] { "_FULUMA_DEPTH_INPUT_ATTACHMENT" },
+			new[] { "_FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA" },
 			new[] { "_DEPTH_LOW_RES" },
 			new[] { "_FULUMA_CLIP_BOX_SINGLE" },
 			new[] { "_FULUMA_CLIP_BOX_PAIR" },
@@ -60,7 +60,7 @@ namespace Saesentsessis.Fuluma.Editor.Tools
 		private static readonly string[][] PointVariants =
 		{
 			Array.Empty<string>(),
-			new[] { "_DEPTH_AS_INPUT_ATTACHMENT" },
+			new[] { "_FULUMA_DEPTH_INPUT_ATTACHMENT" },
 			new[] { "_DEPTH_LOW_RES" },
 			new[] { "_DEPTH_NONE" },
 			new[] { "_FULUMA_NEAR_FADE" },

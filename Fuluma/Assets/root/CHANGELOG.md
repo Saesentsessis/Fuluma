@@ -62,11 +62,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `CullingUpload`; samplers "Fuluma Draw PointLightPass (Instanced)" and its Low Resolution twin
   (`FulumaProfiling.PointDrawName`, `PointDrawLowResolutionName`); last-camera statistics `LastVisiblePointLights`,
   `LastPointLightTriangles`, `LastPointLightsPerLod`.
+- Scripting define `ENABLE_FULUMA_ROTATION_NORMALIZATION` (on by default; the first load in a project adds it to the
+  active build target's defines, Tools > Saesentsessis > Fuluma > Normalize Rotations toggles it): the store normalizes
+  every `Placement` rotation. Projects built or tested in batch mode declare it in their Player settings.
 
 ### Changed
 
 - `LightStore.SetClipBoxes(light, boxes)` returns false, and changes nothing, for a list that names the same box twice
   (with either role). A component's clip box slots still count a repeated box once (the first slot's role).
+- Shader keywords `_DEPTH_AS_INPUT_ATTACHMENT` and `_DEPTH_AS_INPUT_ATTACHMENT_MSAA` are renamed
+  `_FULUMA_DEPTH_INPUT_ATTACHMENT` and `_FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA`; the shader declares the depth input
+  attachment itself. Stripping settings saved with the old names still apply. Shader variant collections that list the
+  old names need updating.
 - The menu item GameObject > Light > Volumetric > Fake Light (Linked) is now **Fake Spot Light (Linked)** (next to
   Fake Point Light (Linked)); the component's Add Component name stays Fake Light (Linked).
 - Spot light pixels without any glow (the ray misses the light's volume, or the scene hides it) are discarded
@@ -79,14 +86,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Spot lights with clip boxes compute the view ray's length once per pixel instead of twice (one `rsqrt` less on
   perspective cameras); unclipped spot lights compile to the same code as before.
 
-### Added
-
-- Scripting define `ENABLE_FULUMA_ROTATION_NORMALIZATION` (on by default; the first load in a project adds it to the
-  active build target's defines, Tools > Saesentsessis > Fuluma > Normalize Rotations toggles it): the store normalizes
-  every `Placement` rotation. Projects built or tested in batch mode declare it in their Player settings.
-
 ### Fixed
 
+- **Players on Unity 6.6 and newer ignored scene depth** wherever the depth input attachment is used (full-resolution
+  drawing, Forward and Deferred, with or without MSAA; seen on Vulkan and D3D12): glow showed through walls and floors,
+  and hard seams appeared where light volumes met geometry. URP's build stripper removed the depth input attachment
+  shader variants, because Fuluma used URP's own keyword names, and players fell back to a variant without scene depth.
+  The Editor was not affected.
 - Light removal (`Remove`, `ClearSpotLights`, `ClearPointLights`, `Clear`) while a frame is being drawn: the light was
   removed from the store at once, so the frame's culling results (light indices) and GPU copy pointed past the end or at
   other lights: on OpenGL ES 3 (constant buffers) the record upload read past the light list, elsewhere later cameras

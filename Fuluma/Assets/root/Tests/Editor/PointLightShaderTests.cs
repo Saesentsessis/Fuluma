@@ -37,7 +37,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var material = new Material(shader);
 			try
 			{
-				var depthSources = new[] { null, "_DEPTH_AS_INPUT_ATTACHMENT", "_DEPTH_AS_INPUT_ATTACHMENT_MSAA", "_DEPTH_LOW_RES", "_DEPTH_NONE" };
+				var depthSources = new[] { null, "_FULUMA_DEPTH_INPUT_ATTACHMENT", "_FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA", "_DEPTH_LOW_RES", "_DEPTH_NONE" };
 				var keywordSets = depthSources.Select(d => d == null ? Array.Empty<string>() : new[] { d }).ToList();
 
 				// Every GPU buffer type, with and without the light model's keywords.
@@ -80,6 +80,20 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			{
 				Object.DestroyImmediate(material);
 			}
+		}
+
+		/// <summary>
+		/// The depth input attachment variants compile on every graphics API and read Fuluma's own input attachment (see
+		/// <see cref="FulumaSpotLightRenderPassTests.Shader_DepthInputAttachmentVariants_CompileOnEveryApi"/>).
+		/// </summary>
+		[Test]
+		public void Shader_DepthInputAttachmentVariants_CompileOnEveryApi()
+		{
+			GpuRequirement.IgnoreWithoutGraphicsDevice();
+
+			var shader = Shader.Find(ShaderName);
+			Assert.IsNotNull(shader, $"{ShaderName} not found.");
+			FulumaSpotLightRenderPassTests.AssertDepthInputAttachmentVariantsCompile(shader);
 		}
 
 		/// <summary>

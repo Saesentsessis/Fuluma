@@ -54,6 +54,38 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			CollectionAssert.AreEquivalent(shaderKeywords, schemaKeywords);
 		}
 
+		/// <summary>
+		/// No local keyword of Fuluma's shaders shares a name with one of URP's (<c>ShaderKeywordStrings</c>): URP's build
+		/// stripper finds keywords by those names in every shader and strips their variants by URP's own rules. It removed
+		/// Fuluma's depth input attachment variants when they used URP's <c>_DEPTH_AS_INPUT_ATTACHMENT</c> names, and
+		/// players silently drew with the depth-texture variant (the glow ignored the scene). Only the Editor compiled them.
+		/// </summary>
+		[TestCaseSource(nameof(Schemas))]
+		public void Keywords_DontShareUrpsNames(ShaderKeywordSchema schema)
+		{
+			var urpKeywords = new HashSet<string>();
+			foreach (var field in typeof(UnityEngine.Rendering.Universal.ShaderKeywordStrings).GetFields(
+				         System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static))
+			{
+				if (field.IsLiteral && field.FieldType == typeof(string))
+					urpKeywords.Add((string)field.GetRawConstantValue());
+			}
+
+			Assert.Greater(urpKeywords.Count, 50, "URP's keyword list was found.");
+			Assert.IsTrue(urpKeywords.Contains("_DEPTH_AS_INPUT_ATTACHMENT"), "The list holds the keyword that collided.");
+
+			var shader = Shader.Find(schema.ShaderName);
+			Assert.IsNotNull(shader, schema.ShaderName);
+			var collisions = new List<string>();
+			foreach (var keyword in shader.keywordSpace.keywords)
+			{
+				if (keyword.isOverridable == false && urpKeywords.Contains(keyword.name))
+					collisions.Add(keyword.name);
+			}
+
+			CollectionAssert.IsEmpty(collisions, "Local keywords with URP's names.");
+		}
+
 		// Custom mode keeping everything counts every variant of every pass: the near fade group only exists in the inside
 		// pass (960 + 480 per GPU buffer type and quality for the spot light shader, not 2 x 960; 3 types, 2 qualities), the
 		// checkerboard only in

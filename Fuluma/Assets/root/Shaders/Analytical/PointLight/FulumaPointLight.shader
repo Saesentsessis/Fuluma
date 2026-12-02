@@ -61,7 +61,7 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
             #pragma fragment FulumaPointLightFragment
 
             // Scene depth source, set per camera by the pass (see FulumaSpotLight.shader).
-            #pragma multi_compile_local _ _DEPTH_AS_INPUT_ATTACHMENT _DEPTH_AS_INPUT_ATTACHMENT_MSAA _DEPTH_LOW_RES _DEPTH_NONE
+            #pragma multi_compile_local _ _FULUMA_DEPTH_INPUT_ATTACHMENT _FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA _DEPTH_LOW_RES _DEPTH_NONE
 
             // Fades the glow where the near plane cuts the proxy (only this pass's lights can be cut).
             #pragma multi_compile_local _ _FULUMA_NEAR_FADE
@@ -106,7 +106,7 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
             #pragma vertex FulumaPointLightVertex
             #pragma fragment FulumaPointLightFragment
 
-            #pragma multi_compile_local _ _DEPTH_AS_INPUT_ATTACHMENT _DEPTH_AS_INPUT_ATTACHMENT_MSAA _DEPTH_LOW_RES _DEPTH_NONE
+            #pragma multi_compile_local _ _FULUMA_DEPTH_INPUT_ATTACHMENT _FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA _DEPTH_LOW_RES _DEPTH_NONE
 
             #pragma multi_compile_local _ _FULUMA_PHASE_HG
             #pragma multi_compile_local _ _FULUMA_FALLOFF_UNITY

@@ -311,7 +311,8 @@ switching targets inside `Execute` is legal; the cost is that Fuluma always brea
 5. **Feature**: `FindRendererData` on URP 14 uses `Resources.FindObjectsOfTypeAll<UniversalRendererData>()` (a feature
    is a sub-asset of its renderer data); `AddRenderPasses` retries it at most once per pass (it allocates).
 6. **Shaders**: compile every variant against URP 14 on D3D11, Vulkan and Metal (GLES 3 is unsupported anyway). The
-   `_DEPTH_AS_INPUT_ATTACHMENT*` variants are unreachable before 6000.6; make sure the Automatic stripping rules know
+   `_FULUMA_DEPTH_INPUT_ATTACHMENT*` variants (URP's `_DEPTH_AS_INPUT_ATTACHMENT*` names until 2026-12-02) are
+   unreachable before 6000.6; make sure the Automatic stripping rules know
    that, so builds don't keep them.
 
 ### Feature parity on the compatibility path

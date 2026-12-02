@@ -74,8 +74,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private const int InsidePass = 0;
 		private const int OutsidePass = 1;
 
-		private const string DepthInputKeywordName = "_DEPTH_AS_INPUT_ATTACHMENT";
-		private const string DepthInputMsaaKeywordName = "_DEPTH_AS_INPUT_ATTACHMENT_MSAA";
+		private const string DepthInputKeywordName = "_FULUMA_DEPTH_INPUT_ATTACHMENT";
+		private const string DepthInputMsaaKeywordName = "_FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA";
 		private const string DepthLowResKeywordName = "_DEPTH_LOW_RES";
 		private const string DepthNoneKeywordName = "_DEPTH_NONE";
 		private const string NearFadeKeywordName = "_FULUMA_NEAR_FADE";
