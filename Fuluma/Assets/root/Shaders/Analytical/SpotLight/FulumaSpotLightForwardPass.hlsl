@@ -78,7 +78,8 @@ void FulumaSpotProxyShape(float cosOuter, out float widenedHalfAngle, out float 
     // round cap (fitted per LOD on the CPU, see SpotLightProxyShape).
     float sinOuter = sqrt(saturate(1.0 - cosOuter * cosOuter));
     widenedHalfAngle = atan2(sinOuter, cosOuter * _FulumaSpotProxyShape.x);
-    inflation = 1.0 / cos(_FulumaSpotProxyShape.y * widenedHalfAngle);
+    // Capped by the LOD's largest face angle (.z): the linear estimate passes pi/2 for the widest cones on coarse rims.
+    inflation = 1.0 / cos(min(_FulumaSpotProxyShape.y * widenedHalfAngle, _FulumaSpotProxyShape.z));
 }
 
 float3 FulumaSpotProxyVertex(float3 proxyPosition, float range, float widenedHalfAngle, float inflation)

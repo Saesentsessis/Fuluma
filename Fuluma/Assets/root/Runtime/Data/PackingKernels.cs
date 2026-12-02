@@ -43,7 +43,7 @@ namespace Saesentsessis.Fuluma.Data
 			out PackedTransformData transform, out float4 sphere)
 		{
 			transform = placement.Pack();
-			culling.Place(placement.Position, placement.Rotation);
+			culling.Place(placement.Position, placement.UnitRotation);
 			sphere = culling.BoundingSphere();
 		}
 

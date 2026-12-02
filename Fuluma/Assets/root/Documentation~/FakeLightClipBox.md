@@ -43,7 +43,7 @@ and costs.
 | Property       | Description                                                                                                                    | Default          | Range           | Runtime change       |
 |----------------|--------------------------------------------------------------------------------------------------------------------------------|------------------|-----------------|----------------------|
 | Override Store | Light store to register the box in. Empty: the default store (`LightStore.Default`). Only lights in the same store can use it. | None             | Any Light Store | Re-registers the box |
-| Sync Transform | On: the box follows its Transform every frame (dynamic). Off: it is static and moves only when `ApplyTransform()` is called.   | Off              |                 | Re-registers the box |
+| Sync Transform | On: the box follows its Transform every frame (dynamic). Off: it is static and moves only when `ApplyTransform()` is called (in the Editor outside play mode, Scene view, Inspector and undo moves apply by themselves).   | Off              |                 | Re-registers the box |
 | Shape          | Center and size of the box in this Transform's space (rotation and scale apply).                                               | Center 0, size 1 | Any             | Immediate            |
 
 > [!IMPORTANT]

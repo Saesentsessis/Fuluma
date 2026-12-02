@@ -18,6 +18,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 	/// <item>the camera needs the depth texture and the renderer's Depth Texture Mode is "Force Prepass";</item>
 	/// <item>depth priming (Forced, or Auto off mobile; no MSAA, base camera).</item>
 	/// </list>
+	/// From Unity 6.2 the prepass draws the renderer's Prepass Layer Mask: a prepass counts only when it draws exactly the
+	/// opaque layers the camera sees, since a depth without some opaque layers (or with layers the opaque pass skips)
+	/// would let the glow through objects the opaque pass draws (or hide it behind objects it doesn't).
 	/// Prepasses other features cause (passes needing normals, or depth before the opaques) aren't visible from public API,
 	/// so they aren't detected (<see cref="LightBufferTiming.BeforeOpaques"/> is the setting for those projects). Cases this
 	/// can't judge (deferred rendering, the Scene view) answer "no prepass": the buffer is then drawn after the opaques,
@@ -60,9 +63,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			if (data.renderingMode == RenderingMode.Deferred || IsDeferredPlus(data))
 				return CompatibilityDepth.None;
 
-			// URP 14 and 17.0 build the prepass from the opaque layers; later versions may use the prepass layers. Either
-			// missing the camera answers "none".
-			if ((data.opaqueLayerMask & camera.CullingMask) == 0 || PrepassLayersMiss(data, camera))
+			// URP 14 and 17.0 build the prepass from the opaque layers; from 6.2 from the prepass layers, which must then
+			// match the opaque layers the camera sees. No visible opaque layer, or different layers, answer "none".
+			if ((data.opaqueLayerMask & camera.CullingMask) == 0 || PrepassLayersDiffer(data, camera))
 				return CompatibilityDepth.None;
 
 			var canCopyDepth = CanCopyDepth(camera.MsaaSamples);
@@ -105,10 +108,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				return false;
 #endif
 
-			// URP skips the prepass when no prepass layer is visible to the camera. Before Unity 6.2 (no prepass layer
-			// mask) the prepass draws the opaque layers.
+			// URP skips the prepass when no prepass layer is visible to the camera. A prepass whose visible layers differ
+			// from the opaque ones doesn't hold the opaques' depth: answer "no prepass" (the buffer is drawn after the
+			// opaques). Before Unity 6.2 (no prepass layer mask) the prepass draws the opaque layers.
 #if UNITY_6000_2_OR_NEWER
-			if ((data.prepassLayerMask & camera.CullingMask) == 0)
+			if (PrepassLayersDiffer(data, camera))
 				return false;
 #else
 			if ((data.opaqueLayerMask & camera.CullingMask) == 0)
@@ -177,12 +181,18 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			=> false;
 #endif
 
-		private static bool PrepassLayersMiss(UniversalRendererData data, in CameraState camera)
+#endif
+
+		/// <summary>
+		/// Whether the prepass misses the camera, or draws other layers than the opaque pass among those the camera sees
+		/// (Unity 6.2+; before it the prepass draws the opaque layers).
+		/// </summary>
+		private static bool PrepassLayersDiffer(UniversalRendererData data, in CameraState camera)
 #if UNITY_6000_2_OR_NEWER
-			=> (data.prepassLayerMask & camera.CullingMask) == 0;
+			=> (data.prepassLayerMask & camera.CullingMask) == 0
+			   || ((data.prepassLayerMask ^ data.opaqueLayerMask) & camera.CullingMask) != 0;
 #else
 			=> false;
-#endif
 #endif
 
 		/// <summary>

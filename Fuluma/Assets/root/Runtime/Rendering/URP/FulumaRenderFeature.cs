@@ -1,6 +1,7 @@
 using Saesentsessis.Fuluma.Core;
 using Saesentsessis.Fuluma.Rendering.Buffers;
 using Saesentsessis.Fuluma.Rendering.Proxy;
+using Saesentsessis.Rendering.Capabilities;
 using Unity.Mathematics;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -55,6 +56,20 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		private static float ClampFinite(float value, float min, float max, float fallback)
 			=> math.isfinite(value) ? math.clamp(value, min, max) : fallback;
+
+		// A defined value, else the default: the setters and Create never keep a value outside the enum (a cast from an
+		// int, a stale serialized value).
+
+		private static ScatteringPhase Defined(ScatteringPhase value)
+			=> (uint)value > (uint)ScatteringPhase.HenyeyGreenstein ? ScatteringPhase.Isotropic : value;
+
+		private static DistanceFalloff Defined(DistanceFalloff value)
+			=> (uint)value > (uint)DistanceFalloff.Unity ? DistanceFalloff.RangeScaled : value;
+
+		private static LampGlare Defined(LampGlare value) => (uint)value > (uint)LampGlare.Point ? LampGlare.None : value;
+
+		private static LightBufferTiming Defined(LightBufferTiming value)
+			=> (uint)value > (uint)LightBufferTiming.BeforeOpaques ? LightBufferTiming.Auto : value;
 
 		/// <summary>
 		/// A camera rendering into a depth-only texture (shadow or depth captures).
@@ -171,6 +186,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		[SerializeField, HideInInspector] private CullingBackend cullingBackend = CullingBackend.PreferGPU;
 
 		private FulumaSpotLightRenderPass _spotLightRenderPass;
+
+		/// <summary>
+		/// <see cref="GpuBufferType"/> resolved for this device by the last <see cref="Create"/> (both light passes resolve
+		/// the same setting on the same device).
+		/// </summary>
+		private GpuBufferStorage _bufferStorage;
 		private FulumaPointLightRenderPass _pointLightRenderPass;
 
 		/// <summary>
@@ -208,6 +229,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			get => fidelityFeatures;
 			set
 			{
+				// Unknown bits are dropped, as Create would.
+				value &= AllFidelityFeatures;
 				var changed = fidelityFeatures ^ value;
 				if (changed == FidelityFeatures.None)
 					return;
@@ -279,7 +302,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			get => nearPlaneFadeDistance;
 			set
 			{
-				nearPlaneFadeDistance = math.max(0.001f, value);
+				nearPlaneFadeDistance = ClampFinite(value, MinNearPlaneFadeDistance, float.MaxValue, DefaultNearPlaneFadeDistance);
 				_spotLightRenderPass?.SetNearPlaneFade(IsUsing(FidelityFeatures.NearPlaneFade), nearPlaneFadeDistance);
 				_pointLightRenderPass?.SetNearPlaneFade(IsUsing(FidelityFeatures.NearPlaneFade), nearPlaneFadeDistance);
 			}
@@ -304,7 +327,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			get => lightIntensity;
 			set
 			{
-				lightIntensity = math.max(0f, value);
+				lightIntensity = ClampFinite(value, 0f, float.MaxValue, DefaultLightIntensity);
 				_spotLightRenderPass?.SetIntensity(lightIntensity);
 				_pointLightRenderPass?.SetIntensity(lightIntensity);
 			}
@@ -318,7 +341,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			get => scatteringPhase;
 			set
 			{
-				scatteringPhase = value;
+				scatteringPhase = Defined(value);
 				ApplyScattering();
 			}
 		}
@@ -346,7 +369,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			get => distanceFalloff;
 			set
 			{
-				distanceFalloff = value;
+				distanceFalloff = Defined(value);
 				ApplyScattering();
 			}
 		}
@@ -359,7 +382,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			get => lampGlare;
 			set
 			{
-				lampGlare = value;
+				lampGlare = Defined(value);
 				ApplyScattering();
 			}
 		}
@@ -492,9 +515,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			get => lightBufferTiming;
 			set
 			{
-				lightBufferTiming = value;
+				lightBufferTiming = Defined(value);
 				if (_lightBufferPass != null)
-					_lightBufferPass.Timing = value;
+					_lightBufferPass.Timing = lightBufferTiming;
 			}
 		}
 
@@ -666,10 +689,13 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// The GPU buffer type in use on this device, from <see cref="GpuBufferType"/>; None when the pass couldn't be
-		/// created (it logs why).
+		/// The GPU buffer type in use on this device, from <see cref="GpuBufferType"/>, resolved once per
+		/// <see cref="Create"/> for every light type; None when no light pass could be created (they log why).
 		/// </summary>
-		public GpuBufferStorage ActiveGpuBufferType => _spotLightRenderPass?.BufferStorage ?? GpuBufferStorage.None;
+		public GpuBufferStorage ActiveGpuBufferType
+			=> (_spotLightRenderPass?.IsCreated ?? false) || (_pointLightRenderPass?.IsCreated ?? false)
+				? _bufferStorage
+				: GpuBufferStorage.None;
 
 		/// <summary>
 		/// Shader of the downsampled light buffer; null means the default (<c>Hidden/Fuluma/LightBuffer</c>). Changing it
@@ -922,6 +948,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					largeLightScreenSize, useSceneDepth)
 				: null;
 
+			_bufferStorage = GpuBufferTypes.Resolve(gpuBufferType, GpuCapabilities.Current);
+
 			_spotLightRenderPass = new FulumaSpotLightRenderPass(Store, shader, spotLightBufferSize, spotLightDescriptor,
 				IsUsing(FidelityFeatures.SpotLightLods), lightBuffer, useSceneDepth, clipBoxBufferSize, dynamicBufferCount,
 				gpuBufferType, pointLightBufferSize)
@@ -1052,14 +1080,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			scatteringAnisotropy = ClampFinite(scatteringAnisotropy, 0f, MaxScatteringAnisotropy, DefaultScatteringAnisotropy);
 			fidelityFeatures &= AllFidelityFeatures;
 
-			if ((uint)scatteringPhase > (uint)ScatteringPhase.HenyeyGreenstein)
-				scatteringPhase = ScatteringPhase.Isotropic;
-
-			if ((uint)distanceFalloff > (uint)DistanceFalloff.Unity)
-				distanceFalloff = DistanceFalloff.RangeScaled;
-
-			if ((uint)lampGlare > (uint)LampGlare.Point)
-				lampGlare = LampGlare.None;
+			scatteringPhase = Defined(scatteringPhase);
+			distanceFalloff = Defined(distanceFalloff);
+			lampGlare = Defined(lampGlare);
 			nearPlaneFadeDistance = ClampFinite(nearPlaneFadeDistance, MinNearPlaneFadeDistance, float.MaxValue, DefaultNearPlaneFadeDistance);
 			dynamicBufferCount = math.clamp(dynamicBufferCount, LightGpuMirror.MinimumRingLength, LightGpuMirror.MaximumRingLength);
 			maxSpotLights = math.max(1, maxSpotLights);
@@ -1078,8 +1101,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			if ((uint)lightBufferUpsample > (uint)LightBufferUpsample.Bilinear)
 				lightBufferUpsample = LightBufferUpsample.DepthAware;
 
-			if ((uint)lightBufferTiming > (uint)LightBufferTiming.BeforeOpaques)
-				lightBufferTiming = LightBufferTiming.Auto;
+			lightBufferTiming = Defined(lightBufferTiming);
 
 			if ((uint)gpuBufferType > (uint)GpuBufferType.Constant)
 				gpuBufferType = GpuBufferType.Auto;

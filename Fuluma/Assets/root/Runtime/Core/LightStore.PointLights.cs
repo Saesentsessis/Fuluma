@@ -16,17 +16,17 @@ namespace Saesentsessis.Fuluma.Core
 		/// <summary>
 		/// Number of fake point lights registered for rendering, in both pools.
 		/// </summary>
-		public int PointLightCount => _staticPointLights.Length + _dynamicPointLights.Length;
+		public int PointLightCount => StaticPointLightCount + DynamicPointLightCount;
 
 		/// <summary>
 		/// Number of static fake point lights (position set from code).
 		/// </summary>
-		public int StaticPointLightCount => _staticPointLights.Length;
+		public int StaticPointLightCount => LiveCount(_staticPointLights.Length, FakeLightType.Point, LightTransformMode.Static);
 
 		/// <summary>
 		/// Number of dynamic fake point lights (position read from a <see cref="Transform"/> every frame).
 		/// </summary>
-		public int DynamicPointLightCount => _dynamicPointLights.Length;
+		public int DynamicPointLightCount => LiveCount(_dynamicPointLights.Length, FakeLightType.Point, LightTransformMode.Dynamic);
 
 		/// <summary>
 		/// Lights the static point pool holds before it grows. 0 until the store allocates.
@@ -161,6 +161,14 @@ namespace Saesentsessis.Fuluma.Core
 			if (_allocated == false)
 				return;
 
+			// Once this frame's upload has read the store, the lights stay in the arrays until the next frame (see Remove).
+			if (DefersRemovals)
+			{
+				DeferRemovalOfAll(_staticPointLights.Allocator, FakeLightType.Point, LightTransformMode.Static);
+				DeferRemovalOfAll(_dynamicPointLights.Allocator, FakeLightType.Point, LightTransformMode.Dynamic);
+				return;
+			}
+
 			CompletePointLightJobs(LightTransformMode.Dynamic);
 
 			_staticPointLights.Clear();
@@ -176,13 +184,24 @@ namespace Saesentsessis.Fuluma.Core
 			if (TryGetPointLightIndex(handle, out _) == false)
 				return false;
 
+			if (DefersRemovals)
+				DeferRemoval(handle);
+			else
+				RemovePointLightNow(handle);
+
+			return true;
+		}
+
+		/// <summary>
+		/// Removes a live point light from its pool's lists at once (swap-back).
+		/// </summary>
+		private void RemovePointLightNow(in LightHandle handle)
+		{
 			CompletePointLightJobs(handle.Mode);
 			PointPoolOf(handle.Mode).Remove(handle.Slot, out var removedDense);
 
 			if (handle.Mode == LightTransformMode.Dynamic)
 				_dynamicPointLightTransforms.RemoveAtSwapBack(removedDense);
-
-			return true;
 		}
 
 		/// <summary>
@@ -192,7 +211,7 @@ namespace Saesentsessis.Fuluma.Core
 		{
 			denseIndex = -1;
 			return _allocated && handle.Type == FakeLightType.Point && handle.Epoch == _epoch
-			       && PointPoolOf(handle.Mode).TryGetDenseIndex(handle.Slot, out denseIndex);
+			       && PointPoolOf(handle.Mode).TryGetDenseIndex(handle.Slot, out denseIndex) && IsPendingRemoval(handle) == false;
 		}
 
 		private void AllocatePointLights()

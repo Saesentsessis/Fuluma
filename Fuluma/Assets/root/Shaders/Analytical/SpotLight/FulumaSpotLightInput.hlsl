@@ -55,7 +55,7 @@ struct FulumaSpotLight
 };
 
 // Inverse of QuaternionUtils.PackPolar / ToPolarRotation (Runtime/Utils/QuaternionUtils.cs):
-// azimuth = atan2(x, z) in [-pi, pi], elevation = asin(y) in [-pi/2, pi/2].
+// azimuth = atan2(x, z) in [-pi, pi], elevation = atan2(y, sqrt(x^2 + z^2)) in [-pi/2, pi/2], each unorm16 (rounded).
 float3 FulumaDecodePolarDirection(uint packed)
 {
     float azimuth = ((packed >> 16) / 65535.0 * 2.0 - 1.0) * PI;

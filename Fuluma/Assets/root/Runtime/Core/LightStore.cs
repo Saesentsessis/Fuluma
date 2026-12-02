@@ -7,7 +7,9 @@ using Saesentsessis.Fuluma.Core.Pools;
 using Saesentsessis.Fuluma.Data;
 using Saesentsessis.Fuluma.Rendering.Components;
 using Unity.Collections;
+using Unity.Collections.Specialized;
 using Unity.Jobs;
+using Unity.Mathematics;
 #if UNITY_6000_5_OR_NEWER
 using Unity.Scripting.LifecycleManagement;
 #endif
@@ -149,6 +151,28 @@ namespace Saesentsessis.Fuluma.Core
 		[NonSerialized] private uint _epoch;
 		[NonSerialized] private bool _allocated;
 
+		/// <summary>
+		/// Lights removed while this frame's upload had read the store (see <see cref="Remove(in LightHandle)"/>): still in
+		/// the dense arrays, dead to the API, removed by <see cref="FlushLightRemovals"/> before the next frame's upload.
+		/// </summary>
+		[NonSerialized] private NativeList<LightHandle> _pendingLightRemovals;
+
+		/// <summary>
+		/// <see cref="PendingKey"/> of every light in <see cref="_pendingLightRemovals"/>.
+		/// </summary>
+		[NonSerialized] private NativeHashSet<ulong> _pendingLightKeys;
+
+		/// <summary>
+		/// Pending removals per pool (<see cref="PendingPool"/>): static spot, dynamic spot, static point, dynamic point.
+		/// </summary>
+		[NonSerialized] private int4 _pendingLightCounts;
+
+		/// <summary>
+		/// <see cref="Time.frameCount"/> of the last frame that read the store (<see cref="BeginFrameUse"/>); -1 for none
+		/// (or forgotten by tests).
+		/// </summary>
+		[NonSerialized] private int _uploadFrame = -1;
+
 		[NonSerialized] private SpotLightPool _staticSpotLights;
 		[NonSerialized] private SpotLightPool _dynamicSpotLights;
 
@@ -224,7 +248,10 @@ namespace Saesentsessis.Fuluma.Core
 		};
 
 		/// <summary>
-		/// Removes a light of any type.
+		/// Removes a light of any type. Its handle is dead at once (<see cref="Contains(in LightHandle)"/> false, setters
+		/// refuse it) and the counts drop. Once this frame's lights have been sent to the GPU, the light stays drawn until
+		/// the next frame, like a light added then appears from the next frame: the frame's culling results and GPU copy
+		/// index the lights as they were.
 		/// </summary>
 		/// <returns>False if the handle was already dead.</returns>
 		public bool Remove(in LightHandle handle) => handle.Type switch
@@ -303,6 +330,102 @@ namespace Saesentsessis.Fuluma.Core
 			ClearClipBoxes();
 		}
 
+		/// <summary>
+		/// Called by the GPU mirror before it reads the store (every frame's upload precedes its culling): the frame's first call
+		/// carries out the removals left pending since the last frame; from then on removals wait for the next frame.
+		/// </summary>
+		internal void BeginFrameUse()
+		{
+			var frame = Time.frameCount;
+			if (_uploadFrame == frame)
+				return;
+
+			FlushLightRemovals();
+			_uploadFrame = frame;
+		}
+
+		/// <summary>
+		/// Forgets this frame's upload, so removals are immediate again and the next upload flushes (tests render many
+		/// frames within one <see cref="Time.frameCount"/>).
+		/// </summary>
+		internal void ForgetUploadFrame() => _uploadFrame = -1;
+
+		/// <summary>
+		/// Pending light removals (tests).
+		/// </summary>
+		internal int PendingLightRemovals => _allocated ? _pendingLightRemovals.Length : 0;
+
+		/// <summary>
+		/// Removes the lights whose removal was deferred (swap-back in every list, as an immediate removal does).
+		/// </summary>
+		internal void FlushLightRemovals()
+		{
+			if (_allocated == false || _pendingLightRemovals.Length == 0)
+				return;
+
+			// Their handles must pass the index lookups again for the immediate removal.
+			_pendingLightKeys.Clear();
+			_pendingLightCounts = int4.zero;
+
+			foreach (var handle in _pendingLightRemovals)
+			{
+				if (handle.Type == FakeLightType.Spot)
+					RemoveSpotLightNow(handle);
+				else
+					RemovePointLightNow(handle);
+			}
+
+			_pendingLightRemovals.Clear();
+		}
+
+		/// <summary>
+		/// Whether this frame's GPU upload has already read the store: a removal now would move lights under the frame's
+		/// culling results (light indices) and GPU copy, so it waits for the next frame.
+		/// </summary>
+		private bool DefersRemovals => _uploadFrame == Time.frameCount;
+
+		/// <summary>
+		/// Marks a live light as removed without touching the dense arrays (see <see cref="Remove(in LightHandle)"/>).
+		/// </summary>
+		private void DeferRemoval(in LightHandle handle)
+		{
+			_pendingLightRemovals.Add(handle);
+			_pendingLightKeys.Add(PendingKey(handle));
+			_pendingLightCounts[PendingPool(handle.Type, handle.Mode)]++;
+		}
+
+		private bool IsPendingRemoval(in LightHandle handle)
+			=> _pendingLightRemovals.Length != 0 && _pendingLightKeys.Contains(PendingKey(handle));
+
+		/// <summary>
+		/// Lights of one pool that are still alive (dense length minus pending removals).
+		/// </summary>
+		private int LiveCount(int denseLength, FakeLightType type, LightTransformMode mode)
+			=> _allocated ? denseLength - _pendingLightCounts[PendingPool(type, mode)] : 0;
+
+		private static ulong PendingKey(in LightHandle handle)
+			=> ((ulong)handle.Type << 40) | ((ulong)handle.Mode << 32) | (uint)handle.Slot.Index;
+
+		private static int PendingPool(FakeLightType type, LightTransformMode mode)
+			=> (type == FakeLightType.Point ? 2 : 0) + (mode == LightTransformMode.Dynamic ? 1 : 0);
+
+		/// <summary>
+		/// Defers the removal of every live light of one pool (a clear while this frame's upload has read the store).
+		/// </summary>
+		private unsafe void DeferRemovalOfAll(in UnsafeSlotAllocator allocator, FakeLightType type, LightTransformMode mode)
+		{
+			if (allocator.IsCreated == false)
+				return;
+
+			for (var dense = 0; dense < allocator.Length; dense++)
+			{
+				var meta = allocator.MetaPtr[dense];
+				var handle = new LightHandle(new StableIndexHandle(meta.ReverseId, meta.Version), _epoch, type, mode);
+				if (IsPendingRemoval(handle) == false)
+					DeferRemoval(handle);
+			}
+		}
+
 		private ref SpotLightPool PoolOf(LightTransformMode mode)
 		{
 			if (mode == LightTransformMode.Static)
@@ -327,6 +450,9 @@ namespace Saesentsessis.Fuluma.Core
 			AllocateSpotLights();
 			AllocatePointLights();
 			AllocateClipBoxes();
+			_pendingLightRemovals = new NativeList<LightHandle>(StoreAllocator);
+			_pendingLightKeys = new NativeHashSet<ulong>(16, StoreAllocator);
+			_pendingLightCounts = int4.zero;
 
 			_allocated = true;
 			_epoch = NextEpoch();
@@ -346,6 +472,9 @@ namespace Saesentsessis.Fuluma.Core
 			ReleaseSpotLights();
 			ReleasePointLights();
 			ReleaseClipBoxes();
+			_pendingLightRemovals.Dispose();
+			_pendingLightKeys.Dispose();
+			_pendingLightCounts = int4.zero;
 
 			_allocated = false;
 			_epoch = NextEpoch();

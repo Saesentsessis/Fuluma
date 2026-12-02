@@ -55,6 +55,11 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			var tanHalfX = 1f / math.abs(projection.m00);
 			var tanHalfY = 1f / math.abs(projection.m11);
 
+			// The near rectangle's farthest corner at unit depth: an off-centre projection (a VR eye, lens shift) moves the
+			// rectangle by m02 and m12, so its far corner lies beyond the centred half-extents.
+			var cornerX = (1f + math.abs(projection.m02)) * tanHalfX;
+			var cornerY = (1f + math.abs(projection.m12)) * tanHalfY;
+
 			var camera = new PointLightCullingCamera
 			{
 				SideX = new float4(left.x, right.x, bottom.x, top.x),
@@ -67,8 +72,8 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 				DepthW = new float4(near.w, far.w, near.w, far.w),
 				Position = position,
 				Orthographic = orthographic,
-				// A point at eye depth d inside the frustum is at most d * sqrt(1 + tanX^2 + tanY^2) from the camera.
-				NearPadding = 1.05f * (nearClipPlane + nearFadeDistance) * math.sqrt(1f + tanHalfX * tanHalfX + tanHalfY * tanHalfY),
+				// A point at eye depth d inside the frustum is at most d * sqrt(1 + cornerX^2 + cornerY^2) from the camera.
+				NearPadding = 1.05f * (nearClipPlane + nearFadeDistance) * math.sqrt(1f + cornerX * cornerX + cornerY * cornerY),
 				NearPlane = near - new float4(0f, 0f, 0f, nearFadeDistance)
 			};
 

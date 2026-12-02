@@ -27,7 +27,7 @@ namespace Saesentsessis.Fuluma.Data
 			return new PackedTransformData
 			{
 				Position = transform.Position,
-				PackedDirection = QuaternionUtils.PackPolar(QuaternionUtils.ToPolarRotation(transform.Rotation))
+				PackedDirection = QuaternionUtils.PackPolar(QuaternionUtils.ToPolarRotation(transform.UnitRotation))
 			};
 		}
 
@@ -36,7 +36,7 @@ namespace Saesentsessis.Fuluma.Data
 		/// </summary>
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
 		public static PackedClipBoxData Pack(this ClipBoxData box, in Placement placement)
-			=> box.Pack(float4x4.TRS(placement.Position, placement.Rotation, new float3(1f)));
+			=> box.Pack(placement.ToMatrix());
 
 		/// <summary>
 		/// Packs a box in the space of <paramref name="localToWorld"/> (any affine matrix: a <c>Transform</c>'s full
@@ -68,6 +68,19 @@ namespace Saesentsessis.Fuluma.Data
 		}
 
 		/// <summary>
+		/// The largest finite half, 65504: brighter intensities are clamped to it.
+		/// </summary>
+		public const float MaxIntensity = 65504f;
+
+		/// <summary>
+		/// An intensity as the GPU stores it: a half, clamped to [0, <see cref="MaxIntensity"/>]. Above that a half is
+		/// infinite, and the shader's 0 × ∞ turns every black color channel into NaN; a NaN intensity packs as 0 (dark).
+		/// </summary>
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public static half PackIntensity(float intensity)
+			=> (half)(math.isnan(intensity) ? 0f : math.clamp(intensity, 0f, MaxIntensity));
+
+		/// <summary>
 		/// Packs a spot light's parameters. The angles are clamped first (see
 		/// <see cref="SpotLightData.OuterAngleDegrees"/> and <see cref="SpotLightData.InnerAngleDegrees"/>); the
 		/// intensity is rounded to a half.
@@ -84,7 +97,7 @@ namespace Saesentsessis.Fuluma.Data
 				Range = data.Range,
 				CosOuter = cosines.y,
 				AngleScale = (half)(1f / math.max(1.0e-4f, cosines.x - cosines.y)),
-				Intensity = (half)data.Intensity
+				Intensity = PackIntensity(data.Intensity)
 			};
 		}
 
@@ -98,7 +111,7 @@ namespace Saesentsessis.Fuluma.Data
 			return new PackedPointLightData
 			{
 				PackedColor = Utils.ColorUtils.ToPackedRGBA(data.Color),
-				Intensity = (half)data.Intensity
+				Intensity = PackIntensity(data.Intensity)
 			};
 		}
 

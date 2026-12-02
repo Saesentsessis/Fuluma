@@ -503,6 +503,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_drawProperties = new MaterialPropertyBlock();
 			_lowResolutionDrawProperties = new MaterialPropertyBlock();
 
+			LightGpuMirror.TraceHolder(this, store);
 			_mirror = LightGpuMirror.Acquire(store, initialSpotCapacity, initialClipBoxCapacity, dynamicBufferCount,
 				constantBuffers: BufferStorage == GpuBufferStorage.Constant, initialPointCapacity: initialCapacity);
 		}
@@ -727,6 +728,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_culler = null;
 
 			_clipBoxesEnabled = false;
+			LightGpuMirror.UntraceHolder(this);
 			_mirror?.Release();
 			_mirror = null;
 

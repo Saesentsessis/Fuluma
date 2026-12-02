@@ -9,8 +9,13 @@ namespace Saesentsessis.Fuluma.Utils
 	{
 		/// <summary>
 		/// Polar angles of the rotation's +z axis: azimuth <c>atan2(x, z)</c> in [-π, π] (x) and elevation
-		/// <c>asin(y)</c> in [-π/2, π/2] (y), in radians. Roll is lost.
+		/// <c>atan2(y, sqrt(x² + z²))</c> in [-π/2, π/2] (y), in radians. Roll is lost.
 		/// </summary>
+		/// <remarks>
+		/// The elevation is <c>asin(y)</c> written with <c>atan2</c>: <c>asin</c> is ill-conditioned next to straight up
+		/// or down (|y| near 1), where float32 rounding of y moved the axis by up to 0.03°; <c>atan2</c> stays within
+		/// float32 precision everywhere.
+		/// </remarks>
 		public static float2 ToPolarRotation(in quaternion q)
 		{
 			var x = 2.0f * (q.value.x * q.value.z + q.value.w * q.value.y);
@@ -18,7 +23,7 @@ namespace Saesentsessis.Fuluma.Utils
 			var z = 1.0f - 2.0f * (math.square(q.value.x) + math.square(q.value.y));
 
 			var azimuth = math.atan2(x, z);
-			var elevation = math.asin(math.clamp(y, -1f, 1f));
+			var elevation = math.atan2(y, math.sqrt(x * x + z * z));
 			
 			return new float2(azimuth, elevation);
 		}
@@ -45,8 +50,8 @@ namespace Saesentsessis.Fuluma.Utils
 
 		/// <summary>
 		/// Packs polar angles (azimuth in x, elevation in y, radians, as from <see cref="ToPolarRotation"/>) into one
-		/// 32-bit integer: azimuth in the high 16 bits, elevation in the low 16 bits, each mapped to unorm16. The
-		/// shader decodes it in <c>FulumaDecodePolarDirection</c>.
+		/// 32-bit integer: azimuth in the high 16 bits, elevation in the low 16 bits, each mapped to unorm16 and rounded
+		/// to the nearest step (worst axis error 0.0031°). The shader decodes it in <c>FulumaDecodePolarDirection</c>.
 		/// </summary>
 		public static uint PackPolar(in float2 polarRotation)
 		{
@@ -58,7 +63,10 @@ namespace Saesentsessis.Fuluma.Utils
 			var azimuth01 = azimuthNormalized * 0.5f + 0.5f;
 			var elevation01 = elevationNormalized * 0.5f + 0.5f;
 			
-			return unchecked((uint)(azimuth01 * ushort.MaxValue) << 16 | (uint)(elevation01 * ushort.MaxValue));
+			// Round to the nearest step (truncating doubled the error).
+			var azimuth16 = (uint)math.min(azimuth01 * ushort.MaxValue + 0.5f, ushort.MaxValue);
+			var elevation16 = (uint)math.min(elevation01 * ushort.MaxValue + 0.5f, ushort.MaxValue);
+			return azimuth16 << 16 | elevation16;
 		}
 		
 		/// <summary>

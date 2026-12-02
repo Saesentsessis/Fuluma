@@ -66,7 +66,7 @@ namespace Saesentsessis.Fuluma.Core
 		/// returned job completes.</param>
 		internal unsafe JobHandle ScheduleDynamicSpotLightCopy(void* destination, JobHandle dependency = default)
 		{
-			var count = DynamicSpotLightCount;
+			var count = _dynamicSpotLights.Length; // dense: lights pending removal are still synced
 			if (count == 0)
 				return dependency;
 
@@ -145,7 +145,7 @@ namespace Saesentsessis.Fuluma.Core
 		/// returned job completes.</param>
 		internal unsafe JobHandle ScheduleDynamicPointLightCopy(void* destination, JobHandle dependency = default)
 		{
-			var count = DynamicPointLightCount;
+			var count = _dynamicPointLights.Length; // dense: lights pending removal are still synced
 			if (count == 0)
 				return dependency;
 

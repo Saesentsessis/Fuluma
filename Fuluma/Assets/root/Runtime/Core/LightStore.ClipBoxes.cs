@@ -131,7 +131,7 @@ namespace Saesentsessis.Fuluma.Core
 				_dynamicClipBoxTransforms.RemoveAtSwapBack(removedDynamicDense);
 
 			// Without lights nothing references it; a light added later starts with no boxes.
-			if (SpotLightCount + PointLightCount > 0)
+			if (_staticSpotLights.Length + _dynamicSpotLights.Length + _staticPointLights.Length + _dynamicPointLights.Length > 0)
 				_removedClipBoxes.Add(handle.Slot.Index);
 
 			return true;

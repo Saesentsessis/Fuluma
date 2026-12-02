@@ -48,6 +48,12 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 		private const float FitMargin = 1.01f;
 
 		/// <summary>
+		/// Upper bound of <see cref="SpotLightProxyShape.MaxCapAngle"/>: a cap face spanning π/2 can't be enclosed by any
+		/// inflation (its plane would pass through the light).
+		/// </summary>
+		private const double MaxCapAngleLimit = 0.4999 * math.PI_DBL;
+
+		/// <summary>
 		/// Builds the first <paramref name="maxLodCount"/> LODs of <paramref name="descriptor"/> (or of the built-in set
 		/// when it's null), at most <see cref="SpotLightProxyArrayDescriptor.MaxLodCount"/>, into one mesh.
 		/// </summary>
@@ -226,7 +232,8 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 
 		/// <summary>
 		/// Fits the cap inflation: for outer half-angles up to the clamp, the plane of every cap face must stay at least
-		/// the light's range from the light origin. Stores the worst face angle per radian of widened half-angle.
+		/// the light's range from the light origin. Stores the worst face angle per radian of widened half-angle, and the
+		/// worst face angle overall (the widest cone's, probed exactly at the clamp), which caps the linear estimate.
 		/// </summary>
 		/// <remarks>
 		/// In double precision: the smallest probes make faces ~0.009 wide next to z = 1 with face angles of ~0.0025 rad,
@@ -237,18 +244,27 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 		{
 			var cosSegment = math.cos(math.PI / rimSegments);
 			var capAnglePerWidened = 0.0;
+			var maxCapAngle = 0.0;
 
 			for (var degrees = FitStepDegrees; degrees <= SpotLightData.MaxOuterHalfAngleDegrees; degrees += FitStepDegrees)
+				Probe(degrees);
+
+			// The widest cone itself (the steps stop short of it).
+			Probe(SpotLightData.MaxOuterHalfAngleDegrees);
+
+			return new SpotLightProxyShape(cosSegment, (float)capAnglePerWidened * FitMargin,
+				(float)math.min(maxCapAngle * FitMargin, MaxCapAngleLimit));
+
+			void Probe(double degrees)
 			{
 				// SpotLightProxyShape.Evaluate's widened half-angle, in double.
-				math.sincos(math.radians((double)degrees), out var sinOuter, out var cosOuter);
+				math.sincos(math.radians(degrees), out var sinOuter, out var cosOuter);
 				var widened = math.atan2(sinOuter, cosOuter * cosSegment);
 
 				var faceAngle = LargestCapFaceAngle(vertices, indices, capIndexStart, widened);
 				capAnglePerWidened = math.max(capAnglePerWidened, faceAngle / widened);
+				maxCapAngle = math.max(maxCapAngle, faceAngle);
 			}
-
-			return new SpotLightProxyShape(cosSegment, (float)capAnglePerWidened * FitMargin);
 		}
 
 		/// <summary>

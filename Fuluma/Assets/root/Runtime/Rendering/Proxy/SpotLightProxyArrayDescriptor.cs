@@ -77,14 +77,20 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 		{
 			var count = 0;
 
+			// A missing entry adds nothing here; CopyLods rejects it.
 			for (var i = 0; i < lods.Length; i++)
-				count += lods[i].BandResolutions.Length;
+			{
+				if (lods[i] != null)
+					count += lods[i].BandResolutions.Length;
+			}
 
 			return count;
 		}
 
 		/// <summary>
-		/// Writes every LOD's band resolutions back to back, its range within them, its screen size and its quality.
+		/// Writes every LOD's band resolutions back to back, its range within them, its screen size and its quality. A
+		/// missing entry fails here with an <see cref="ArgumentException"/>, like a LOD without bands fails in the mesh
+		/// builder: the render pass then falls back to the built-in LODs (as the point light descriptor does).
 		/// </summary>
 		private unsafe void CopyLods(in SpotLightProxyArrayData data)
 		{
@@ -96,11 +102,12 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 
 			for (var i = 0; i < lods.Length; i++)
 			{
-				var source = lods[i].BandResolutions;
+				var lod = lods[i] ?? throw new ArgumentException($"Spot light proxy LOD {i} is missing.");
+				var source = lod.BandResolutions;
 
 				lodRanges[i] = new BufferRange(offset, source.Length);
-				screenSizes[i] = lods[i].ScreenSize;
-				qualities[i] = lods[i].Quality;
+				screenSizes[i] = lod.ScreenSize;
+				qualities[i] = lod.Quality;
 
 				fixed (int* sourcePtr = source)
 					UnsafeUtility.MemCpy(resolutions + offset, sourcePtr, (long)source.Length * sizeof(int));

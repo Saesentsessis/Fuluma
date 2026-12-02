@@ -40,7 +40,8 @@ For a fake light that follows an existing Unity point `Light`, use [Fake Light (
 
 > [!IMPORTANT]
 > **Static by default.** With Sync Transform off, moving the GameObject from code doesn't move the light until
-> `ApplyTransform()` is called. Edits in the Inspector and Scene view apply automatically.
+> `ApplyTransform()` is called. In the Editor outside play mode, moves made with the Scene view tools, the Inspector or
+> undo apply by themselves, like Unity's static objects can still be moved while editing.
 
 ## Scripting
 

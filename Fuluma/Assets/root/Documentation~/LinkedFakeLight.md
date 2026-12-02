@@ -49,7 +49,8 @@ The Unity Light keeps lighting surfaces, and costing, as usual. For glow without
 > Light, including switching it on or off, until `Refresh()` is called.
 
 > [!IMPORTANT]
-> **Static by default.** With Sync Transform off, moving the GameObject from code needs `ApplyTransform()`.
+> **Static by default.** With Sync Transform off, moving the GameObject from code needs `ApplyTransform()`. In the
+> Editor outside play mode, moves made with the Scene view tools, the Inspector or undo apply by themselves.
 
 ## Scripting
 

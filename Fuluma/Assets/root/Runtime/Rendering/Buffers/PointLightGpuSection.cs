@@ -29,7 +29,7 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 		}
 
 		protected override int GetCount(LightStore store, LightTransformMode mode)
-			=> mode == LightTransformMode.Static ? store.StaticPointLightCount : store.DynamicPointLightCount;
+			=> store.GetPointLights(mode).Length; // dense: lights pending removal stay drawn until the next frame
 
 		protected override NativeArray<PackedPointTransformData> GetTransforms(LightStore store, LightTransformMode mode)
 			=> store.GetPointLightTransforms(mode);

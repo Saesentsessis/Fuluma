@@ -62,6 +62,13 @@ namespace Saesentsessis.Fuluma.Editor.Components
 			else if (SceneView.lastActiveSceneView != null)
 				go.transform.position = SceneView.lastActiveSceneView.pivot;
 
+			// The components registered when they were added, at the origin; a static one doesn't follow the move above.
+			foreach (var light in go.GetComponents<FakeLightComponent>())
+				light.ApplyTransform();
+
+			foreach (var box in go.GetComponents<FakeLightClipBox>())
+				box.ApplyTransform();
+
 			Selection.activeGameObject = go;
 			return go;
 		}

@@ -55,7 +55,7 @@ namespace Saesentsessis.Fuluma.Core.Pools
 				Transforms[dense] = placement.Pack();
 
 				var culling = CullingData[dense];
-				culling.Place(placement.Position, placement.Rotation);
+				culling.Place(placement.Position, placement.UnitRotation);
 				CullingData[dense] = culling;
 				CullingSpheres[dense] = culling.BoundingSphere();
 

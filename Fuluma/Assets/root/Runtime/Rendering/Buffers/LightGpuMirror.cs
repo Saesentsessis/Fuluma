@@ -82,6 +82,64 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 		internal static int MirrorCount => Mirrors.Count;
 
 		/// <summary>
+		/// Editor only, for tests: when true, holders that call <see cref="TraceHolder"/> are recorded with the stack that
+		/// created them until they <see cref="UntraceHolder"/>, so a leaked holder can be named
+		/// (<see cref="DescribeTracedHoldersForTests"/>).
+		/// </summary>
+		internal static bool TraceHoldersForTests;
+
+		private static readonly Dictionary<object, (LightStore Store, string Stack)> TracedHolders = new();
+
+		/// <summary>
+		/// Records <paramref name="holder"/> (a pass acquiring a mirror of <paramref name="store"/>) while tracing is on.
+		/// </summary>
+		[System.Diagnostics.Conditional("UNITY_EDITOR")]
+		internal static void TraceHolder(object holder, LightStore store)
+		{
+			if (TraceHoldersForTests)
+				TracedHolders[holder] = (store, new System.Diagnostics.StackTrace(2, false).ToString());
+		}
+
+		/// <summary>
+		/// Forgets <paramref name="holder"/> (it released its mirror).
+		/// </summary>
+		[System.Diagnostics.Conditional("UNITY_EDITOR")]
+		internal static void UntraceHolder(object holder) => TracedHolders.Remove(holder);
+
+		/// <summary>
+		/// Every traced holder that hasn't released its mirror: its type, store and creation stack.
+		/// </summary>
+		internal static string DescribeTracedHoldersForTests()
+		{
+			var text = new System.Text.StringBuilder();
+			foreach (var pair in TracedHolders)
+			{
+				text.AppendLine();
+				text.Append("--- ").Append(pair.Key.GetType().Name).Append(" on ")
+					.Append(pair.Value.Store == null ? "a destroyed store" : pair.Value.Store.name).AppendLine(":");
+				text.Append(pair.Value.Stack);
+			}
+
+			return text.ToString();
+		}
+
+		/// <summary>
+		/// Every live mirror: its store's name, buffer kind and holder count (tests' diagnostics).
+		/// </summary>
+		internal static string DescribeMirrorsForTests()
+		{
+			var text = new System.Text.StringBuilder();
+			foreach (var mirror in Mirrors.Values)
+			{
+				var store = mirror._store;
+				text.Append($"[{(store == null ? "destroyed store" : store.name)}, {(mirror._constantBuffers ? "constant" : "structured")}, ");
+				text.Append($"{mirror._refCount} holder(s)] ");
+			}
+
+			return text.ToString();
+		}
+
+		/// <summary>
 		/// Returns the mirror of <paramref name="store"/>, creating it if needed. Pair with <see cref="Release"/>.
 		/// </summary>
 		/// <param name="initialCapacity">Spot light capacity hint, used only when the mirror is created; buffers grow as
@@ -141,6 +199,9 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 		{
 			foreach (var mirror in Mirrors.Values)
 			{
+				if (mirror._store != null)
+					mirror._store.ForgetUploadFrame();
+
 				mirror.CompleteUploads();
 				mirror.SpotLights.ForgetFrameGuard();
 				mirror.PointLights.ForgetFrameGuard();
@@ -316,6 +377,10 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 		{
 			using var profilerScope = FulumaProfiling.MirrorUpload.Auto();
 			var store = _store;
+
+			// The frame's first upload carries out the removals left since the last frame; later ones wait for the next.
+			if (store != null)
+				store.BeginFrameUse();
 
 			if (store == null || store.IsAllocated == false)
 			{

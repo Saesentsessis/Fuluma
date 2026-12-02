@@ -580,7 +580,9 @@ PlayerSettings:
   webGLWebAssemblyBigInt: 0
   webGLCloseOnQuit: 0
   webWasm2023: 0
-  scriptingDefineSymbols: {}
+  scriptingDefineSymbols:
+    Android: ENABLE_FULUMA_ROTATION_NORMALIZATION
+    Standalone: ENABLE_FULUMA_ROTATION_NORMALIZATION
   additionalCompilerArguments: {}
   platformArchitecture: {}
   scriptingBackend: {}

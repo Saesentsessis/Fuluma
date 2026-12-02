@@ -74,6 +74,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Spot lights with clip boxes compute the view ray's length once per pixel instead of twice (one `rsqrt` less on
   perspective cameras); unclipped spot lights compile to the same code as before.
 
+### Added
+
+- Scripting define `ENABLE_FULUMA_ROTATION_NORMALIZATION` (on by default; the first load in a project adds it to the
+  active build target's defines, Tools > Saesentsessis > Fuluma > Normalize Rotations toggles it): the store normalizes
+  every `Placement` rotation. Projects built or tested in batch mode declare it in their Player settings.
+
+### Fixed
+
+- Light removal (`Remove`, `ClearSpotLights`, `ClearPointLights`, `Clear`) while a frame is being drawn: the light was
+  removed from the store at once, so the frame's culling results (light indices) and GPU copy pointed past the end or at
+  other lights: on OpenGL ES 3 (constant buffers) the record upload read past the light list, elsewhere later cameras
+  of that frame drew some lights with another's data or a dynamic light at another's position. Once the frame's upload
+  has read the store, a removal now waits for the next frame's upload (the handle is dead and the counts drop at once;
+  the light stays drawn until then, like an added light appears from the next frame).
+- `Placement` rotations that aren't unit length (built by hand, interpolated without normalizing, read from saved data)
+  turned the light's axis and culling sphere (and a clip box placed with one) the wrong way; they are normalized when
+  written to the store (see the define above).
+- Culling with off-centre projections (a VR eye, lens shift): the near-plane padding assumed a centred frustum, so a
+  light near the camera could stay in the outside pass while the near plane cut its proxy.
+- Static fake lights and clip boxes created from GameObject > Light > Volumetric stayed at the world origin until
+  re-registered; static ones now also follow Scene view, Inspector and undo moves in the Editor outside play mode.
+- Intensities above 65504 packed to an infinite half and made NaN pixels; they are clamped (NaN packs as dark).
+- Zero-range (or NaN-range) lights counted as visible: they cost an instance and drew nothing. Culling now skips them.
+- A spot light proxy descriptor with an empty LOD entry threw from the render pass instead of falling back to the
+  built-in LODs (the point light descriptor already did).
+- The renderer feature's setters kept values `Create` corrects (infinite intensity or fade distance, undefined enum
+  values, unknown fidelity bits); they now guard their input the same way.
+- `ActiveGpuBufferType` reported None when only the spot light shader was missing, while point lights drew; the
+  feature now resolves the buffer type once for every light type.
+- Spot light proxy LODs with a 3-segment rim (like the last LOD of a new Spot Light Proxy Array Descriptor asset):
+  cones wider than about 176° (full angle) got a negative cap inflation, so the proxy turned inside out, and with an
+  orthographic camera such lights never switched to the inside pass, so their glow was cut where the near plane crossed
+  the proxy. The cap inflation is now bounded by each LOD's largest cap face angle (one more vertex shader
+  instruction), and orthographic cameras use each light's own inflation.
+- Spot light directions are packed to the nearest 16-bit step with a well-conditioned elevation: the axis was up to
+  0.03° off for lights pointing nearly straight up or down (ceiling lamps), and up to 0.006° elsewhere; now at most
+  0.0031° anywhere. The GPU layout and decoding are unchanged.
+- Light Buffer Timing Auto (Unity 6.2+): a depth prepass whose Prepass Layer Mask differs from the Opaque Layer Mask
+  (among the camera's layers) counted as a full prepass, so the buffer was drawn from a depth missing some opaques and
+  the glow showed through them. Auto now draws the buffer after the opaques in that case.
+
 ## [0.3.1] - 2026-12-01
 
 ### Changed

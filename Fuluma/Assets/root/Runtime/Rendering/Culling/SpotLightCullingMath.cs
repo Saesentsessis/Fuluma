@@ -125,7 +125,8 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		/// C# port of the old vertex-shader test: whether the camera, padded by its near-plane corners, may touch the
 		/// proxy of LOD <paramref name="lod"/>. Then front faces can be missing or clipped by the near plane, and the light
 		/// needs pass 0 (back faces, no depth test). That pass is right wherever the camera is, so it may draw with LOD0.
-		/// Conservative: the proxy radius uses the LOD's largest inflation, and borderline lights get pass 0.
+		/// Conservative: the proxy radius is the light's own inflation on that LOD (perspective first rejects with the
+		/// LOD's largest), and borderline lights get pass 0.
 		/// </summary>
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
 		public static bool CameraNearProxy(in SpotLightCullingData light, in SpotLightCullingCamera camera, int lod)
@@ -134,35 +135,47 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			var range = light.PositionRange.w;
 			var direction = light.DirectionCosOuter.xyz;
 			var cosOuter = light.DirectionCosOuter.w;
-			var proxyRadius = range * camera.MaxInflation(lod);
-
-			// Orthographic: parallel rays, so front faces cover every pixel unless the near plane clips the proxy, which
-			// lies within its radius of the apex.
-			if (camera.Orthographic)
-				return math.dot(camera.NearPlane.xyz, position) + camera.NearPlane.w < proxyRadius;
-
-			// Cheap rejection with the LOD's widest-cone inflation: most lights end here.
 			var toCamera = camera.Position - position;
 			var distanceSq = math.lengthsq(toCamera);
-			var reach = proxyRadius + camera.NearPadding;
-			if (distanceSq > reach * reach)
+
+			// Orthographic: parallel rays, so front faces cover every pixel unless the near plane clips the proxy, which
+			// lies within the proxy's radius of the apex.
+			var nearPlaneDistance = math.dot(camera.NearPlane.xyz, position) + camera.NearPlane.w;
+
+			// Cheap rejection with the LOD's widest-cone inflation: most lights end here.
+			var maxRadius = range * camera.MaxInflation(lod);
+			var reach = maxRadius + camera.NearPadding;
+			if (camera.Orthographic ? nearPlaneDistance >= maxRadius : distanceSq > reach * reach)
 				return false;
 
-			// Widened proxy cone, as FulumaSpotProxyShape computes it: tan(widened) = tan(outer) / cos(pi / n).
-			var sinOuter = math.sqrt(math.saturate(1f - cosOuter * cosOuter));
-			var tanWidened = sinOuter / (cosOuter * camera.CosSegment(lod));
-			var cosWidened = math.rsqrt(1f + tanWidened * tanWidened);
-			var sinWidened = tanWidened * cosWidened;
-
 			// The inflation the shader gives this light (coarse LODs inflate wide cones far more than narrow ones).
-			var inflation = 1f / math.cos(camera.CapAnglePerWidened(lod) * math.atan(tanWidened));
+			var inflation = LightInflation(cosOuter, camera, lod, out var tanWidened);
+			if (camera.Orthographic)
+				return nearPlaneDistance < range * inflation;
+
 			reach = range * inflation + camera.NearPadding;
 			if (distanceSq > reach * reach)
 				return false;
 
+			var cosWidened = math.rsqrt(1f + tanWidened * tanWidened);
+			var sinWidened = tanWidened * cosWidened;
+
 			// Apex pulled back so the cone grows by the padding.
 			var fromPulledApex = toCamera + direction * (camera.NearPadding / math.max(sinWidened, 1e-3f));
 			return math.dot(fromPulledApex, direction) >= math.length(fromPulledApex) * cosWidened;
+		}
+
+		/// <summary>
+		/// The cap inflation <c>FulumaSpotProxyShape</c> gives one light on LOD <paramref name="lod"/>, and the tangent of
+		/// its widened half-angle: tan(widened) = tan(outer) / cos(pi / n).
+		/// </summary>
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		private static float LightInflation(float cosOuter, in SpotLightCullingCamera camera, int lod, out float tanWidened)
+		{
+			var sinOuter = math.sqrt(math.saturate(1f - cosOuter * cosOuter));
+			tanWidened = sinOuter / (cosOuter * camera.CosSegment(lod));
+			var capAngle = math.min(camera.CapAnglePerWidened(lod) * math.atan(tanWidened), camera.MaxCapAngle(lod));
+			return 1f / math.cos(capAngle);
 		}
 
 		/// <summary>

@@ -52,7 +52,7 @@ The asset has no settings. Its inspector shows read-only readouts while the stor
 | `SetClipBoxes(light, references)` / `SetClipBoxes(light, ClipBoxSlots)`           | Sets a light's boxes, from handles or from a component's slots.                     |
 | `TryGetClipBoxes(light, output, out count)`                                       | Reads a light's boxes back.                                                         |
 | `Contains(handle)`                                                                | Whether a light or box handle is still alive in this store.                         |
-| `Remove(handle)`                                                                  | Removes a light or a box.                                                           |
+| `Remove(handle)`                                                                  | Removes a light or a box. The handle is dead at once; once the frame's lights were sent to the GPU, the light stays drawn until the next frame. |
 | `ClearSpotLights()`, `ClearClipBoxes()`, `Clear()`                                | Removes every light, every box, or both; the memory stays allocated.                |
 | `SpotLightCount`, `StaticSpotLightCount`, `DynamicSpotLightCount`, `ClipBoxCount` | Counts.                                                                             |
 | `MaxClipBoxes`, `MaxClipBoxesPerLight`                                            | 32767 boxes per store, 4 per light.                                                 |
