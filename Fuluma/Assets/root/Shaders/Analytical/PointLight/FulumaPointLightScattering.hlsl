@@ -19,6 +19,16 @@
 // (Accurate) or 3 (Fast, _FULUMA_ONE_SAMPLE). The samples carry only the phase's deviation from isotropic, so the error
 // shrinks with g: about 0.2% mean / 1% at the 99th percentile at g = 0.3 with 5 nodes, 2.4% / 6% at g = 0.6; from g = 0.8
 // every few-node rule is ~20% off (the peak is too narrow).
+//
+// Lookup table (_FULUMA_LUT, Henyey-Greenstein only; docs/dev/LookupTextures.md): Q(h, phi), the cumulative integral of
+// window^2 * phase from -90 degrees, baked on the CPU (PointLightChordTable.cs) for the feature's g, falloff and lamp. A
+// piece of the chord is Q(far) - Q(near): two bilinear fetches, whatever g is, and the closed form and the deviation
+// quadrature are not compiled. The fetches' coordinates need only the ray (h^2) and the chord end (u = tan(phi)), so the
+// fragment program issues them as early as it can and uses the values last (see FulumaPointLightGlow).
+
+#if defined(_FULUMA_LUT) && defined(_FULUMA_PHASE_HG)
+#define FULUMA_POINT_LUT
+#endif
 
 struct FulumaPointRay
 {
@@ -155,6 +165,9 @@ struct FulumaPointConstants
     float inverseRange2;
     float a;        // h^2 / range^2
     float b;        // H^2 / range^2
+#if defined(FULUMA_POINT_LUT)
+    float tableRow; // the chord table's texture row for this ray
+#endif
 };
 
 // inverseRange2: 1 / range^2 (per light, from the vertex stage).
@@ -172,13 +185,36 @@ FulumaPointConstants FulumaMakePointConstants(FulumaPointRay ray, float range2, 
     constants.inverseRange2 = inverseRange2;
     constants.a = ray.h2 * inverseRange2;
     constants.b = paddedH2 * inverseRange2;
+#if defined(FULUMA_POINT_LUT)
+    // Rows are uniform in sqrt(h / range) = a^(1/4), at texel centers.
+    constants.tableRow = sqrt(sqrt(constants.a)) * _FulumaPointChordScale.z + _FulumaPointChordScale.w;
+#endif
     return constants;
 }
+
+#if defined(FULUMA_POINT_LUT)
+// Q at the ray's t from the chord table (_FulumaPointChordTable, FulumaPointLightInput.hlsl): one fetch. tan(phi / 2) = sin / (1 + cos) with cos = rsqrt(1 + u^2), sin = u cos, from u = tan(phi). The
+// level is explicit (0), so the fetch can sit anywhere, in a branch or loop, and a compiler may hoist it freely.
+float FulumaSamplePointChordTable(FulumaPointRay ray, FulumaPointConstants constants, float t)
+{
+    float u = (t - ray.tClosest) * constants.inverseH;
+    float cosPhi = rsqrt(1.0 + u * u);
+    float tanHalf = u * cosPhi * rcp(1.0 + cosPhi);
+    float column = (0.5 * tanHalf + 0.5) * _FulumaPointChordScale.x + _FulumaPointChordScale.y;
+    return SAMPLE_TEXTURE2D_LOD(_FulumaPointChordTable, sampler_FulumaPointChordTable, float2(column, constants.tableRow), 0.0).r;
+}
+#endif
 
 // The integral of window^2 * phase dphi over the ray from t = near to t = far (near < far, both inside the sphere),
 // before the scale.
 float FulumaPointPiece(FulumaPointRay ray, FulumaPointConstants constants, float near, float far)
 {
+#if defined(FULUMA_POINT_LUT)
+    // Both fetches first, the difference when both are in.
+    float qNear = FulumaSamplePointChordTable(ray, constants, near);
+    float qFar = FulumaSamplePointChordTable(ray, constants, far);
+    return qFar - qNear;
+#else
     float u0 = (near - ray.tClosest) * constants.inverseH;
     float u1 = (far - ray.tClosest) * constants.inverseH;
 
@@ -196,6 +232,7 @@ float FulumaPointPiece(FulumaPointRay ray, FulumaPointConstants constants, float
 #endif
 
     return integral;
+#endif
 }
 
 // The glow of one light (before its radiance and FulumaPointLightScale) along the ray from t = near to t = far

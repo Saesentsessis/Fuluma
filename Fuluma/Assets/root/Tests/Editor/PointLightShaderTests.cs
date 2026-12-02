@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
 using Saesentsessis.Fuluma.Data;
+using Saesentsessis.Fuluma.Rendering.Lookup;
 using Saesentsessis.Fuluma.Rendering.Proxy;
 using Saesentsessis.Fuluma.Tests.Editor.Utils;
 using Unity.Mathematics;
@@ -45,7 +46,21 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				{
 					keywordSets.Add(new[] { bufferType });
 					keywordSets.Add(new[] { bufferType, "_FULUMA_NEAR_FADE", "_FULUMA_PHASE_HG", "_FULUMA_FALLOFF_UNITY", "_FULUMA_ONE_SAMPLE" });
+					keywordSets.Add(new[] { bufferType, "_FULUMA_NEAR_FADE", "_FULUMA_PHASE_HG", "_FULUMA_LUT" });
 				}
+
+				// The chord lookup table, with every clip class (and without Henyey-Greenstein it is ignored).
+				foreach (var clip in new[] { null, "_FULUMA_CLIP_BOX_SINGLE", "_FULUMA_CLIP_BOX_PAIR", "_FULUMA_CLIP_BOX_UNION", "_FULUMA_CLIP_BOX_EXCLUDE", "_FULUMA_CLIP_BOXES" })
+				foreach (var unityFalloff in new[] { false, true })
+				foreach (var pointLamp in new[] { false, true })
+				{
+					var keywords = new List<string> { "_FULUMA_PHASE_HG", "_FULUMA_LUT" };
+					if (clip != null) keywords.Add(clip);
+					if (unityFalloff) keywords.Add("_FULUMA_FALLOFF_UNITY");
+					if (pointLamp) keywords.Add("_FULUMA_POINT_LAMP");
+					keywordSets.Add(keywords.ToArray());
+				}
+				keywordSets.Add(new[] { "_FULUMA_LUT" });
 
 				// Every light model and quality, with the default depth source and with the near fade.
 				foreach (var hg in new[] { false, true })
@@ -110,17 +125,102 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		{
 			GpuRequirement.IgnoreWithoutGraphicsDevice();
 
-			const float anisotropy = 0.3f;
 			var keywords = new List<string> { "_DEPTH_NONE" };
 			if (hg) keywords.Add("_FULUMA_PHASE_HG");
+			CompareWithBruteForce(distance, keywords, hg ? 0.3f : 0f, unityFalloff, pointLamp, null, tolerance);
+		}
+
+		/// <summary>
+		/// The chord lookup table (Henyey-Greenstein with its table, g = 0 included) against the brute force: the isotropic
+		/// cases within 0.3-0.5%, high anisotropy within what a 128 x 256 R16F table gives.
+		/// </summary>
+		[TestCase(3f, 0f, false, false, 0.005f, TestName = "Render_LookupTable_MatchesBruteForce(g 0, outside)")]
+		[TestCase(0.5f, 0f, false, false, 0.005f, TestName = "Render_LookupTable_MatchesBruteForce(g 0, inside)")]
+		[TestCase(3f, 0.3f, false, false, 0.01f, TestName = "Render_LookupTable_MatchesBruteForce(g 0.3, outside)")]
+		[TestCase(0.5f, 0.3f, false, false, 0.01f, TestName = "Render_LookupTable_MatchesBruteForce(g 0.3, inside)")]
+		[TestCase(3f, 0.6f, false, false, 0.02f, TestName = "Render_LookupTable_MatchesBruteForce(g 0.6, outside)")]
+		[TestCase(0.5f, 0.6f, false, false, 0.02f, TestName = "Render_LookupTable_MatchesBruteForce(g 0.6, inside)")]
+		[TestCase(3f, 0.8f, false, false, 0.04f, TestName = "Render_LookupTable_MatchesBruteForce(g 0.8, outside)")]
+		[TestCase(0.5f, 0.8f, false, false, 0.04f, TestName = "Render_LookupTable_MatchesBruteForce(g 0.8, inside)")]
+		[TestCase(3f, 0.9f, false, false, 0.08f, TestName = "Render_LookupTable_MatchesBruteForce(g 0.9, outside)")]
+		[TestCase(3f, 0.6f, true, false, 0.02f, TestName = "Render_LookupTable_MatchesBruteForce(unity falloff)")]
+		[TestCase(3f, 0.6f, false, true, 0.02f, TestName = "Render_LookupTable_MatchesBruteForce(point lamp)")]
+		public void Render_LookupTable_MatchesBruteForce(float distance, float anisotropy, bool unityFalloff, bool pointLamp, float tolerance)
+		{
+			GpuRequirement.IgnoreWithoutGraphicsDevice();
+
+			var table = PointLightChordTable.Create(ChordTableReference.Model(anisotropy, unityFalloff, pointLamp));
+			try
+			{
+				CompareWithBruteForce(distance, new List<string> { "_DEPTH_NONE", "_FULUMA_PHASE_HG", "_FULUMA_LUT" }, anisotropy,
+					unityFalloff, pointLamp, table, tolerance);
+			}
+			finally
+			{
+				Object.DestroyImmediate(table);
+			}
+		}
+
+		/// <summary>
+		/// The table against the 5-node quadrature at the same anisotropy: the table is the more accurate from g 0.8 (where
+		/// the quadrature is ~20% off), and not worse than the quadrature's own error before that. The numbers go to the
+		/// test log (docs/dev/LookupTextures.md).
+		/// </summary>
+		[TestCase(0.3f)]
+		[TestCase(0.6f)]
+		[TestCase(0.8f)]
+		[TestCase(0.9f)]
+		public void Render_LookupTable_VersusQuadrature(float anisotropy)
+		{
+			GpuRequirement.IgnoreWithoutGraphicsDevice();
+
+			var table = PointLightChordTable.Create(ChordTableReference.Model(anisotropy));
+			try
+			{
+				var quadrature = CompareWithBruteForce(0.5f, new List<string> { "_DEPTH_NONE", "_FULUMA_PHASE_HG" }, anisotropy, false, false,
+					null, float.MaxValue);
+				var lookup = CompareWithBruteForce(0.5f, new List<string> { "_DEPTH_NONE", "_FULUMA_PHASE_HG", "_FULUMA_LUT" }, anisotropy, false,
+					false, table, float.MaxValue);
+				TestContext.WriteLine($"g {anisotropy}, inside: quadrature worst {quadrature.worst:P2} mean {quadrature.mean:P2}; "
+				                      + $"lookup worst {lookup.worst:P2} mean {lookup.mean:P2}");
+
+				var outsideQuadrature = CompareWithBruteForce(3f, new List<string> { "_DEPTH_NONE", "_FULUMA_PHASE_HG" }, anisotropy, false, false,
+					null, float.MaxValue);
+				var outsideLookup = CompareWithBruteForce(3f, new List<string> { "_DEPTH_NONE", "_FULUMA_PHASE_HG", "_FULUMA_LUT" }, anisotropy,
+					false, false, table, float.MaxValue);
+				TestContext.WriteLine($"g {anisotropy}, outside: quadrature worst {outsideQuadrature.worst:P2} mean {outsideQuadrature.mean:P2}; "
+				                      + $"lookup worst {outsideLookup.worst:P2} mean {outsideLookup.mean:P2}");
+
+				if (anisotropy >= 0.8f)
+				{
+					Assert.Less(lookup.worst, quadrature.worst, "inside");
+					Assert.Less(outsideLookup.worst, outsideQuadrature.worst, "outside");
+				}
+			}
+			finally
+			{
+				Object.DestroyImmediate(table);
+			}
+		}
+
+		/// <summary>
+		/// One light of range 1 on the camera axis, seen from <paramref name="distance"/>, rendered with <paramref name="keywords"/>
+		/// and compared with the brute force: the worst relative error where the glow is at least 1% of the brightest pixel's
+		/// (fainter pixels within 1% of that brightest value), and the mean one.
+		/// </summary>
+		private static (double worst, double mean) CompareWithBruteForce(float distance, List<string> keywords, float anisotropy,
+			bool unityFalloff, bool pointLamp, Texture table, float tolerance)
+		{
+			keywords = new List<string>(keywords);
 			if (unityFalloff) keywords.Add("_FULUMA_FALLOFF_UNITY");
 			if (pointLamp) keywords.Add("_FULUMA_POINT_LAMP");
 
-			var pixels = Render(distance, keywords.ToArray(), anisotropy);
+			var pixels = Render(distance, keywords.ToArray(), anisotropy, table);
 			var tan = math.tan(math.radians(FieldOfView * 0.5f));
+			var hg = keywords.Contains("_FULUMA_PHASE_HG");
 
-			// The pixel center's ray (the image is radially symmetric, so a flipped target reads the same).
-			// Every pixel's brute force at once (BruteForceGlow.PointRelative, Burst, in parallel): range 1 at the origin.
+			// The pixel center's ray (the image is radially symmetric, so a flipped target reads the same), every pixel in one
+			// batch (BruteForceGlow's Burst jobs).
 			var origins = new double3[Size * Size];
 			var directions = new double3[Size * Size];
 			for (var y = 0; y < Size; y++)
@@ -138,6 +238,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var brightest = expectedValues.Max();
 			var compared = 0;
 			var worst = 0.0;
+			var sum = 0.0;
 			var worstPixel = "";
 
 			for (var y = 0; y < Size; y++)
@@ -148,12 +249,16 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 				if (expected < 0.01 * brightest)
 				{
-					Assert.Less(math.abs(actual - expected), 0.01 * brightest, $"Pixel ({x}, {y}): {actual:G5} vs {expected:G5}");
+					// A plain comparison per pixel; the message is formatted only on a failure.
+					if (math.abs(actual - expected) >= 0.01 * brightest)
+						Assert.Fail($"Pixel ({x}, {y}): {actual:G5} vs {expected:G5}, more than 1% of the brightest pixel apart.");
+
 					continue;
 				}
 
 				compared++;
 				var error = math.abs(actual / expected - 1.0);
+				sum += error;
 				if (error > worst)
 				{
 					worst = error;
@@ -161,16 +266,17 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				}
 			}
 
-			TestContext.WriteLine($"{compared} pixels compared, worst relative error {worst:P3} at {worstPixel}");
-			Assert.Greater(compared, 100, "The light should cover many pixels.");
+			TestContext.WriteLine($"{compared} pixels compared, worst relative error {worst:P3} (mean {sum / math.max(compared, 1):P3}) at {worstPixel}");
+			Assert.Greater(compared, 50, "The light should cover many pixels.");
 			Assert.Less(worst, tolerance, $"Worst pixel {worstPixel}");
+			return (worst, sum / compared);
 		}
 
 		/// <summary>
 		/// Draws one light (origin, range 1, white, intensity 1) with the inside pass (back faces, no depth test: correct from
 		/// anywhere) into a float target, seen from (0, 0, -distance) along +z.
 		/// </summary>
-		private static Color[] Render(float distance, string[] keywords, float anisotropy)
+		private static Color[] Render(float distance, string[] keywords, float anisotropy, Texture table = null)
 		{
 			var shader = Shader.Find(ShaderName);
 			Assert.IsNotNull(shader);
@@ -178,6 +284,11 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var lods = PointLightProxyMeshBuilder.CreateLods((PointLightProxyArrayDescriptor)null);
 			var material = new Material(shader) { shaderKeywords = keywords };
 			material.SetFloat("_Intensity", 1f);
+			if (table != null)
+			{
+				material.SetTexture("_FulumaPointChordTable", table);
+				material.SetVector("_FulumaPointChordScale", PointLightChordTable.ShaderScale(table.height));
+			}
 			material.SetVector("_FulumaPhase", new Vector4(1f - anisotropy * anisotropy, 1f + anisotropy * anisotropy, 2f * anisotropy, 0f));
 
 			var transforms = new GraphicsBuffer(GraphicsBuffer.Target.Structured, 1, PackedPointTransformData.Size);

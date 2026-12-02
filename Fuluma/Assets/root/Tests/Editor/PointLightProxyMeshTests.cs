@@ -109,8 +109,11 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 						var c = (double3)(float3)vertices[indices[i + 2]];
 						var normal = math.normalize(math.cross(b - a, c - a));
 
+						// A plain comparison per triangle; the message is formatted only on a failure (as in ProxyMeshTests).
 						var distance = math.dot(normal, a);
-						Assert.Greater(distance, 0.0, $"LOD {lod}, triangle {i / 3} faces inward.");
+						if (distance <= 0.0)
+							Assert.Fail($"LOD {lod}, triangle {i / 3} faces inward.");
+
 						nearest = math.min(nearest, distance);
 					}
 

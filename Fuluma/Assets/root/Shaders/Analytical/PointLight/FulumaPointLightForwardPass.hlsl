@@ -137,10 +137,23 @@ half4 FulumaPointLightGlow(Varyings input)
     float near = max(ray.tClosest - halfChord, 0.0);
     float far = ray.tClosest + halfChord;
 
+#if defined(FULUMA_POINT_LUT) && !defined(FULUMA_CLIPPING)
+    // Lookup table: the near end doesn't depend on the scene, so its fetch is issued now and overlaps the depth read below;
+    // the far end follows once the depth is known, and the difference and the 1 / H scale come last.
+    FulumaPointConstants constants = FulumaMakePointConstants(ray, range2, inverseRange2);
+    float tableNear = FulumaSamplePointChordTable(ray, constants, near);
+#endif
+
     // Stop at the first opaque surface; a sphere behind the camera or behind the scene leaves here.
     far = min(far, FulumaSceneDistance(input.positionCS.xy, rayDirection));
+#if defined(FULUMA_POINT_LUT) && !defined(FULUMA_CLIPPING)
+    // No early return here: an empty chord (far == near) gives two equal fetches, a glow of exactly 0, and a branch would
+    // let the compiler sink the near fetch below it, next to its use (measured in the DXBC).
+    far = max(far, near);
+#else
     if (far <= near)
         return half4(0.0, 0.0, 0.0, 0.0);
+#endif
 
 #if defined(FULUMA_CLIPPING)
     // Clip boxes: rays that miss the light's region leave before the integration.
@@ -149,6 +162,8 @@ half4 FulumaPointLightGlow(Varyings input)
         return half4(0.0, 0.0, 0.0, 0.0);
 
     float scattering = FulumaPointLightScatteringInRegion(ray, range2, inverseRange2, region, near, far);
+#elif defined(FULUMA_POINT_LUT)
+    float scattering = (FulumaSamplePointChordTable(ray, constants, far) - tableNear) * constants.inverseH;
 #else
     float scattering = FulumaPointLightScattering(ray, range2, inverseRange2, near, far);
 #endif

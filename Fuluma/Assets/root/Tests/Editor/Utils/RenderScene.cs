@@ -6,6 +6,7 @@ using NUnit.Framework;
 using Saesentsessis.Fuluma.Core;
 using Saesentsessis.Fuluma.Data;
 using Saesentsessis.Fuluma.Rendering.Buffers;
+using Saesentsessis.Fuluma.Rendering.Lookup;
 using Saesentsessis.Fuluma.Rendering.Proxy;
 using Saesentsessis.Fuluma.Rendering.URP;
 using UnityEditor;
@@ -80,6 +81,10 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		private bool _pointDescriptorReplaced;
 		private PointLightProxyArrayDescriptor _previousPointDescriptor;
 		private bool _pointLodsReplaced;
+		private bool _pointLookupReplaced;
+		private bool _previousPointLookup;
+		private int _previousPointLookupRows;
+		private LookupTableBaking _previousPointLookupBaking;
 		private bool _previousPointLods;
 
 		/// <summary>
@@ -323,6 +328,24 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			}
 
 			Feature.PointLightDescriptor = descriptor;
+		}
+
+		/// <summary>
+		/// The feature's point light chord lookup table setting until <see cref="Dispose"/> (off for every test unless set).
+		/// </summary>
+		public void UsePointLightLookupTable(bool enabled, int rows = PointLightChordTable.Rows, LookupTableBaking baking = LookupTableBaking.PreferGPUCompute)
+		{
+			if (_pointLookupReplaced == false)
+			{
+				_previousPointLookupRows = Feature.PointLightLookupRows;
+				_previousPointLookupBaking = Feature.PointLightLookupBaking;
+				_previousPointLookup = Feature.UsePointLightLookupTable;
+				_pointLookupReplaced = true;
+			}
+
+			Feature.PointLightLookupRows = rows;
+			Feature.PointLightLookupBaking = baking;
+			Feature.UsePointLightLookupTable = enabled;
 		}
 
 		/// <summary>
@@ -586,6 +609,13 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 
 			if (_pointLodsReplaced)
 				Feature.UsePointLightLods = _previousPointLods;
+
+			if (_pointLookupReplaced)
+			{
+				Feature.PointLightLookupRows = _previousPointLookupRows;
+				Feature.PointLightLookupBaking = _previousPointLookupBaking;
+				Feature.UsePointLightLookupTable = _previousPointLookup;
+			}
 
 			if (_scaleReplaced)
 				Feature.LightBufferScale = _previousScale;

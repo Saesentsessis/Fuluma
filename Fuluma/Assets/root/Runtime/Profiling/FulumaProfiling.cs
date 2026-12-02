@@ -109,6 +109,23 @@ namespace Saesentsessis.Fuluma.Profiling
 		public const string PointCullingUploadName = "Fuluma.PointLights.CullingUpload";
 
 		/// <summary>
+		/// Point lights: the chord lookup table's CPU bake on the main thread: scheduling a CPU bake when a setting
+		/// changes, and at the next camera completing it (waiting for what's left of its jobs) and uploading it.
+		/// </summary>
+		public const string PointLookupBakeName = "Fuluma.PointLights.LookupBake";
+
+		/// <summary>
+		/// The chord lookup table's GPU bake pass: the compute dispatch, or the raster path's second draw (sampler, GPU
+		/// timing like <see cref="DrawName"/>).
+		/// </summary>
+		public const string PointLookupTableName = "Fuluma Bake PointLight Chord Table";
+
+		/// <summary>
+		/// The raster GPU bake's first draw: the column segments (sampler).
+		/// </summary>
+		public const string PointLookupSegmentsName = "Fuluma Bake PointLight Chord Segments";
+
+		/// <summary>
 		/// The point light draw pass: every point light at full resolution (sampler, GPU timing like
 		/// <see cref="DrawName"/>).
 		/// </summary>
@@ -137,6 +154,7 @@ namespace Saesentsessis.Fuluma.Profiling
 		internal static readonly ProfilerMarker PointMaterialBinding = new(ProfilerCategory.Render, PointMaterialBindingName);
 		internal static readonly ProfilerMarker PointCullingWait = new(ProfilerCategory.Render, PointCullingWaitName);
 		internal static readonly ProfilerMarker PointCullingUpload = new(ProfilerCategory.Render, PointCullingUploadName);
+		internal static readonly ProfilerMarker PointLookupBake = new(ProfilerCategory.Render, PointLookupBakeName);
 
 		/// <summary>
 		/// Written by the pass: lights per proxy LOD of the last culled camera (see <see cref="LastSpotLightsPerLod"/>).
@@ -178,6 +196,16 @@ namespace Saesentsessis.Fuluma.Profiling
 		/// Sampler of the point light low-resolution draw pass (see <see cref="PointDrawLowResolutionName"/>).
 		/// </summary>
 		public static ProfilingSampler PointDrawLowResolutionSampler { get; } = new(PointDrawLowResolutionName);
+
+		/// <summary>
+		/// Sampler of the chord lookup table's GPU bake (see <see cref="PointLookupTableName"/>).
+		/// </summary>
+		public static ProfilingSampler PointLookupTableSampler { get; } = new(PointLookupTableName);
+
+		/// <summary>
+		/// Sampler of the raster bake's segments draw (see <see cref="PointLookupSegmentsName"/>).
+		/// </summary>
+		public static ProfilingSampler PointLookupSegmentsSampler { get; } = new(PointLookupSegmentsName);
 
 		/// <summary>
 		/// Lights the last culled camera draws, after the cap.

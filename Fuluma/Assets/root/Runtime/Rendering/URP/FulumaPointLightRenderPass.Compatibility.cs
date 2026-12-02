@@ -4,6 +4,7 @@
 
 #if FULUMA_COMPATIBILITY_PATH
 using Saesentsessis.Fuluma.Profiling;
+using Saesentsessis.Fuluma.Rendering.Lookup;
 using Unity.Mathematics;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -22,9 +23,51 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 	internal partial class FulumaPointLightRenderPass
 	{
 		/// <summary>
+		/// The raster bake's temporary segments target.
+		/// </summary>
+		private static readonly int LookupSegmentsId = Shader.PropertyToID("_FulumaPointChordSegments");
+
+		/// <summary>
 		/// Pass data of this path's draws (not pooled: each draw executes before the next is filled).
 		/// </summary>
 		private DrawPassData _compatibilityDrawData;
+
+		/// <summary>
+		/// Before any pass of the camera executes (URP runs every enqueued pass's camera setup first, then this command
+		/// buffer): the chord table's GPU bake when it needs one, so it precedes the light buffer's early draws as well as
+		/// this pass's. Render targets set here don't disturb any pass: each binds its own when it executes.
+		/// </summary>
+		public override void OnCameraSetup(CommandBuffer cmd, ref RenderingData renderingData)
+		{
+			if (_lookupActive == false || _chordTable.Baking == LookupTableBaking.CPU)
+				return;
+
+			// Recreates a render texture that lost its content (and asks for its bake).
+			_chordTable.BeforeCamera();
+			if (_chordTable.GpuBakePending == false)
+				return;
+
+			var table = (RenderTexture)_chordTable.Table;
+			if (_chordTable.Baking == LookupTableBaking.PreferGPUCompute)
+			{
+				using (new ProfilingScope(cmd, FulumaProfiling.PointLookupTableSampler))
+					PointLightChordTableGpuBaker.BakeCompute(cmd, _chordTable.Compute, table, _chordTable.Model);
+			}
+			else
+			{
+				cmd.GetTemporaryRT(LookupSegmentsId, table.width, table.height, 0, FilterMode.Point, PointLightChordTableGpuBaker.SegmentsFormat);
+				using (new ProfilingScope(cmd, FulumaProfiling.PointLookupTableSampler))
+				{
+					PointLightChordTableGpuBaker.BakeTriangle(cmd, _chordTable.RasterMaterial, _chordTable.Properties, LookupSegmentsId,
+						table, _chordTable.Model);
+				}
+
+				cmd.ReleaseTemporaryRT(LookupSegmentsId);
+			}
+
+			// URP executes this command buffer right after the camera's setups, before its passes.
+			_chordTable.MarkGpuBaked();
+		}
 
 		/// <summary>
 		/// Draws this camera's full-resolution lights: all of them without a light buffer, the small outside ones next to a

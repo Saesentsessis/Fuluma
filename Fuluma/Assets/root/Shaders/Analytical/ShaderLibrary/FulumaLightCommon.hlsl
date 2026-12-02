@@ -4,11 +4,8 @@
 // Pieces every analytical light shares (spot and point): the light model's constants, color decoding, the phase function
 // and a cheap atan2. Needs URP's Core.hlsl before the include.
 
-// Source size as a fraction of the range: keeps 1 / d^2 finite at the lamp.
-#define FULUMA_SOURCE_RADIUS 0.02
-
-// _FULUMA_POINT_LAMP: the closest a ray's line is taken to pass by the lamp, as a fraction of the range.
-#define FULUMA_POINT_LAMP_MIN_H 1.0e-4
+// FULUMA_SOURCE_RADIUS, FULUMA_POINT_LAMP_MIN_H.
+#include "FulumaLightConstants.hlsl"
 
 float4 FulumaDecodeRGBA8(uint packed)
 {

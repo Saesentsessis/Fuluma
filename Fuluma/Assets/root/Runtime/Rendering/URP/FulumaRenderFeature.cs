@@ -1,5 +1,6 @@
 using Saesentsessis.Fuluma.Core;
 using Saesentsessis.Fuluma.Rendering.Buffers;
+using Saesentsessis.Fuluma.Rendering.Lookup;
 using Saesentsessis.Fuluma.Rendering.Proxy;
 using Saesentsessis.Rendering.Capabilities;
 using Unity.Mathematics;
@@ -150,6 +151,21 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 		[Tooltip("Hidden/Fuluma/Analytical/PointLight by default (filled in by the Editor when empty, so builds include it).")]
 		[SerializeField] private Shader pointLightShader;
+
+		[Tooltip("Prototype: draws Henyey-Greenstein point lights through a pre-integrated chord lookup table (two texture fetches per light and ray, for every anisotropy) instead of the closed form plus a few phase samples. Accurate at high anisotropy where the samples fail; ignored with isotropic scattering. The table is baked from the Scattering settings.")]
+		[SerializeField] private bool pointLightLookupTable;
+
+		[Tooltip("Rows of the lookup table; it is always twice as wide. More rows are more accurate; the table costs rows x rows x 4 bytes and a rebake whenever the scattering settings change.")]
+		[SerializeField, Range(PointLightChordTable.MinRows, PointLightChordTable.MaxRows)] private int pointLightLookupRows = PointLightChordTable.Rows;
+
+		[Tooltip("How the lookup table is baked: compute shader, a full-screen triangle (devices without compute shaders), or a CPU job. Each falls back to the next one when the device can't do it.")]
+		[SerializeField] private LookupTableBaking pointLightLookupBaking = LookupTableBaking.PreferGPUCompute;
+
+		[Tooltip("FulumaPointChordTableBake, the lookup table's compute bake (filled in by the Editor when empty, so builds include it).")]
+		[SerializeField] private ComputeShader pointLightLookupComputeShader;
+
+		[Tooltip("Hidden/Fuluma/PointChordTableBake, the lookup table's full-screen triangle bake (filled in by the Editor when empty, so builds include it).")]
+		[SerializeField] private Shader pointLightLookupRasterShader;
 
 		[Header("Clip Boxes")]
 		[Tooltip("Most pieces a clipped light's ray is integrated in. Each piece costs one more integration on the pixels that have it; past the limit, further pieces merge into the last one (the gaps between them glow). 3 covers rooms with one cut-out; 5 is exact for any 4 boxes.")]
@@ -459,6 +475,83 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					return;
 
 				pointLightDescriptor = value;
+				Create();
+			}
+		}
+
+		/// <summary>
+		/// Draws Henyey-Greenstein point lights through the pre-integrated chord lookup table
+		/// (<c>_FULUMA_LUT</c>, docs/dev/LookupTextures.md) instead of the closed form and the phase samples; isotropic
+		/// scattering ignores it. Applies immediately (the table is rebaked when the scattering settings change).
+		/// </summary>
+		public bool UsePointLightLookupTable
+		{
+			get => pointLightLookupTable;
+			set
+			{
+				pointLightLookupTable = value;
+				ApplyScattering();
+			}
+		}
+
+		/// <summary>
+		/// Rows of the point light chord lookup table (<see cref="UsePointLightLookupTable"/>); the table is always twice as
+		/// wide, so its resolution is one number. Applies immediately (the texture is recreated and rebaked).
+		/// </summary>
+		public int PointLightLookupRows
+		{
+			get => pointLightLookupRows;
+			set
+			{
+				pointLightLookupRows = PointLightChordTable.ClampRows(value);
+				ApplyScattering();
+			}
+		}
+
+		/// <summary>
+		/// How the point light lookup table is baked (<see cref="LookupTableBaking"/>). Applies immediately (the texture is
+		/// recreated and rebaked).
+		/// </summary>
+		public LookupTableBaking PointLightLookupBaking
+		{
+			get => pointLightLookupBaking;
+			set
+			{
+				pointLightLookupBaking = value;
+				ApplyScattering();
+			}
+		}
+
+		/// <summary>
+		/// The point light lookup table's compute bake (<see cref="LookupTableBaking.PreferGPUCompute"/>); null: that bake
+		/// falls back. Changing it recreates the passes.
+		/// </summary>
+		public ComputeShader PointLightLookupComputeShader
+		{
+			get => pointLightLookupComputeShader;
+			set
+			{
+				if (value == pointLightLookupComputeShader)
+					return;
+
+				pointLightLookupComputeShader = value;
+				Create();
+			}
+		}
+
+		/// <summary>
+		/// The point light lookup table's full-screen triangle bake (<see cref="LookupTableBaking.GPURaster"/>,
+		/// <c>Hidden/Fuluma/PointChordTableBake</c>); null: that bake falls back. Changing it recreates the passes.
+		/// </summary>
+		public Shader PointLightLookupRasterShader
+		{
+			get => pointLightLookupRasterShader;
+			set
+			{
+				if (value == pointLightLookupRasterShader)
+					return;
+
+				pointLightLookupRasterShader = value;
 				Create();
 			}
 		}
@@ -933,6 +1026,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private void ApplyScattering()
 		{
 			_spotLightRenderPass?.SetScattering(scatteringPhase, scatteringAnisotropy, distanceFalloff, lampGlare);
+			_pointLightRenderPass?.SetLookupTable(pointLightLookupTable, pointLightLookupRows, pointLightLookupBaking);
 			_pointLightRenderPass?.SetScattering(scatteringPhase, scatteringAnisotropy, distanceFalloff, lampGlare);
 		}
 
@@ -967,7 +1061,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			_pointLightRenderPass = new FulumaPointLightRenderPass(Store, pointShader, pointLightBufferSize, pointLightDescriptor,
 				IsUsing(FidelityFeatures.PointLightLods), lightBuffer, useSceneDepth, spotLightBufferSize, clipBoxBufferSize,
-				dynamicBufferCount, gpuBufferType)
+				dynamicBufferCount, gpuBufferType, pointLightLookupComputeShader, pointLightLookupRasterShader)
 			{
 				renderPassEvent = @event,
 				CompatibilityContext = _compatibilityContext,
@@ -1027,6 +1121,22 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			{
 				pointLightShader = Shader.Find(DefaultPointLightShaderName);
 				changed |= pointLightShader != null;
+			}
+
+			if (pointLightLookupRasterShader == null)
+			{
+				pointLightLookupRasterShader = Shader.Find(PointLightChordTableGpuBaker.ShaderName);
+				changed |= pointLightLookupRasterShader != null;
+			}
+
+			if (pointLightLookupComputeShader == null)
+			{
+				foreach (var guid in UnityEditor.AssetDatabase.FindAssets(PointLightChordTableGpuBaker.ComputeShaderName + " t:ComputeShader"))
+				{
+					pointLightLookupComputeShader = UnityEditor.AssetDatabase.LoadAssetAtPath<ComputeShader>(UnityEditor.AssetDatabase.GUIDToAssetPath(guid));
+					changed |= pointLightLookupComputeShader != null;
+					break;
+				}
 			}
 
 			if (lightBufferShader == null)
@@ -1096,6 +1206,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			maxPointLights = math.max(1, maxPointLights);
 			spotLightBufferSize = math.max(1, spotLightBufferSize);
 			pointLightBufferSize = math.max(1, pointLightBufferSize);
+			pointLightLookupRows = PointLightChordTable.ClampRows(pointLightLookupRows);
 			clipBoxPieceLimit = math.clamp(clipBoxPieceLimit, FulumaSpotLightRenderPass.MinClipBoxPieces, FulumaSpotLightRenderPass.MaxClipBoxPieces);
 			clipBoxBufferSize = math.max(1, clipBoxBufferSize);
 			lightBufferScale = LightBufferScaling.Clamp(lightBufferScale);
@@ -1112,6 +1223,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			if ((uint)gpuBufferType > (uint)GpuBufferType.Constant)
 				gpuBufferType = GpuBufferType.Auto;
+
+			if ((uint)pointLightLookupBaking > (uint)LookupTableBaking.CPU)
+				pointLightLookupBaking = LookupTableBaking.PreferGPUCompute;
 		}
 
 		/// <summary>

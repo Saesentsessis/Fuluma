@@ -6,7 +6,7 @@
 //   FulumaPointLightInput.hlsl        GPU data layouts, material constants, decoding
 //   FulumaPointLightStorage.hlsl      where a drawn light's data comes from, per GPU buffer type
 //   FulumaPointLightScattering.hlsl   in-scattering: closed form for isotropic scattering, plus a Gauss-Legendre estimate
-//                                     of Henyey-Greenstein's deviation from it
+//                                     of Henyey-Greenstein's deviation from it; or a pre-integrated chord table (_FULUMA_LUT)
 //   FulumaPointLightForwardPass.hlsl  vertex/fragment programs
 //   ../ShaderLibrary/FulumaLightCommon.hlsl  light model constants, color decoding, phase function (shared)
 //   ../ShaderLibrary/FulumaSceneDepth.hlsl   scene depth and the distance to it along a ray (shared)
@@ -23,6 +23,9 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
         [Enum(UnityEngine.Rendering.CompareFunction)] _FulumaOutsideZTest("Outside Pass Depth Test", Float) = 4
         _FulumaClipPieceLimit("Clip Box Piece Limit", Float) = 3
         _FulumaPhase("Phase Constants", Vector) = (1, 1, 0, 0)
+        // The chord table of _FULUMA_LUT (PointLightChordTable.cs); declared so material copies carry it.
+        [NoScaleOffset] _FulumaPointChordTable("Chord Table", 2D) = "black" {}
+        _FulumaPointChordScale("Chord Table Addressing", Vector) = (1, 0, 1, 0)
     }
 
     SubShader
@@ -76,6 +79,9 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
             // with Henyey-Greenstein (isotropic Fast LODs draw with the Accurate variant).
             #pragma multi_compile_local _ _FULUMA_ONE_SAMPLE
 
+            // Chord lookup table instead of the closed form and quadrature (Henyey-Greenstein only; feature setting).
+            #pragma multi_compile_local _ _FULUMA_LUT
+
             // Lights limited by clip boxes, one variant per clip class (feature setting; only while the store uses boxes).
             #pragma multi_compile_local _ _FULUMA_CLIP_BOX_SINGLE _FULUMA_CLIP_BOX_PAIR _FULUMA_CLIP_BOX_UNION _FULUMA_CLIP_BOX_EXCLUDE _FULUMA_CLIP_BOXES
 
@@ -113,6 +119,9 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
             #pragma multi_compile_local _ _FULUMA_POINT_LAMP
 
             #pragma multi_compile_local _ _FULUMA_ONE_SAMPLE
+
+            // Chord lookup table instead of the closed form and quadrature (Henyey-Greenstein only; feature setting).
+            #pragma multi_compile_local _ _FULUMA_LUT
 
             // Lights limited by clip boxes, one variant per clip class (feature setting; only while the store uses boxes).
             #pragma multi_compile_local _ _FULUMA_CLIP_BOX_SINGLE _FULUMA_CLIP_BOX_PAIR _FULUMA_CLIP_BOX_UNION _FULUMA_CLIP_BOX_EXCLUDE _FULUMA_CLIP_BOXES

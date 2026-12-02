@@ -102,6 +102,15 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			KeywordValue.Of("_FULUMA_ONE_SAMPLE", "Fast")
 		});
 
+		/// <summary>
+		/// The point light chord lookup table (Henyey-Greenstein only).
+		/// </summary>
+		public static readonly KeywordGroup PointLightLookup = new("pointLightLookup", "Point Light Lookup Table", new[]
+		{
+			KeywordValue.None("Closed form and samples"),
+			KeywordValue.Of("_FULUMA_LUT", "Lookup table")
+		});
+
 		public static readonly KeywordGroup Upsample = new("upsample", "Light Buffer Upsample", new[]
 		{
 			KeywordValue.None("Bilinear"),
@@ -125,7 +134,8 @@ namespace Saesentsessis.Fuluma.Editor.Build
 
 		public static readonly ShaderKeywordSchema PointLight = new("pointLight", PointLightShaderName, "Point Light Shader", new[]
 		{
-			DepthSource, NearPlaneFade, ClipClass, ScatteringPhase, DistanceFalloff, LampGlare, GpuBufferType, PointLightQuality
+			DepthSource, NearPlaneFade, ClipClass, ScatteringPhase, DistanceFalloff, LampGlare, GpuBufferType, PointLightQuality,
+			PointLightLookup
 		});
 
 		public static readonly ShaderKeywordSchema LightBuffer = new("lightBuffer", LightBufferShaderName, "Light Buffer Shader", new[]

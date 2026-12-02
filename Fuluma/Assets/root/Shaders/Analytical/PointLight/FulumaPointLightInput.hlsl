@@ -34,7 +34,15 @@ CBUFFER_START(UnityPerMaterial)
     float _FulumaNearFadeDistance;  // _FULUMA_NEAR_FADE: eye-depth distance past the near plane over which the glow fades in
     float _FulumaClipPieceLimit;    // _FULUMA_CLIP_BOXES: most pieces of a ray integrated (3 to 5), the rest merge
     float4 _FulumaPhase;            // _FULUMA_PHASE_HG: (a, b, m) of the phase function, see FulumaPhaseHG
+    float4 _FulumaPointChordScale;  // _FULUMA_LUT: the chord table's addressing, see PointLightChordTable.ShaderScale
 CBUFFER_END
+
+#if defined(_FULUMA_LUT)
+// The chord table Q(h, phi) (PointLightChordTable.cs): rows = sqrt(h / range), columns = tan(phi / 2), any size (addressed
+// through _FulumaPointChordScale). Bilinear and clamped by the texture's own sampler state.
+TEXTURE2D(_FulumaPointChordTable);
+SAMPLER(sampler_FulumaPointChordTable);
+#endif
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Decoded light

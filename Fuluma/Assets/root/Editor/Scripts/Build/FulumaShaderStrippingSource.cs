@@ -78,6 +78,10 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			pattern = schema.WithValues(pattern, FulumaShaderKeywords.GpuBufferType,
 				KeywordValues(ReachableVariants(feature, context)));
 			pattern = schema.WithValues(pattern, FulumaShaderKeywords.PointLightQuality, PointQualities(feature));
+
+			// The lookup table draws only with Henyey-Greenstein scattering (and then only Accurate LODs, see PointQualities).
+			pattern = schema.WithValue(pattern, FulumaShaderKeywords.PointLightLookup,
+				feature.UsePointLightLookupTable && feature.ScatteringPhase == ScatteringPhase.HenyeyGreenstein ? 1 : 0);
 			return pattern;
 		}
 
@@ -90,7 +94,8 @@ namespace Saesentsessis.Fuluma.Editor.Build
 		internal static ulong PointQualities(FulumaRenderFeature feature)
 		{
 			var descriptor = feature.PointLightDescriptor;
-			if (descriptor == null || descriptor.LodCount == 0 || feature.ScatteringPhase != ScatteringPhase.HenyeyGreenstein)
+			if (descriptor == null || descriptor.LodCount == 0 || feature.ScatteringPhase != ScatteringPhase.HenyeyGreenstein
+			    || feature.UsePointLightLookupTable)
 				return 1UL << FulumaShaderKeywords.QualityAccurate;
 
 			var lods = descriptor.Lods;

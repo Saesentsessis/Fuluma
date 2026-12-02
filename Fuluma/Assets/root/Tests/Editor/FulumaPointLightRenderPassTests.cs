@@ -4,6 +4,7 @@ using Saesentsessis.Fuluma.Core;
 using Saesentsessis.Fuluma.Data;
 using Saesentsessis.Fuluma.Rendering.Buffers;
 using Saesentsessis.Fuluma.Rendering.Culling;
+using Saesentsessis.Fuluma.Rendering.Lookup;
 using Saesentsessis.Fuluma.Rendering.Proxy;
 using Saesentsessis.Fuluma.Rendering.URP;
 using Saesentsessis.Fuluma.Tests.Editor.Utils;
@@ -33,8 +34,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		private int CountMaterials() => Resources.FindObjectsOfTypeAll<Material>().Count(m => m.shader == _shader);
 
 		/// <summary>
-		/// One white point light seen from the origin along +z, against the brute force (<see cref="BruteForceGlow"/>) on a grid of
-		/// pixels: the
+		/// One white point light seen from the origin along +z, against <see cref="BruteForceGlow"/>
+		/// on a grid of pixels: the
 		/// worst relative error where the glow is at least 2% of the brightest compared pixel, fainter pixels within 1% of it.
 		/// </summary>
 		private static void CompareWithBruteForce(Vector3 lightPosition, float tolerance, float anisotropy = 0f,
@@ -42,7 +43,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			PointLightProxyArrayDescriptor descriptor = null, System.Action<FulumaPointLightRenderPass> afterLitRender = null,
 			GpuBufferType? bufferType = null, bool smallConstantWindow = false, string clipBoxSetup = null,
 			int clipBoxPieceLimit = FulumaSpotLightRenderPass.MinClipBoxPieces, float orthographicSize = 0f,
-			bool forceGeneralClipVariant = false, float range = 4f, float totalTolerance = 0.01f, int msaaSamples = 1)
+			bool forceGeneralClipVariant = false, float range = 4f, float totalTolerance = 0.01f, int msaaSamples = 1,
+			bool lookupTable = false, int lookupRows = PointLightChordTable.Rows,
+			LookupTableBaking lookupBaking = LookupTableBaking.PreferGPUCompute)
 		{
 			using var scene = new RenderScene(msaaSamples, Size);
 			if (orthographicSize > 0f)
@@ -53,8 +56,10 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			if (bufferType.HasValue)
 				scene.UseGpuBufferType(bufferType.Value, smallConstantWindow);
 
-			var phase = anisotropy > 0f ? ScatteringPhase.HenyeyGreenstein : ScatteringPhase.Isotropic;
+			var phase = anisotropy > 0f || lookupTable ? ScatteringPhase.HenyeyGreenstein : ScatteringPhase.Isotropic;
 			scene.UseScattering(phase, anisotropy, falloff, glare);
+			if (lookupTable)
+				scene.UsePointLightLookupTable(true, lookupRows, lookupBaking);
 			if (descriptor != null)
 			{
 				scene.UsePointLightLods(true);
@@ -84,22 +89,22 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var glow = scene.RenderLightContribution(() => afterLitRender?.Invoke(scene.Feature.PointLightRenderPass));
 			scene.Feature.ForceGeneralClipVariant = false;
 
-			// The compared pixels only, all at once (Burst, in parallel).
+			// The compared pixels only, every ray in one batch (BruteForceGlow's Burst jobs).
 			var rays = new System.Collections.Generic.List<Ray>();
 			for (var y = 1; y < Size; y += 3)
 			for (var x = 1; x < Size; x += 3)
 				rays.Add(scene.PixelRay(x, y));
 
 			var light = new BruteForceGlow.PointLight(lightPosition, data.Range,
-				phase == ScatteringPhase.HenyeyGreenstein ? scene.Feature.ScatteringAnisotropy : 0.0, falloff == DistanceFalloff.Unity,
-				glare == LampGlare.Point);
+				phase == ScatteringPhase.HenyeyGreenstein ? scene.Feature.ScatteringAnisotropy : 0.0,
+				falloff == DistanceFalloff.Unity, glare == LampGlare.Point);
 			var integrals = BruteForceGlow.Point(rays, light, region);
 
 			var expected = new double[Size * Size];
-			var rayIndex = 0;
+			var ray = 0;
 			for (var y = 1; y < Size; y += 3)
 			for (var x = 1; x < Size; x += 3)
-				expected[y * Size + x] = integrals[rayIndex++];
+				expected[y * Size + x] = integrals[ray++];
 
 			var brightest = expected.Max();
 			Assert.Greater(brightest, 0.0, "The light should be in view.");
@@ -117,7 +122,10 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				expectedTotal += reference;
 				if (reference < 0.02 * brightest)
 				{
-					Assert.Less(math.abs(rendered - reference), 0.01 * brightest, $"Pixel ({x}, {y}): {rendered:G5} vs {reference:G5}");
+					// A plain comparison per pixel; the message is formatted only on a failure.
+					if (math.abs(rendered - reference) >= 0.01 * brightest)
+						Assert.Fail($"Pixel ({x}, {y}): {rendered:G5} vs {reference:G5}, more than 1% of the brightest pixel apart.");
+
 					continue;
 				}
 
@@ -379,6 +387,163 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			}
 		}
 
+		// ---------- Chord lookup table (_FULUMA_LUT) ----------
+
+		// Henyey-Greenstein through the pre-integrated chord table (g 0 included: the table is then the plain window integral),
+		// every LOD drawing with the Accurate variant. Accuracy of the table itself: PointLightChordTableTests.
+		[TestCase(0f, 0f, 7f, 0f, 0.01f, TestName = "Render_LookupTable_MatchesBruteForce(g 0, outside)")]
+		[TestCase(0.5f, -0.3f, 1.5f, 0f, 0.01f, TestName = "Render_LookupTable_MatchesBruteForce(g 0, camera inside)")]
+		[TestCase(0f, 0f, 7f, 0.3f, 0.02f, TestName = "Render_LookupTable_MatchesBruteForce(g 0.3, outside)")]
+		[TestCase(0.5f, -0.3f, 1.5f, 0.3f, 0.02f, TestName = "Render_LookupTable_MatchesBruteForce(g 0.3, camera inside)")]
+		[TestCase(1.5f, -0.5f, 9f, 0.6f, 0.03f, TestName = "Render_LookupTable_MatchesBruteForce(g 0.6, off axis)")]
+		[TestCase(0.5f, -0.3f, 1.5f, 0.8f, 0.05f, TestName = "Render_LookupTable_MatchesBruteForce(g 0.8, camera inside)")]
+		[TestCase(0f, 0f, 7f, 0.9f, 0.1f, TestName = "Render_LookupTable_MatchesBruteForce(g 0.9, outside)")]
+		public void Render_LookupTable_MatchesBruteForce(float x, float y, float z, float anisotropy, float tolerance)
+		{
+			var lookup = false;
+			var quality = LightQuality.Fast;
+			CompareWithBruteForce(new Vector3(x, y, z), tolerance, anisotropy: anisotropy, lookupTable: true, totalTolerance: tolerance,
+				afterLitRender: pass =>
+				{
+					lookup = pass.UsesLookupTable && pass.StaticMaterial(LightQuality.Accurate, 0).IsKeywordEnabled("_FULUMA_LUT");
+					quality = pass.LodQuality(0);
+				});
+
+			Assert.IsTrue(lookup, "The draws should use the lookup variant.");
+			Assert.AreEqual(LightQuality.Accurate, quality);
+		}
+
+		// The resolution is one number, rows; the table is twice as wide (also for odd and tiny sizes). The finer, the closer to
+		// the brute force; accuracy by size: docs/dev/LookupTextures.md.
+		[TestCase(16, 0.15f)]
+		[TestCase(50, 0.03f)]
+		[TestCase(64, 0.03f)]
+		[TestCase(256, 0.02f)]
+		[TestCase(512, 0.02f)]
+		public void Render_LookupTable_CustomResolution(int rows, float tolerance)
+		{
+			// Read inside the callback: the pass (and its table) is rebuilt when the scene is disposed.
+			var size = Vector2Int.zero;
+			CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance, anisotropy: 0.8f, lookupTable: true, lookupRows: rows,
+				totalTolerance: tolerance, afterLitRender: pass => size = pass.ChordTable != null ? new Vector2Int(pass.ChordTable.width, pass.ChordTable.height) : size);
+
+			Assert.AreEqual(new Vector2Int(2 * rows, rows), size);
+		}
+
+		// Each baking type draws the same picture within the table's own accuracy, and reports what really baked it (the device
+		// here has compute shaders and float render targets, so nothing falls back).
+		[TestCase(LookupTableBaking.PreferGPUCompute)]
+		[TestCase(LookupTableBaking.GPURaster)]
+		[TestCase(LookupTableBaking.CPU)]
+		public void Render_LookupTable_Baking_MatchesBruteForce(LookupTableBaking baking)
+		{
+			var used = LookupTableBaking.CPU;
+			var texture = "";
+			CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.03f, anisotropy: 0.8f, lookupTable: true, lookupBaking: baking,
+				totalTolerance: 0.03f, afterLitRender: pass =>
+				{
+					used = pass.LookupBaking;
+					texture = pass.ChordTable.GetType().Name;
+				});
+
+			Assert.AreEqual(baking, used);
+			Assert.AreEqual(baking == LookupTableBaking.CPU ? "Texture2D" : "RenderTexture", texture);
+		}
+
+		// Switching the baking type, the rows and the model recreates / rebakes the table without a pass rebuild; the draws
+		// stay right.
+		[Test]
+		public void Render_LookupTable_SwitchingBakingAndRows_KeepsDrawing()
+		{
+			using var scene = new RenderScene(1, Size);
+			scene.SetCamera(Vector3.zero, Vector3.forward);
+			scene.UseScattering(ScatteringPhase.HenyeyGreenstein, 0.6f, DistanceFalloff.RangeScaled, LampGlare.None);
+			scene.UsePointLightLookupTable(true, 128, LookupTableBaking.CPU);
+			scene.AddPointLight(new Vector3(0f, 0f, 7f), RenderScene.DefaultTestPointLight());
+
+			var reference = Total(scene.RenderLightContribution());
+			Assert.Greater(reference, 0.0);
+
+			foreach (var baking in new[] { LookupTableBaking.GPURaster, LookupTableBaking.PreferGPUCompute, LookupTableBaking.CPU })
+			foreach (var rows in new[] { 128, 64 })
+			{
+				scene.Feature.PointLightLookupBaking = baking;
+				scene.Feature.PointLightLookupRows = rows;
+				scene.Feature.ScatteringAnisotropy = 0.6f;
+				var total = Total(scene.RenderLightContribution());
+				Assert.AreEqual(reference, total, reference * 0.01, $"{baking}, {rows} rows");
+			}
+
+			// A new model rebakes (GPU too): a different g changes the picture.
+			scene.Feature.PointLightLookupBaking = LookupTableBaking.PreferGPUCompute;
+			scene.Feature.ScatteringAnisotropy = 0.9f;
+			Assert.Greater(math.abs(Total(scene.RenderLightContribution()) - reference), reference * 0.05, "g 0.9 should change the picture.");
+		}
+
+		[Test]
+		public void Render_LookupTable_Resolution_IsClamped()
+		{
+			using var scene = new RenderScene(1, Size);
+			scene.SetCamera(Vector3.zero, Vector3.forward);
+			scene.UseScattering(ScatteringPhase.HenyeyGreenstein, 0.6f, DistanceFalloff.RangeScaled, LampGlare.None);
+			scene.UsePointLightLookupTable(true, 100000);
+			scene.AddPointLight(new Vector3(0f, 0f, 7f), RenderScene.DefaultTestPointLight());
+
+			var size = Vector2Int.zero;
+			scene.RenderLightContribution(() => size = new Vector2Int(scene.Feature.PointLightRenderPass.ChordTable.width, scene.Feature.PointLightRenderPass.ChordTable.height));
+			Assert.AreEqual(new Vector2Int(1024, 512), size);
+
+			scene.Feature.PointLightLookupRows = 1;
+			scene.RenderLightContribution(() => size = new Vector2Int(scene.Feature.PointLightRenderPass.ChordTable.width, scene.Feature.PointLightRenderPass.ChordTable.height));
+			Assert.AreEqual(new Vector2Int(16, 8), size);
+		}
+
+		[Test]
+		public void Render_LookupTable_FollowsTheScatteringSettings()
+		{
+			CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.03f, anisotropy: 0.6f, falloff: DistanceFalloff.Unity,
+				lookupTable: true, totalTolerance: 0.03f);
+			CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.03f, anisotropy: 0.6f, glare: LampGlare.Point,
+				lookupTable: true, totalTolerance: 0.03f);
+		}
+
+		// Isotropic scattering ignores the setting: the closed form draws, without the keyword.
+		[Test]
+		public void Render_LookupTable_IsIgnoredWithIsotropicScattering()
+		{
+			using var scene = new RenderScene(1, Size);
+			scene.SetCamera(Vector3.zero, Vector3.forward);
+			scene.UsePointLightLookupTable(true);
+			scene.AddPointLight(new Vector3(0f, 0f, 7f), RenderScene.DefaultTestPointLight());
+
+			var lookup = true;
+			scene.RenderLightContribution(() => lookup = scene.Feature.PointLightRenderPass.UsesLookupTable);
+			Assert.IsFalse(lookup);
+		}
+
+		// Clip pieces are two fetches each: one class per integration path (loops over two and three pieces, the general walk).
+		[TestCase("KeepLowerPart")]
+		[TestCase("KeepMinusCutOut")]
+		[TestCase("TwoRoomsApart")]
+		[TestCase("TwoCutOuts")]
+		[TestCase("RoomTwoPillars")]
+		[TestCase("FourPiecesExact", 5)]
+		public void Render_LookupTable_ClipBoxes_MatchBruteForce(string setup, int pieceLimit = FulumaSpotLightRenderPass.MinClipBoxPieces)
+		{
+			var clipped = false;
+			CompareWithBruteForce(new Vector3(0f, 0.3f, 6f), tolerance: 0.04f, range: 3f, clipBoxSetup: setup, anisotropy: 0.6f,
+				clipBoxPieceLimit: pieceLimit, lookupTable: true, totalTolerance: 0.03f,
+				afterLitRender: pass => clipped = pass.LastRecordedClipBoxes);
+			Assert.IsTrue(clipped, "The clip box variants should have drawn the light.");
+		}
+
+		[Test]
+		public void Render_LookupTable_ConstantBuffers_MatchBruteForce()
+		{
+			CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.03f, anisotropy: 0.6f, bufferType: GpuBufferType.Constant,
+				lookupTable: true, totalTolerance: 0.03f);
+		}
+
 		// Isotropic scattering is exact either way, so Fast LODs draw with the Accurate variant: no Fast material.
 		[Test]
 		public void Render_FastLod_Isotropic_DrawsWithTheAccurateVariant()
@@ -453,7 +618,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			for (var x = 0; x < Size; x++)
 			{
 				var expected = structured.Pixel(x, y).g;
-				Assert.AreEqual(expected, constant.Pixel(x, y).g, 1e-3f + 0.002f * expected, $"Pixel ({x}, {y})");
+				// A plain comparison per pixel; the assertion (and its message) only on a mismatch.
+				if (math.abs(constant.Pixel(x, y).g - expected) > 1e-3f + 0.002f * expected)
+					Assert.AreEqual(expected, constant.Pixel(x, y).g, 1e-3f + 0.002f * expected, $"Pixel ({x}, {y})");
 			}
 		}
 
@@ -814,7 +981,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			for (var x = 0; x < Size; x++)
 			{
 				var e = expected.Pixel(x, y).g;
-				Assert.AreEqual(e, actual.Pixel(x, y).g, 1e-3f + relative * e, $"Pixel ({x}, {y})");
+				// A plain comparison per pixel; the assertion (and its message) only on a mismatch.
+				if (math.abs(actual.Pixel(x, y).g - e) > 1e-3f + relative * e)
+					Assert.AreEqual(e, actual.Pixel(x, y).g, 1e-3f + relative * e, $"Pixel ({x}, {y})");
 			}
 		}
 
@@ -829,9 +998,13 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			scene.UseDynamicLights(true);
 			var dynamicGlow = scene.RenderLightContribution();
 
+			// A plain comparison per pixel; the assertion (and its message) only on a mismatch.
 			for (var y = 0; y < Size; y++)
 			for (var x = 0; x < Size; x++)
-				Assert.AreEqual(staticGlow.Pixel(x, y).g, dynamicGlow.Pixel(x, y).g, 1e-3f, $"Pixel ({x}, {y})");
+			{
+				if (math.abs(dynamicGlow.Pixel(x, y).g - staticGlow.Pixel(x, y).g) > 1e-3f)
+					Assert.AreEqual(staticGlow.Pixel(x, y).g, dynamicGlow.Pixel(x, y).g, 1e-3f, $"Pixel ({x}, {y})");
+			}
 		}
 
 		// Spot and point lights draw from separate passes into the same targets: together, the sum of each alone. Through
@@ -869,7 +1042,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			for (var x = 0; x < Size; x++)
 			{
 				var expected = spotOnly.Pixel(x, y).g + pointOnly.Pixel(x, y).g;
-				Assert.AreEqual(expected, both.Pixel(x, y).g, 1e-3f + relative * expected, $"Pixel ({x}, {y})");
+				// A plain comparison per pixel; the assertion (and its message) only on a mismatch.
+				if (math.abs(both.Pixel(x, y).g - expected) > 1e-3f + relative * expected)
+					Assert.AreEqual(expected, both.Pixel(x, y).g, 1e-3f + relative * expected, $"Pixel ({x}, {y})");
 			}
 		}
 

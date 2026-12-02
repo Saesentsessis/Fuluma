@@ -4,6 +4,7 @@
 
 #if FULUMA_RENDER_GRAPH
 using Saesentsessis.Fuluma.Profiling;
+using Saesentsessis.Fuluma.Rendering.Lookup;
 using Unity.Mathematics;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -18,6 +19,13 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 	/// </summary>
 	internal partial class FulumaPointLightRenderPass
 	{
+		/// <summary>
+		/// The chord table imported into the camera's graph while the draws read it (lookup table with a GPU bake), else
+		/// null: the draws declare it read, so the graph orders them after its bake and inserts the barrier a compute write
+		/// needs.
+		/// </summary>
+		private TextureHandle _lookupTexture;
+
 		private static void ExecutePass(RasterPassData data, RasterGraphContext context)
 		{
 			// Textures resolve only while the graph executes.
@@ -98,6 +106,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			}
 
 			builder.AllowGlobalStateModification(false);
+			if (_lookupTexture.IsValid())
+				builder.UseTexture(_lookupTexture);
 
 			FillPassData(data, lowResolution: true, frameData.Get<UniversalCameraData>().camera,
 				SplitsLargeLights ? DrawSet.Large : DrawSet.All);
@@ -107,6 +117,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 		private bool TryPrepareCamera(RenderGraph renderGraph, UniversalResourceData resources, UniversalCameraData cameraData)
 		{
+			_lookupTexture = TextureHandle.nullHandle;
 			if (TryBeginPreparingCamera(out var culledCamera) == false)
 				return false;
 
@@ -124,7 +135,81 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			FinishPreparingCamera(msaaSamples, cameraData.camera, culledCamera, cameraData.GetViewMatrix(),
 				cameraData.GetProjectionMatrix(), cameraData.worldSpaceCameraPos);
+			RecordLookupBake(renderGraph);
 			return true;
+		}
+
+		/// <summary>
+		/// Imports the GPU-baked chord table into this camera's graph and, when it needs a bake, records it first: one
+		/// compute pass, or two raster passes (segments into a transient float target, then the table). Recorded before any
+		/// draw of the camera, run once (the pass that runs it clears <see cref="PointLightChordTableHolder.GpuBakePending"/>;
+		/// cameras record and execute one after another).
+		/// </summary>
+		private void RecordLookupBake(RenderGraph renderGraph)
+		{
+			if (_lookupActive == false || _chordTable.Baking == LookupTableBaking.CPU)
+				return;
+
+			_lookupTexture = renderGraph.ImportTexture(_chordTable.Handle);
+			if (_chordTable.GpuBakePending == false)
+				return;
+
+			if (_chordTable.Baking == LookupTableBaking.PreferGPUCompute)
+			{
+				using var builder = renderGraph.AddComputePass(FulumaProfiling.PointLookupTableName, out LookupComputePassData data,
+					FulumaProfiling.PointLookupTableSampler);
+				builder.UseTexture(_lookupTexture, AccessFlags.Write);
+				builder.AllowPassCulling(false);
+				data.Holder = _chordTable;
+				data.Table = _lookupTexture;
+				builder.SetRenderFunc(static (LookupComputePassData pData, ComputeGraphContext context) =>
+				{
+					var holder = pData.Holder;
+					PointLightChordTableGpuBaker.BakeCompute(context.cmd, holder.Compute, pData.Table, holder.Rows, holder.Model);
+					holder.MarkGpuBaked();
+				});
+				return;
+			}
+
+			var segments = renderGraph.CreateTexture(new TextureDesc(_chordTable.Table.width, _chordTable.Table.height)
+			{
+				colorFormat = PointLightChordTableGpuBaker.SegmentsFormat,
+				filterMode = FilterMode.Point,
+				clearBuffer = false,
+				name = "Fuluma Point Light Chord Segments"
+			});
+
+			using (var builder = renderGraph.AddRasterRenderPass(FulumaProfiling.PointLookupSegmentsName, out LookupRasterPassData data,
+				       FulumaProfiling.PointLookupSegmentsSampler))
+			{
+				builder.SetRenderAttachment(segments, 0, AccessFlags.WriteAll);
+				builder.AllowPassCulling(false);
+				data.Holder = _chordTable;
+				data.Segments = TextureHandle.nullHandle;
+				builder.SetRenderFunc(static (LookupRasterPassData pData, RasterGraphContext context) =>
+				{
+					var holder = pData.Holder;
+					PointLightChordTableGpuBaker.DrawSegments(context.cmd, holder.RasterMaterial, holder.Properties, holder.Rows, holder.Model);
+				});
+			}
+
+			using (var builder = renderGraph.AddRasterRenderPass(FulumaProfiling.PointLookupTableName, out LookupRasterPassData data,
+				       FulumaProfiling.PointLookupTableSampler))
+			{
+				builder.UseTexture(segments);
+				builder.SetRenderAttachment(_lookupTexture, 0, AccessFlags.WriteAll);
+				builder.AllowPassCulling(false);
+				data.Holder = _chordTable;
+				data.Segments = segments;
+				builder.SetRenderFunc(static (LookupRasterPassData pData, RasterGraphContext context) =>
+				{
+					var holder = pData.Holder;
+					RTHandle segmentsHandle = pData.Segments;
+					PointLightChordTableGpuBaker.DrawCumulative(context.cmd, holder.RasterMaterial, holder.Properties, segmentsHandle,
+						holder.Rows, holder.Model);
+					holder.MarkGpuBaked();
+				});
+			}
 		}
 
 		private void RecordFullResolutionPass(RenderGraph renderGraph, UniversalResourceData resources, Camera camera,
@@ -136,6 +221,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			builder.SetRenderAttachment(resources.activeColorTexture, 0);
 			BindSceneDepth(builder, resources);
 			builder.AllowGlobalStateModification(false);
+			if (_lookupTexture.IsValid())
+				builder.UseTexture(_lookupTexture);
 
 			FillPassData(data, lowResolution: false, camera, drawSet);
 			data.LowResDepth = TextureHandle.nullHandle;
@@ -176,6 +263,28 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			public void DrawMeshInstancedProcedural(Mesh mesh, int submesh, Material material, int shaderPass, int count,
 				MaterialPropertyBlock properties)
 				=> _cmd.DrawMeshInstancedProcedural(mesh, submesh, material, shaderPass, count, properties);
+		}
+
+		/// <summary>
+		/// The chord table's compute bake (RenderGraph pools pass data: every field is set when a pass is recorded).
+		/// </summary>
+		private class LookupComputePassData
+		{
+			public PointLightChordTableHolder Holder;
+			public TextureHandle Table;
+		}
+
+		/// <summary>
+		/// One of the chord table's two raster bake passes.
+		/// </summary>
+		private class LookupRasterPassData
+		{
+			public PointLightChordTableHolder Holder;
+
+			/// <summary>
+			/// The second pass only: the segments the first one drew.
+			/// </summary>
+			public TextureHandle Segments;
 		}
 
 		/// <summary>

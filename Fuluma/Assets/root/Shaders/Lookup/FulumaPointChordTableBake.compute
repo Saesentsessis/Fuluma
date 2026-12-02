@@ -1,0 +1,64 @@
+// Bakes the point light chord table on the GPU: one thread group per row. Each of the group's 256 threads integrates its
+// consecutive columns' segments (Simpson, 32 intervals), then an inclusive prefix sum over the threads' totals gives the
+// cumulative Q. Up to 1024 columns (4 per thread).
+//
+// The output is an R16F texture written through RWTexture2D<float>. Only APIs that store into a typed UAV whatever its
+// declared component type get the kernel (as URP's own half-float compute writes, VolumetricLightingFiltering.compute):
+// OpenGL ES / OpenGL Core need a matching image format qualifier (float is declared r32f there) and WebGPU an explicit
+// storage format, so they have no kernel and PointLightChordTableHolder falls back to the full-screen triangle
+// (ComputeShader.IsSupported).
+#pragma only_renderers d3d11 playstation xboxone xboxseries vulkan metal switch
+#pragma kernel Bake
+
+#include "FulumaPointChordTableIntegrand.hlsl"
+
+#define FULUMA_BAKE_GROUP 256
+#define FULUMA_BAKE_MAX_PER_THREAD 4
+
+RWTexture2D<float> _FulumaBakeOutput;
+
+groupshared float sums[FULUMA_BAKE_GROUP];
+
+[numthreads(FULUMA_BAKE_GROUP, 1, 1)]
+void Bake(uint3 group : SV_GroupID, uint index : SV_GroupIndex)
+{
+    uint row = group.x;
+    uint columns = (uint)_FulumaBakeSize.y;
+    uint perThread = (columns + FULUMA_BAKE_GROUP - 1) / FULUMA_BAKE_GROUP;
+
+    // This thread's columns, cumulative within the thread.
+    float local[FULUMA_BAKE_MAX_PER_THREAD];
+    float total = 0.0;
+
+    [unroll]
+    for (uint k = 0; k < FULUMA_BAKE_MAX_PER_THREAD; k++)
+    {
+        uint column = index * perThread + k;
+        if (k < perThread && column > 0 && column < columns)
+            total += FulumaBakeSegment(row, column);
+
+        local[k] = total;
+    }
+
+    sums[index] = total;
+    GroupMemoryBarrierWithGroupSync();
+
+    // Hillis-Steele inclusive scan of the totals.
+    for (uint offset = 1; offset < FULUMA_BAKE_GROUP; offset <<= 1)
+    {
+        float neighbor = index >= offset ? sums[index - offset] : 0.0;
+        GroupMemoryBarrierWithGroupSync();
+        sums[index] += neighbor;
+        GroupMemoryBarrierWithGroupSync();
+    }
+
+    float before = sums[index] - total;
+
+    [unroll]
+    for (uint j = 0; j < FULUMA_BAKE_MAX_PER_THREAD; j++)
+    {
+        uint column = index * perThread + j;
+        if (j < perThread && column < columns)
+            _FulumaBakeOutput[uint2(column, row)] = before + local[j];
+    }
+}

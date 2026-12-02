@@ -3,6 +3,7 @@ using Saesentsessis.Fuluma.Core;
 using Saesentsessis.Fuluma.Profiling;
 using Saesentsessis.Fuluma.Rendering.Buffers;
 using Saesentsessis.Fuluma.Rendering.Culling;
+using Saesentsessis.Fuluma.Rendering.Lookup;
 using Saesentsessis.Fuluma.Rendering.Proxy;
 using Saesentsessis.Fuluma.Utils;
 using Saesentsessis.Rendering.Buffers;
@@ -83,6 +84,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private const string FalloffUnityKeywordName = "_FULUMA_FALLOFF_UNITY";
 		private const string PointLampKeywordName = "_FULUMA_POINT_LAMP";
 		private const string OneSampleKeywordName = "_FULUMA_ONE_SAMPLE";
+		private const string LookupKeywordName = "_FULUMA_LUT";
 		private const string ClipBoxesKeywordName = "_FULUMA_CLIP_BOXES";
 		private const string ClipBoxSingleKeywordName = "_FULUMA_CLIP_BOX_SINGLE";
 		private const string ClipBoxPairKeywordName = "_FULUMA_CLIP_BOX_PAIR";
@@ -115,6 +117,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private static readonly int IntensityId = Shader.PropertyToID("_Intensity");
 		private static readonly int NearFadeDistanceId = Shader.PropertyToID("_FulumaNearFadeDistance");
 		private static readonly int PhaseId = Shader.PropertyToID("_FulumaPhase");
+		private static readonly int ChordTableId = Shader.PropertyToID("_FulumaPointChordTable");
+		private static readonly int ChordScaleId = Shader.PropertyToID("_FulumaPointChordScale");
 		private static readonly int VisibleLightsId = Shader.PropertyToID("_FulumaVisiblePointLights");
 		private static readonly int VisibleOffsetId = Shader.PropertyToID("_FulumaVisibleOffset");
 		private static readonly int LowResDepthId = Shader.PropertyToID("_FulumaLowResDepth");
@@ -273,6 +277,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			}
 		}
 
+		/// <summary>
+		/// The chord table's GPU bake shaders (<see cref="LookupTableBaking"/>); null: that path doesn't exist.
+		/// </summary>
+		private readonly ComputeShader _lookupCompute;
+		private readonly Shader _lookupRasterShader;
+
 		private readonly bool _depthAsInputAttachment;
 
 		/// <summary>
@@ -322,6 +332,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private LocalKeyword _falloffUnityKeyword;
 		private LocalKeyword _pointLampKeyword;
 		private LocalKeyword _oneSampleKeyword;
+		private LocalKeyword _lookupKeyword;
 		private LocalKeyword _clipBoxesKeyword;
 		private LocalKeyword _clipBoxSingleKeyword;
 		private LocalKeyword _clipBoxPairKeyword;
@@ -389,6 +400,22 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private int _qualityMask;
 		private bool _phaseHenyeyGreenstein;
 
+		/// <summary>
+		/// The chord lookup table (<see cref="PointLightChordTable"/>, keyword <c>_FULUMA_LUT</c>): requested by the feature,
+		/// and in use only with Henyey-Greenstein scattering. With it every LOD draws with the Accurate variant (Fast's
+		/// samples don't exist in it).
+		/// </summary>
+		private bool _lookupRequested;
+		private bool _lookupActive;
+		private int _lookupRows = PointLightChordTable.Rows;
+		private LookupTableBaking _lookupBaking;
+		private PointLightChordTableHolder _chordTable;
+
+		/// <summary>
+		/// The scattering settings the table is baked for (set with them, used only while the table is).
+		/// </summary>
+		private PointLightChordModel _lookupModel;
+
 		private PointLightCuller _culler;
 
 		/// <summary>
@@ -449,13 +476,18 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// creates them.</param>
 		/// <param name="bufferType">The GPU buffer type setting, resolved as the spot light pass does so both share the
 		/// store's GPU mirror.</param>
+		/// <param name="lookupCompute">The chord table's compute bake shader, or null.</param>
+		/// <param name="lookupRasterShader">The chord table's full-screen triangle bake shader, or null.</param>
 		/// <exception cref="ArgumentNullException"><paramref name="store"/> is null.</exception>
 		public FulumaPointLightRenderPass(LightStore store, Shader shader, int initialCapacity = 256,
 			PointLightProxyArrayDescriptor proxyDescriptor = null, bool useLods = true, FulumaLightBufferPass lightBuffer = null,
 			bool useSceneDepth = true, int initialSpotCapacity = LightGpuMirror.MinimumCapacity,
 			int initialClipBoxCapacity = ClipBoxGpuSection.MinimumCapacity,
-			int dynamicBufferCount = LightGpuMirror.DefaultRingLength, GpuBufferType bufferType = GpuBufferType.Auto)
+			int dynamicBufferCount = LightGpuMirror.DefaultRingLength, GpuBufferType bufferType = GpuBufferType.Auto,
+			ComputeShader lookupCompute = null, Shader lookupRasterShader = null)
 		{
+			_lookupCompute = lookupCompute;
+			_lookupRasterShader = lookupRasterShader;
 			_compatibilityPath = FulumaSpotLightRenderPass.CompatibilityModeActive;
 			_lightBufferPass = lightBuffer;
 			_useSceneDepth = useSceneDepth;
@@ -642,6 +674,21 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
+		/// Whether the draws read the chord table (requested, and Henyey-Greenstein scattering is on).
+		/// </summary>
+		internal bool UsesLookupTable => _lookupActive;
+
+		/// <summary>
+		/// The chord table texture while the table is in use (tests).
+		/// </summary>
+		internal Texture ChordTable => _lookupActive ? _chordTable?.Table : null;
+
+		/// <summary>
+		/// What baked the table (the requested type, or the fallback the device needed), while the table is in use (tests).
+		/// </summary>
+		internal LookupTableBaking LookupBaking => _chordTable?.Baking ?? LookupTableBaking.CPU;
+
+		/// <summary>
 		/// Fades the inside pass's glow to 0 where its proxy meets the near plane, over <paramref name="distance"/> (see
 		/// <see cref="FulumaSpotLightRenderPass.SetNearPlaneFade"/>).
 		/// </summary>
@@ -668,9 +715,29 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			// Fast differs from Accurate only with Henyey-Greenstein (see _drawQualities).
 			_phaseHenyeyGreenstein = phase == ScatteringPhase.HenyeyGreenstein;
-			if (_lodQualities != null)
-				UpdateDrawQualities();
+			_lookupModel = new PointLightChordModel(anisotropy, falloff, glare);
+			ApplyLookup();
 
+			_holderVersion++;
+		}
+
+		/// <summary>
+		/// Draws Henyey-Greenstein scattering through the chord lookup table (<see cref="PointLightChordTable"/>) instead of
+		/// the closed form and quadrature; isotropic scattering ignores it. The table is baked for the current scattering
+		/// settings and rebaked when they change (no pass rebuild). Applies immediately.
+		/// </summary>
+		/// <param name="enabled">Whether to use the table.</param>
+		/// <param name="rows">The table's rows (clamped to <see cref="PointLightChordTable.MinRows"/> to
+		/// <see cref="PointLightChordTable.MaxRows"/>); it is always twice as wide. Changing it recreates the texture.</param>
+		/// <param name="baking">How the table is baked; a type the device can't do falls back (see
+		/// <see cref="LookupTableBaking"/>, <see cref="LookupBaking"/>). Changing it recreates the texture.</param>
+		public void SetLookupTable(bool enabled, int rows = PointLightChordTable.Rows,
+			LookupTableBaking baking = LookupTableBaking.PreferGPUCompute)
+		{
+			_lookupRequested = enabled;
+			_lookupRows = PointLightChordTable.ClampRows(rows);
+			_lookupBaking = baking;
+			ApplyLookup();
 			_holderVersion++;
 		}
 
@@ -728,6 +795,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_culler = null;
 
 			_clipBoxesEnabled = false;
+			_chordTable?.Dispose();
+			_chordTable = null;
+
 			LightGpuMirror.UntraceHolder(this);
 			_mirror?.Release();
 			_mirror = null;
@@ -806,6 +876,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_clipBoxesActive = _clipBoxesEnabled && _mirror.ClipBoxes.Active;
 			EnsureCullingStarted(camera, culledCamera, view, projection, position);
 			BindMaterials(msaaSamples);
+
+			// A CPU bake in flight is uploaded now; a GPU bake is recorded by the path's own hook (RecordLookupBake,
+			// OnCameraSetup).
+			if (_lookupActive)
+				_chordTable.BeforeCamera();
 		}
 
 		/// <summary>
@@ -893,6 +968,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_falloffUnityKeyword = new LocalKeyword(shader, FalloffUnityKeywordName);
 			_pointLampKeyword = new LocalKeyword(shader, PointLampKeywordName);
 			_oneSampleKeyword = new LocalKeyword(shader, OneSampleKeywordName);
+			_lookupKeyword = new LocalKeyword(shader, LookupKeywordName);
 			_clipBoxesKeyword = new LocalKeyword(shader, ClipBoxesKeywordName);
 			_clipBoxSingleKeyword = new LocalKeyword(shader, ClipBoxSingleKeywordName);
 			_clipBoxPairKeyword = new LocalKeyword(shader, ClipBoxPairKeywordName);
@@ -910,7 +986,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_qualityMask = 0;
 			for (var lod = 0; lod < _lodQualities.Length; lod++)
 			{
-				_drawQualities[lod] = _phaseHenyeyGreenstein ? _lodQualities[lod] : LightQuality.Accurate;
+				_drawQualities[lod] = _phaseHenyeyGreenstein && _lookupActive == false ? _lodQualities[lod] : LightQuality.Accurate;
 				_qualityMask |= 1 << (int)_drawQualities[lod];
 			}
 		}
@@ -1179,6 +1255,39 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			material.SetVector(PhaseId, phaseConstants);
 			material.SetKeyword(_falloffUnityKeyword, falloff == DistanceFalloff.Unity);
 			material.SetKeyword(_pointLampKeyword, glare == LampGlare.Point);
+		}
+
+		/// <summary>
+		/// Sets the lookup keyword and table on both holders, and has the table rebaked (deferred) when its settings changed.
+		/// </summary>
+		private void ApplyLookup()
+		{
+			_lookupActive = _lookupRequested && _phaseHenyeyGreenstein && _material != null;
+
+			if (_lookupActive)
+			{
+				// Creates, recreates (size or baking type changed) or rebakes (model changed); nothing when all is as it was. The
+				// bake itself is deferred to the next camera that draws (BeforeCamera, and the GPU bake passes).
+				_chordTable ??= new PointLightChordTableHolder(_lookupCompute, _lookupRasterShader);
+				_chordTable.Update(_lookupRows, _lookupModel, _lookupBaking);
+			}
+
+			ApplyLookup(_material);
+			ApplyLookup(_lowResolutionMaterial);
+
+			if (_lodQualities != null)
+				UpdateDrawQualities();
+		}
+
+		private void ApplyLookup(Material material)
+		{
+			if (material == null)
+				return;
+
+			material.SetKeyword(_lookupKeyword, _lookupActive);
+			material.SetTexture(ChordTableId, _lookupActive ? _chordTable.Table : null);
+			if (_lookupActive)
+				material.SetVector(ChordScaleId, PointLightChordTable.ShaderScale(_chordTable.Rows));
 		}
 
 		/// <summary>
