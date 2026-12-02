@@ -1,13 +1,14 @@
 {
   "dependencies": {
     "com.saesentsessis.unity-collections-specialized": {
-      "version": "file:M:/Unity/Projects/Unity-Collections-Specialized/Unity-Collections-Specialized/Assets/root",
+      "version": "0.3.1",
       "depth": 0,
-      "source": "local",
+      "source": "registry",
       "dependencies": {
         "com.unity.collections": "2.1.4",
         "com.unity.burst": "1.8.0"
-      }
+      },
+      "url": "https://package.openupm.com"
     },
     "com.saesentsessis.unity-meshgen": {
       "version": "0.3.0",
@@ -21,7 +22,7 @@
       "url": "https://package.openupm.com"
     },
     "com.saesentsessis.unity-shaderworks": {
-      "version": "0.2.0",
+      "version": "0.2.1",
       "depth": 0,
       "source": "registry",
       "dependencies": {

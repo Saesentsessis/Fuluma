@@ -1,7 +1,7 @@
 {
   "dependencies": {
-    "com.saesentsessis.unity-collections-specialized": "file:M:/Unity/Projects/Unity-Collections-Specialized/Unity-Collections-Specialized/Assets/root",
-    "com.saesentsessis.unity-shaderworks": "0.2.0",
+    "com.saesentsessis.unity-collections-specialized": "0.3.1",
+    "com.saesentsessis.unity-shaderworks": "0.2.1",
     "com.saesentsessis.unity-meshgen": "0.3.0",
     "com.unity.collections": "6.7.0",
     "com.unity.ide.rider": "3.0.38",

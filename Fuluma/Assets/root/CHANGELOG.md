@@ -221,14 +221,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   programs instead of 17280 and the point shader 2304 instead of 8640. Vulkan and OpenGL ES 3 declare fragment-only
   keywords for the vertex stage too (Unity 2022.3 and 6000.7): there only the point shader's fragment stage drops
   (Unity falloff is vertex-only), 8640 to 6480 programs; the spot and light buffer shaders are unchanged. The GPU buffer
-  type keeps both stages (it selects the shader target).
+  type keeps both stages (it selects the shader target). Requires `com.saesentsessis.unity-shaderworks` **0.2.1**,
+  whose stripping preview (Project Settings > Fuluma) counts each shader stage on its own.
 - The CPU bake reads a raw table straight from its pixel data in a Burst job: one, two or four channels in 32 or 16-bit
   float or 8 or 16-bit normalized formats; other formats (or an unreadable texture) bake the profile's model, with one
   warning.
 - Proxy meshes (spot and point LODs) are generated straight into the mesh's own buffers (16-bit indices) and finished
   by Burst jobs, with no managed vertex or index arrays.
 - Fake light components follow their clip boxes through per-box user lists (no events): each box rents a segment of
-  one shared native `UnsafeSegmentAllocator<int>` (Collections.Specialized, unreleased) holding its users' IDs, 4 B per
+  one shared native `UnsafeSegmentAllocator<int>` (Collections.Specialized 0.3.1, now the minimum) holding its users' IDs, 4 B per
   user and no allocation per box. The lifecycle and linked light registries add and remove in constant time.
 - Enabling a fake light is ~35% cheaper (4000 lights in the Editor: 1.36 → 0.87 µs each without boxes, 1.76 → 1.09 µs
   with one): its clip box slots are checked once (they were read three times, through Unity's null check), a new light
