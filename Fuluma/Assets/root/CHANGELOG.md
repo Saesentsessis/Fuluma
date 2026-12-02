@@ -167,7 +167,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   settings; 1 and up: the list's entries; past the list: 0). Editing a profile rebakes its slice.
 - Fake Point Light's Inspector: a **Profile** field, a searchable list of the profiles of the feature that draws the
   light's store, each with a preview of its table, the chosen one's preview next to the field and a line saying what
-  the light draws with (or why the profile is unused).
+  the light draws with (or why the profile is unused). An **E** button next to it opens the chosen profile (or, for
+  profile 0, the render feature) in a Properties window.
+- Light Profile's Inspector shows only the chosen source's fields, and warns about raw tables that draw wrong: smaller
+  than 8 x 16 texels, 8 bits per channel or block-compressed, normalized (0 to 1 only) or sRGB.
 - Profiler marker `Fuluma.PointLights.LookupBake`; samplers "Fuluma Bake PointLight Chord Table" and "Fuluma Bake
   PointLight Chord Segments" (`FulumaProfiling.PointLookupTableName`, `PointLookupSegmentsName`).
 

@@ -21,8 +21,8 @@ namespace Saesentsessis.Fuluma.Editor.Data
 	/// <summary>
 	/// Draws <see cref="PointLightData"/>: color with a line explaining what its alpha does, intensity and range, as
 	/// <see cref="SpotLightDataDrawer"/> does without the cone angles, then the light profile: a searchable dropdown of the
-	/// profiles of the render feature drawing the light's store, with the chosen profile's table preview on the right and a
-	/// line saying what it draws with.
+	/// profiles of the render feature drawing the light's store, an edit button opening what the light draws with in a
+	/// Properties window, the chosen profile's table preview on the right and a line saying what it draws with.
 	/// </summary>
 	/// <remarks>
 	/// Cheap per repaint: fixed height, the alpha line is formatted again only when the alpha or the intensity changes,
@@ -40,6 +40,7 @@ namespace Saesentsessis.Fuluma.Editor.Data
 		private const float PreviewWidth = 64f;
 		private const float PreviewHeight = 32f;
 		private const float PreviewGap = 4f;
+		private const float EditButtonGap = 2f;
 
 		private static readonly GUIContent MixedAlphaNote = new("Alpha multiplies the intensity (0 = off, 1 = full).");
 		private static readonly GUIContent ProfileLabel = new("Profile",
@@ -57,6 +58,13 @@ namespace Saesentsessis.Fuluma.Editor.Data
 		private LightProfileSearchWindow _searchWindow;
 		private readonly GUIContent _profileButton = new();
 		private readonly GUIContent _profileNote = new();
+		private readonly GUIContent _editButton = new("E");
+
+		/// <summary>
+		/// What the edit button opens: the chosen profile, or the render feature when the light draws with its Scattering
+		/// settings; null disables it (mixed values, no feature).
+		/// </summary>
+		private Object _editTarget;
 		private Texture2D _profilePreview;
 		private double _refreshedAt = double.NegativeInfinity;
 		private int _shownProfile = -1;
@@ -141,8 +149,16 @@ namespace Saesentsessis.Fuluma.Editor.Data
 			row.width -= PreviewWidth + PreviewGap;
 
 			var field = EditorGUI.PrefixLabel(row, ProfileLabel);
-			if (EditorGUI.DropdownButton(field, mixed ? MixedProfile : _profileButton, FocusType.Keyboard))
-				OpenSearchWindow(field, profile);
+			var editButton = new Rect(field.xMax - row.height, field.y, row.height, row.height);
+			var dropdown = new Rect(field.x, field.y, field.width - row.height - EditButtonGap, field.height);
+			if (EditorGUI.DropdownButton(dropdown, mixed ? MixedProfile : _profileButton, FocusType.Keyboard))
+				OpenSearchWindow(dropdown, profile);
+
+			using (new EditorGUI.DisabledScope(mixed || _editTarget == null))
+			{
+				if (GUI.Button(editButton, _editButton, EditorStyles.miniButton) && _editTarget != null)
+					EditorUtility.OpenPropertyEditor(_editTarget);
+			}
 
 			var note = new Rect(field.x, row.y + step, field.width, row.height);
 			EditorGUI.LabelField(note, mixed ? GUIContent.none : _profileNote, EditorStyles.miniLabel);
@@ -215,6 +231,8 @@ namespace Saesentsessis.Fuluma.Editor.Data
 			if (index < 0)
 			{
 				_profilePreview = null;
+				_editTarget = null;
+				_editButton.tooltip = string.Empty;
 				return;
 			}
 
@@ -224,6 +242,12 @@ namespace Saesentsessis.Fuluma.Editor.Data
 			_profilePreview = _entries[drawn].Preview;
 			_profileNote.text = Note(feature, profiles, index, drawn);
 			_profileNote.tooltip = _profileNote.text;
+
+			var drawnProfile = drawn > 0 ? profiles[drawn - 1] : null;
+			_editTarget = drawnProfile != null ? drawnProfile : feature;
+			_editButton.tooltip = drawnProfile != null ? $"Opens the light profile '{drawnProfile.name}' in a Properties window."
+				: feature != null ? $"Opens the render feature '{feature.name}' (its Scattering settings) in a Properties window."
+				: "No render feature draws this light's store.";
 		}
 
 		private static string Note(FulumaRenderFeature feature, LightProfile[] profiles, int index, int drawn)

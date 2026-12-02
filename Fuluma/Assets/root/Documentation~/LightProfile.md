@@ -47,7 +47,7 @@ weight × phase over the ray's airlight angle `φ`, from −90° up to `φ`. The
 
 | | |
 |---|---|
-| **Value** | the texture's red channel, any format; R32F keeps the precision it needs (see below) |
+| **Value** | the texture's red channel, in a float format (R32F keeps the precision it needs, see below); not sRGB |
 | **Size** | any; resampled bilinearly (texel centers to texel centers) into the feature's table size |
 | **Rows** (bottom to top) | uniform in `√(h / range)`: the first row is a ray through the lamp, the last one grazes the range |
 | **Columns** (left to right) | uniform in `tan(φ / 2)` from −1 to 1, that is `φ` from −90° to +90° |
@@ -67,6 +67,9 @@ lose its digits. A raw table needs only the red channel; the second one is deriv
 subtraction is only as precise as the texture: in a 16-bit texture, a ray whose glow is a thousandth of its row's total
 keeps about one significant digit, so use **R32F** for profiles that scatter strongly forward.
 
+- **The Inspector warns** about textures that make the glow wrong: smaller than 8 × 16 texels, 8 bits per channel or
+  block-compressed, normalized formats (they store 0 to 1 only, and the table's values reach about 3), and sRGB
+  textures (their values are decoded when read). None of these stops the bake.
 - **CPU baking** reads the raw texture on the CPU, so its import settings need **Read/Write** enabled; otherwise the
   slice uses the profile's model and a warning is logged.
 - **GPU baking** (compute or raster) resamples it on the GPU and has no such requirement.
