@@ -254,6 +254,57 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		}
 
 		/// <summary>
+		/// A light with an enormous intensity (1e6, float.MaxValue, infinity: all clamped to the largest half, 65504) and
+		/// a color with black channels must render without NaN or infinite pixels: red light stays red, its green and
+		/// blue stay exactly 0, and the red glow is 65504 / 100 times that of the same light at intensity 100 (the
+		/// target is a 16-bit float texture, so the comparison uses a dim color that keeps the brightest pixel finite).
+		/// <para>Guards the 0 x infinity NaN an unclamped half intensity gave every black channel (finding 6 of the test
+		/// review), which bloom then spreads over the frame.</para>
+		/// </summary>
+		[Test]
+		public void Render_HugeIntensity_StaysFiniteAndKeepsBlackChannelsBlack([Values(1e6f, float.MaxValue, float.PositiveInfinity)] float intensity)
+		{
+			// Red 1/255, so 65504 x the glow still fits a half target.
+			var color = new Color32(1, 0, 0, 255);
+
+			(double red, double other, int bad) Render(float lightIntensity)
+			{
+				using var scene = new RenderScene(size: Size);
+				var spot = RenderScene.DefaultTestLight();
+				spot.Color = color;
+				spot.Intensity = lightIntensity;
+				scene.AddLight(new Vector3(-3f, 0f, 6f), Quaternion.LookRotation(Vector3.right), spot);
+				var point = RenderScene.DefaultTestPointLight();
+				point.Color = color;
+				point.Intensity = lightIntensity;
+				scene.AddPointLight(new Vector3(1.5f, 1f, 5f), point);
+
+				var glow = scene.RenderLightContribution();
+				double red = 0, other = 0;
+				for (var y = 0; y < Size; y++)
+				for (var x = 0; x < Size; x++)
+				{
+					var pixel = glow.Pixel(x, y);
+					red += pixel.r;
+					other += System.Math.Abs(pixel.g) + System.Math.Abs(pixel.b);
+				}
+
+				return (red, other, glow.BadPixelCount);
+			}
+
+			var reference = Render(100f);
+			var huge = Render(intensity);
+			TestContext.WriteLine($"HUGE INTENSITY {intensity}: red glow {huge.red:G6} against {reference.red:G6} at intensity 100 " +
+			                      $"(ratio {huge.red / reference.red:F2}, expected {65504.0 / 100.0:F2}); other channels {huge.other:G3}");
+			Assert.AreEqual(0, reference.bad);
+			Assert.Greater(reference.red, 0.0, "The reference lights should glow.");
+			Assert.AreEqual(0, huge.bad, "NaN, infinite or negative pixels.");
+			Assert.AreEqual(0.0, huge.other, "The black channels stay black.");
+			// Half-float pixels: 11 bits of mantissa, so each pixel is exact to 5e-4; 1% leaves room for the sum.
+			Assert.AreEqual(65504.0 / 100.0, huge.red / reference.red, 0.01 * 655.04, "The glow scales with the clamped intensity.");
+		}
+
+		/// <summary>
 		/// URP renders at Render Scale times the target's size and upscales at the end, and a base camera may carry a stack
 		/// of overlay cameras, each running the renderer's features again. With a render scale of 0.5 and an overlay camera
 		/// on the stack, at full resolution and through the light buffer: no error is logged, no pixel is NaN, and the

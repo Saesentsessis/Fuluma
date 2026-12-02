@@ -267,7 +267,7 @@ namespace Saesentsessis.Fuluma.Core
 		/// <param name="light">A light of this store.</param>
 		/// <param name="boxes">Up to <see cref="MaxClipBoxesPerLight"/> boxes of this store, in any order.</param>
 		/// <returns>False, and nothing changed, if the light or any box handle is dead (a box of another store counts
-		/// as dead).</returns>
+		/// as dead), or a box is listed twice (with either role).</returns>
 		/// <exception cref="ArgumentException">More than <see cref="MaxClipBoxesPerLight"/> boxes.</exception>
 		public bool SetClipBoxes(in LightHandle light, ReadOnlySpan<ClipBoxReference> boxes) => light.Type switch
 		{
@@ -279,7 +279,7 @@ namespace Saesentsessis.Fuluma.Core
 		/// <summary>
 		/// Sets the clip boxes a light uses from a component's <see cref="ClipBoxSlots"/>: the box of every used slot,
 		/// with its role, while that box is registered in this store. Boxes that aren't (disabled, or in another store)
-		/// are skipped.
+		/// are skipped, and a box a slot already used counts once (the first slot's role).
 		/// </summary>
 		/// <param name="light">A light of this store.</param>
 		/// <param name="slots">The slots to read.</param>
@@ -292,7 +292,14 @@ namespace Saesentsessis.Fuluma.Core
 			for (var i = 0; i < ClipBoxSlots.Count; i++)
 			{
 				var slot = slots[i];
-				if (slot.Box != null && slot.Box.TryGetRegistration(out var store, out var box) && store == this)
+				if (slot.Box == null || slot.Box.TryGetRegistration(out var store, out var box) == false || store != this)
+					continue;
+
+				var repeated = false;
+				for (var earlier = 0; earlier < count; earlier++)
+					repeated |= references[earlier].Handle.Slot.Index == box.Slot.Index;
+
+				if (repeated == false)
 					references[count++] = new ClipBoxReference(box, slot.Role);
 			}
 

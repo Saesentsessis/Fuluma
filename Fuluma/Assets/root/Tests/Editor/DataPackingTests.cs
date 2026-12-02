@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using NUnit.Framework;
+using Saesentsessis.Fuluma.Core;
 using Saesentsessis.Fuluma.Data;
 using Unity.Mathematics;
 using UnityEngine;
@@ -298,6 +299,55 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.IsTrue(math.isfinite(packed.CosOuter), $"The outer cosine is {packed.CosOuter}.");
 			Assert.IsTrue(packed.CosOuter >= 0f && packed.CosOuter <= 1f, $"The outer cosine is {packed.CosOuter}.");
 			Assert.IsTrue(math.isfinite(scale) && scale > 0f && scale <= 10000f, $"The angle scale is {scale}.");
+		}
+
+		/// <summary>
+		/// The GPU stores a light's intensity as a 16-bit half, whose largest finite value is 65504: anything above
+		/// rounds to infinity, and the shader's 0 x infinity turns every black color channel into NaN. The intensity must
+		/// therefore be clamped to [0, 65504] before it is packed, a NaN packed as 0 (dark), for both light types, through
+		/// <c>PackIntensity</c>, both <c>Pack</c>s and the Burst packing kernel the store uses.
+		/// <para>Guards NaN pixels from a light whose intensity a script drives too high (a flash, a division by a small
+		/// number), and a negative or NaN intensity reaching the shader.</para>
+		/// </summary>
+		[TestCase(1e6f, 65504f)]
+		[TestCase(float.PositiveInfinity, 65504f)]
+		[TestCase(float.MaxValue, 65504f)]
+		[TestCase(65504f, 65504f)]
+		[TestCase(65520f, 65504f)]
+		[TestCase(float.NaN, 0f)]
+		[TestCase(-1f, 0f)]
+		[TestCase(float.NegativeInfinity, 0f)]
+		[TestCase(0f, 0f)]
+		[TestCase(2.5f, 2.5f)]
+		public void Pack_Intensity_IsClampedToWhatAHalfHolds(float intensity, float expected)
+		{
+			Assert.AreEqual(65504f, DataExtensions.MaxIntensity, "The largest finite half.");
+			Assert.AreEqual(expected, (float)DataExtensions.PackIntensity(intensity), "PackIntensity.");
+
+			var spot = SpotLightData.Default;
+			spot.Intensity = intensity;
+			Assert.AreEqual(expected, (float)spot.Pack().Intensity, "A spot light's Pack.");
+			PackingKernels.PackSpotLight(spot, out var packedSpot);
+			Assert.AreEqual(expected, (float)packedSpot.Intensity, "The spot packing kernel.");
+
+			var point = PointLightData.Default;
+			point.Intensity = intensity;
+			Assert.AreEqual(expected, (float)point.Pack().Intensity, "A point light's Pack.");
+
+			// And through the store, as the culling data sees it: dark exactly when the packed intensity is 0.
+			var store = ScriptableObject.CreateInstance<LightStore>();
+			try
+			{
+				var spotHandle = store.AddSpotLight(new Placement { Position = Vector3.zero, Rotation = Quaternion.identity }, spot);
+				var pointHandle = store.AddPointLight(new float3(0f, 0f, 0f), point);
+				Assert.AreEqual(expected, (float)store.GetSpotLights(LightTransformMode.Static)[0].Intensity, "The stored spot light.");
+				Assert.AreEqual(expected, (float)store.GetPointLights(LightTransformMode.Static)[0].Intensity, "The stored point light.");
+				Assert.IsTrue(store.Contains(spotHandle) && store.Contains(pointHandle));
+			}
+			finally
+			{
+				Object.DestroyImmediate(store);
+			}
 		}
 
 		/// <summary>

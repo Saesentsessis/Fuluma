@@ -205,6 +205,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		private readonly FulumaCameraContext _compatibilityContext = new();
 
+		/// <summary>
+		/// Tests only: an empty shader field stays empty (no default shader assigned or found), so a missing shader can
+		/// be tested in the Editor. Takes effect at the next <see cref="Create"/>.
+		/// </summary>
+		[System.NonSerialized] internal bool KeepEmptyShadersForTests;
+
 		private bool _forceGeneralClipVariant;
 		private bool _forceSmallConstantWindow;
 
@@ -803,7 +809,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 #endif
 
 #if UNITY_EDITOR
-			AssignDefaultShaders();
+			if (KeepEmptyShadersForTests == false)
+				AssignDefaultShaders();
 #endif
 			SanitizeSettings();
 
@@ -934,11 +941,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			var useSceneDepth = IsUsing(FidelityFeatures.SceneDepth);
 
 			// A missing shader still gets a pass, which logs an error and draws nothing.
-			var shader = spotLightShader != null
+			var shader = spotLightShader != null || KeepEmptyShadersForTests
 				? spotLightShader
 				: Shader.Find(DefaultSpotLightShaderName);
 
-			var pointShader = pointLightShader != null
+			var pointShader = pointLightShader != null || KeepEmptyShadersForTests
 				? pointLightShader
 				: Shader.Find(DefaultPointLightShaderName);
 

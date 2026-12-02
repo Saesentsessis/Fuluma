@@ -799,6 +799,63 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		}
 
 		/// <summary>
+		/// A light's box list that names the same box twice is ambiguous (keep it and subtract it? count it twice toward
+		/// the four-box limit?), so <c>SetClipBoxes</c> refuses the whole list: it returns false and the light keeps the
+		/// boxes it had, whether the repeats have the same role or opposite ones, sit next to each other or apart, for
+		/// spot and point lights. Distinct boxes in any roles are accepted as before.
+		/// <para>Guards a light clipped by "keep A minus A" (nothing glows) or wasting clip slots and a costlier shader
+		/// variant on a repeated box (user's decision of 2026-12-02).</para>
+		/// </summary>
+		[Test]
+		public void SetClipBoxes_WithTheSameBoxTwice_IsRefused_AndChangesNothing()
+		{
+			var a = _store.AddClipBox(new Placement { Position = new Vector3(1f, 0f, 0f), Rotation = Quaternion.identity }, ClipBoxData.Default);
+			var b = _store.AddClipBox(new Placement { Position = new Vector3(2f, 0f, 0f), Rotation = Quaternion.identity }, ClipBoxData.Default);
+			var c = _store.AddClipBox(new Placement { Position = new Vector3(3f, 0f, 0f), Rotation = Quaternion.identity }, ClipBoxData.Default);
+			var lights = new[]
+			{
+				_store.AddSpotLight(new Placement { Position = Vector3.zero, Rotation = Quaternion.identity }, SpotLightData.Default),
+				_store.AddPointLight(new float3(0f, 1f, 0f), PointLightData.Default)
+			};
+
+			var read = new ClipBoxReference[LightStore.MaxClipBoxesPerLight];
+			foreach (var light in lights)
+			{
+				var before = new[] { ClipBoxReference.Keep(a), ClipBoxReference.Subtract(b) };
+				Assert.IsTrue(_store.SetClipBoxes(light, before), $"{light.Type}: a valid list.");
+
+				var repeats = new[]
+				{
+					new[] { ClipBoxReference.Keep(c), ClipBoxReference.Keep(c) },
+					new[] { ClipBoxReference.Keep(c), ClipBoxReference.Subtract(c) },
+					new[] { ClipBoxReference.Subtract(a), ClipBoxReference.Keep(b), ClipBoxReference.Keep(a) },
+					new[] { ClipBoxReference.Keep(a), ClipBoxReference.Keep(b), ClipBoxReference.Keep(c), ClipBoxReference.Subtract(b) }
+				};
+
+				for (var i = 0; i < repeats.Length; i++)
+				{
+					Assert.IsFalse(_store.SetClipBoxes(light, repeats[i]), $"{light.Type}: list {i} names a box twice.");
+					Assert.IsTrue(_store.TryGetClipBoxes(light, read, out var count));
+					Assert.AreEqual(2, count, $"{light.Type}: after refused list {i} the light keeps its boxes.");
+					Assert.AreEqual(before[0], read[0]);
+					Assert.AreEqual(before[1], read[1]);
+				}
+
+				// The same boxes once each, in any roles, are fine; so is a full list of distinct boxes.
+				var d = _store.AddClipBox(new Placement { Position = new Vector3(4f, 0f, 0f), Rotation = Quaternion.identity }, ClipBoxData.Default);
+				Assert.IsTrue(_store.SetClipBoxes(light, new[]
+				{
+					ClipBoxReference.Subtract(a), ClipBoxReference.Keep(b), ClipBoxReference.Keep(c), ClipBoxReference.Subtract(d)
+				}), $"{light.Type}: four distinct boxes.");
+				Assert.IsTrue(_store.TryGetClipBoxes(light, read, out var full));
+				Assert.AreEqual(4, full);
+				Assert.IsTrue(_store.Remove(d));
+			}
+
+			LogAssert.NoUnexpectedReceived();
+		}
+
+		/// <summary>
 		/// <c>TryGetClipBoxes</c> writes into the caller's span: a span shorter than the light's list gets the first
 		/// boxes that fit and their count, an empty span gets nothing, and neither throws.
 		/// <para>Guards a write past the caller's buffer (stack memory with <c>stackalloc</c>).</para>

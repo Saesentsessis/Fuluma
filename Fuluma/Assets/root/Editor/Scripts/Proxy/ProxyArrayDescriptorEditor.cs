@@ -122,7 +122,7 @@ namespace Saesentsessis.Fuluma.Editor.Proxy
 		/// Insert copies the LOD it goes before (its mesh settings included) and takes the upper half of its range on the bar's scale;
 		/// Delete removes the LOD, keeping at least one.
 		/// </summary>
-		private void ApplyCommand(LodBarCommand command, int index, ReadOnlySpan<float> sizes)
+		internal void ApplyCommand(LodBarCommand command, int index, ReadOnlySpan<float> sizes)
 		{
 			var count = sizes.Length;
 			if (index < 0 || index >= count)

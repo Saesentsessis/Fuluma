@@ -245,6 +245,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var room = _store.AddClipBox(new Placement { Position = new Vector3(0f, 0f, 20f), Rotation = Quaternion.identity }, ClipBoxData.Default);
 			var hole = _store.AddClipBox(new Placement { Position = new Vector3(0f, 0f, 20f), Rotation = Quaternion.identity }, ClipBoxData.Default);
 			var hall = _store.AddClipBox(new Placement { Position = new Vector3(0f, 0f, 30f), Rotation = Quaternion.identity }, ClipBoxData.Default);
+			// A fourth box: a light's list may name each box only once.
+			var pillar = _store.AddClipBox(new Placement { Position = new Vector3(0f, 0f, 30f), Rotation = Quaternion.identity }, ClipBoxData.Default);
 
 			// Per configuration: its references and the class they belong to.
 			var configurations = new (ClipBoxReference[] boxes, int clipClass)[]
@@ -257,7 +259,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				(new[] { ClipBoxReference.Keep(room), ClipBoxReference.Keep(hall) }, ClipClassJob.TwoKeeps),
 				(new[] { ClipBoxReference.Subtract(hole), ClipBoxReference.Subtract(hall) }, ClipClassJob.TwoSubtracts),
 				(new[] { ClipBoxReference.Keep(room), ClipBoxReference.Subtract(hole), ClipBoxReference.Subtract(hall) }, ClipClassJob.General),
-				(new[] { ClipBoxReference.Keep(room), ClipBoxReference.Keep(hall), ClipBoxReference.Subtract(hole), ClipBoxReference.Subtract(hall) }, ClipClassJob.General)
+				(new[] { ClipBoxReference.Keep(room), ClipBoxReference.Keep(hall), ClipBoxReference.Subtract(hole), ClipBoxReference.Subtract(pillar) }, ClipClassJob.General)
 			};
 
 			// Lights from right at the camera (inside pass) to far away (coarse LODs), classes interleaved; every third

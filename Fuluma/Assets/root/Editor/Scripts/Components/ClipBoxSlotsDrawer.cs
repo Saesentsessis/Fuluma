@@ -71,7 +71,7 @@ namespace Saesentsessis.Fuluma.Editor.Components
 		/// Why slot <paramref name="index"/>'s box doesn't take effect, the most important reason first.
 		/// <paramref name="firstUse"/>: for a duplicate, the earlier slot holding the same box.
 		/// </summary>
-		private static SlotIssue IssueOf(FakeLightComponent light, in ClipBoxSlots slots, int index, out int firstUse)
+		internal static SlotIssue IssueOf(FakeLightComponent light, in ClipBoxSlots slots, int index, out int firstUse)
 		{
 			firstUse = -1;
 			var box = slots[index].Box;
@@ -172,7 +172,7 @@ namespace Saesentsessis.Fuluma.Editor.Components
 			}
 		}
 
-		private enum SlotIssue : byte
+		internal enum SlotIssue : byte
 		{
 			None,
 			OtherStore,

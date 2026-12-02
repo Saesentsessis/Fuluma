@@ -554,6 +554,39 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			}
 		}
 
+		/// <summary>
+		/// A component's four clip box slots may name the same box more than once (the Inspector marks the later slot as
+		/// a duplicate). The light then uses that box once, with the role of the first slot that names it, and its other
+		/// boxes keep their order: no refusal, no warning, for spot and point lights, whether the repeat has the same or
+		/// the opposite role.
+		/// <para>Guards a component whose whole box list is refused because of one repeated slot (the store refuses
+		/// such a list from code), which would leave the light unclipped.</para>
+		/// </summary>
+		[Test]
+		public void ClipBoxSlots_NamingABoxTwice_UseItOnceWithTheFirstSlotsRole()
+		{
+			var a = CreateBox(new Vector3(1f, 0f, 0f));
+			var b = CreateBox(new Vector3(2f, 0f, 0f));
+
+			var spot = CreateLight<FakeSpotLight>(new ClipBoxSlot(a, ClipBoxRole.Keep), new ClipBoxSlot(b, ClipBoxRole.Subtract),
+				new ClipBoxSlot(a, ClipBoxRole.Subtract), new ClipBoxSlot(b, ClipBoxRole.Subtract));
+			AssertBoxes(spot, Reference(a, ClipBoxRole.Keep), Reference(b, ClipBoxRole.Subtract));
+
+			var point = CreateLight<FakePointLight>(new ClipBoxSlot(b, ClipBoxRole.Subtract), new ClipBoxSlot(b, ClipBoxRole.Keep),
+				new ClipBoxSlot(a, ClipBoxRole.Keep));
+			AssertBoxes(point, Reference(b, ClipBoxRole.Subtract), Reference(a, ClipBoxRole.Keep));
+
+			// Set again from code, the repeat first this time: its first slot's role wins.
+			spot.ClipBoxes = new ClipBoxSlots(new ClipBoxSlot(a, ClipBoxRole.Subtract), new ClipBoxSlot(a, ClipBoxRole.Keep));
+			AssertBoxes(spot, Reference(a, ClipBoxRole.Subtract));
+
+			// The same through the store's overload.
+			Assert.IsTrue(_store.SetClipBoxes(HandleOf(point),
+				new ClipBoxSlots(new ClipBoxSlot(a, ClipBoxRole.Keep), new ClipBoxSlot(b, ClipBoxRole.Keep), new ClipBoxSlot(a, ClipBoxRole.Keep))));
+			AssertBoxes(point, Reference(a, ClipBoxRole.Keep), Reference(b, ClipBoxRole.Keep));
+			LogAssert.NoUnexpectedReceived();
+		}
+
 		// ---------- Helpers ----------
 
 		private static ClipBoxReference Reference(FakeLightClipBox box, ClipBoxRole role)

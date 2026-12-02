@@ -6,7 +6,9 @@
         "Saesentsessis.Fuluma.Runtime",
         "Unity.Collections",
         "Unity.Burst",
-        "Unity.RenderPipelines.Core.Runtime"
+        "Unity.RenderPipelines.Core.Runtime",
+        "Unity.Mathematics",
+        "Unity.RenderPipelines.Universal.Runtime"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],

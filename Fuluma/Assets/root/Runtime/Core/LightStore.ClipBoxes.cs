@@ -274,6 +274,13 @@ namespace Saesentsessis.Fuluma.Core
 				if (Contains(boxes[i].Handle) == false)
 					return false;
 
+				// The same box twice (with either role) is ambiguous: refuse the list.
+				for (var earlier = 0; earlier < i; earlier++)
+				{
+					if (boxes[earlier].Handle.Slot.Index == boxes[i].Handle.Slot.Index)
+						return false;
+				}
+
 				packed[i] = PackedClipBoxReferences.Encode(boxes[i].Handle.Slot.Index, boxes[i].Role);
 			}
 

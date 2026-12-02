@@ -98,7 +98,7 @@ namespace Saesentsessis.Fuluma.Editor.Data
 			EditorGUI.EndProperty();
 		}
 
-		private static void ApplyAngles(SerializedProperty inner, SerializedProperty outer, float innerValue, float outerValue,
+		internal static void ApplyAngles(SerializedProperty inner, SerializedProperty outer, float innerValue, float outerValue,
 			bool innerChanged, bool outerChanged)
 		{
 			if (outerChanged)

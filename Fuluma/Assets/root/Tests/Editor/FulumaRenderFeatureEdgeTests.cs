@@ -486,6 +486,88 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			}
 		}
 
+		// ---------- Missing shaders ----------
+
+		/// <summary>
+		/// A player build can lack one of the light shaders (stripped, or the field emptied by hand; the Editor refills
+		/// empty fields, which <c>KeepEmptyShadersForTests</c> turns off here). Without the spot light shader the spot
+		/// pass logs an error and stays uncreated, while the point pass must go on drawing: point lights render exactly
+		/// as they do with both shaders, spot lights add nothing, and <c>ActiveGpuBufferType</c> reports the buffer type
+		/// the point pass draws with instead of None. With neither shader nothing is drawn and the type is None.
+		/// <para>Guards one missing shader taking the other light type down with it, and code that reads
+		/// <c>ActiveGpuBufferType == None</c> as "this device can't draw fake lights" while point lights are on screen
+		/// (finding 1 of the test review).</para>
+		/// </summary>
+		[Test]
+		public void Feature_WithoutTheSpotLightShader_StillDrawsPointLights_AndReportsTheirBufferType()
+		{
+			GpuRequirement.IgnoreUnlessFakeLightsDraw();
+
+			LightContribution pointsOnly;
+			using (var reference = new RenderScene(size: Size))
+			{
+				reference.AddPointLight(new Vector3(1.5f, 1f, 5f));
+				reference.AddDynamicPointLight(new Vector3(-1f, 0.5f, 6f), RenderScene.DefaultTestPointLight());
+				pointsOnly = reference.RenderLightContribution();
+			}
+
+			Assert.Greater(PictureComparison.TotalGlow(pointsOnly), 1.0, "The point lights should glow.");
+
+			var scene = new RenderScene(size: Size);
+			var feature = scene.Feature;
+			var previousSpotShader = feature.SpotLightShader;
+			var previousPointShader = feature.PointLightShader;
+			var expectedType = feature.ActiveGpuBufferType;
+			Assert.AreNotEqual(GpuBufferStorage.None, expectedType);
+
+			try
+			{
+				scene.AddLight(new Vector3(-3f, 0f, 6f), Quaternion.LookRotation(Vector3.right));
+				scene.AddPointLight(new Vector3(1.5f, 1f, 5f));
+				scene.AddDynamicPointLight(new Vector3(-1f, 0.5f, 6f), RenderScene.DefaultTestPointLight());
+
+				feature.KeepEmptyShadersForTests = true;
+				LogAssert.Expect(LogType.Error, new System.Text.RegularExpressions.Regex("need a spot light shader"));
+				feature.SpotLightShader = null;
+
+				Assert.IsNull(feature.SpotLightShader, "The empty field stays empty.");
+				Assert.IsFalse(feature.SpotLightRenderPass != null && feature.SpotLightRenderPass.IsCreated, "No usable spot pass.");
+				Assert.IsTrue(feature.PointLightRenderPass.IsCreated, "The point pass is unaffected.");
+				Assert.AreEqual(expectedType, feature.ActiveGpuBufferType, "The buffer type the point pass draws with.");
+				Assert.AreEqual(GpuBufferTypes.Resolve(feature.GpuBufferType, GpuCapabilities.Current), feature.ActiveGpuBufferType);
+
+				var glow = scene.RenderLightContribution();
+				Assert.AreEqual(0, glow.BadPixelCount);
+				var difference = PictureComparison.RelativeDifference(pointsOnly, glow);
+				TestContext.WriteLine($"NO SPOT SHADER the point lights differ by {difference:P4} from a feature with both shaders");
+				Assert.Less(difference, SamePictureTolerance, "Point lights draw as usual; the spot light adds nothing.");
+
+				// Neither shader.
+				LogAssert.Expect(LogType.Error, new System.Text.RegularExpressions.Regex("need a spot light shader"));
+				LogAssert.Expect(LogType.Error, new System.Text.RegularExpressions.Regex("need a point light shader"));
+				feature.PointLightShader = null;
+				Assert.AreEqual(GpuBufferStorage.None, feature.ActiveGpuBufferType, "No light pass at all: None.");
+				var nothing = scene.RenderLightContribution();
+				Assert.AreEqual(0.0, PictureComparison.TotalGlow(nothing), "Without shaders nothing is drawn.");
+				LogAssert.NoUnexpectedReceived();
+			}
+			finally
+			{
+				// The Editor's defaults again: empty fields are refilled by Create().
+				feature.KeepEmptyShadersForTests = false;
+				LogAssert.ignoreFailingMessages = true;
+				feature.PointLightShader = previousPointShader;
+				feature.SpotLightShader = previousSpotShader;
+				feature.Create();
+				LogAssert.ignoreFailingMessages = false;
+				scene.Dispose();
+				EditorUtility.ClearDirty(feature);
+			}
+
+			Assert.AreEqual(expectedType, feature.ActiveGpuBufferType, "Back to both passes.");
+			Assert.IsTrue(feature.SpotLightRenderPass.IsCreated && feature.PointLightRenderPass.IsCreated);
+		}
+
 		// ---------- Cameras the feature skips ----------
 
 		/// <summary>
