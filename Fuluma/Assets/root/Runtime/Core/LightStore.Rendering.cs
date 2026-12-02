@@ -102,6 +102,27 @@ namespace Saesentsessis.Fuluma.Core
 			=> _allocated ? PointPoolOf(mode).Lights.AsArray() : default;
 
 		/// <summary>
+		/// Changes whenever the set of profiles point lights use changes (a profile gains its first light or loses its
+		/// last one, in either pool) or the store is reallocated or released.
+		/// </summary>
+		internal long PointLightProfileUsageKey => _allocated
+			? ((long)_epoch << 32) | (uint)(_staticPointLights.ProfileUsageVersion + _dynamicPointLights.ProfileUsageVersion)
+			: (long)_epoch << 32;
+
+		/// <summary>
+		/// One past the largest profile index any point light uses (0 without point lights).
+		/// </summary>
+		internal int PointLightProfileRange => _allocated
+			? Unity.Mathematics.math.max(_staticPointLights.ProfileUsers.Length, _dynamicPointLights.ProfileUsers.Length)
+			: 0;
+
+		/// <summary>
+		/// Whether some point light (static or dynamic) uses profile <paramref name="profile"/>.
+		/// </summary>
+		internal bool IsPointLightProfileUsed(int profile)
+			=> _allocated && (_staticPointLights.UsersOf(profile) > 0 || _dynamicPointLights.UsersOf(profile) > 0);
+
+		/// <summary>
 		/// <see cref="ConsumeSpotLightDirtyRanges"/> for a point pool.
 		/// </summary>
 		internal void ConsumePointLightDirtyRanges(LightTransformMode mode, out BufferRange transforms, out BufferRange lights)

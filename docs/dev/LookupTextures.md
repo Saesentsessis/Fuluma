@@ -781,10 +781,42 @@ GPU bake does.
 - **Pass:** `SetScattering` / `SetLookupTable(rows, baking, profiles)` only describe the table; it is created and
   updated when a camera is prepared (`RefreshLookupTable`), so a feature rebuild doesn't bake twice.
 
+### A smaller table for Fast LODs (prototype, 2026-12-02): no gain, archived
+
+The user's idea: Fast point LODs read a second table array at a fraction of the full one's size (feature slider, default
+0.5), Accurate LODs the full one, no shader variant. On both phones, 1024 point lights, g 0.8, every configuration (Fast
+from LOD 1, every LOD Fast at half and quarter size, a 64-row Accurate table) stayed within noise of all-Accurate 128 rows:
+15C 53.3-54.3 M, 11T 17.3-17.4 M cycles. A 128 KB slice stays in cache and a fetch costs the same at any size, while the
+accuracy drops (worst pixel 1.0% at half size, 4.0% at quarter, 0.2% full). Patch, script and numbers:
+`Fuluma/Assets/Archive/PointLightFastTable/`.
+
+### Lazy profile slices (2026-12-02)
+
+The user's design: a profile's slice exists only while lights use it; freeing is deferred by a timeout unless something
+asks for a cleanup; the slice count follows a strategy. Decisions: consumers are the store's lights (any light, not only
+visible ones); unused profiles get no slice at all (a remap per pass, since several features may draw one store with
+different lists); release delay 15 s (`LightProfileReleaseDelay`); `LookupTableStrategy { FewerRebuilds, LeastMemory }`
+(a "Balanced" grid growth was considered: doubling an atlas's shorter side is exactly FewerRebuilds' doubling, so it was
+dropped).
+
+- **Store:** each point pool counts lights per profile index (`ProfileUsers`, `ProfileUsageVersion`; updated on add, set,
+  remove and clear). `LightStore.PointLightProfileRange` / `IsPointLightProfileUsed` / `PointLightProfileUsageKey`.
+- **Slots** (`PointLightProfileSlots`, an IDisposable struct on native memory): slice = a stable ID of
+  `UnsafeSlotAllocator` (Collections.Specialized; freed IDs reused, the latest first), state in a `NativeList` by ID, a
+  `NativeHashMap<UnityObjectId, int>` from profile identity to slice (`UnityObjectId`: `EntityId` on 6000.3+, the instance
+  ID before). Shrinking packs the IDs through a fresh allocator.
+- **Holder:** `Update(rows, slices, used, baking)`: unused slices aren't baked, a count of 0 frees the texture, a resize
+  copies every finished slice still wanted (`Graphics.CopyTexture`, or between readable CPU arrays; rebaked otherwise).
+- **Remap:** R16_SFloat texture, one texel per profile index, `Load` in the vertex stage (`FulumaPointSliceOfProfile`);
+  R16_UInt can't be created ("not supported for Sample usage"). A material array (3 slice bytes per float, 1032 profiles
+  at most) measured the same: 15C 53.9 M vs 53.1-54.3 M (texture), 11T 17.32-17.37 M vs 17.33-17.45 M, so the texture
+  won on its missing cap (`Fuluma/Assets/Archive/PointLightProfileRemapArray/`).
+
 ### Not done / open
 
 - Steps 3-4 of section 7 (spot tables, composite LUT).
 - RGB tables; a tool baking raw tables into project textures.
 - The 15C's +6% from the profiles work: re-measure now that the slice varying is packed.
 - The point-lamp resolution limit above; Metal was compiled, not run.
-- A cheaper table mode for far LODs (the kept Quality field).
+- A cheaper mode for far LODs (the kept Quality field) that removes work, e.g. a 1D whole-chord table for uncut rays.
+  A smaller table alone was measured and dropped (below).

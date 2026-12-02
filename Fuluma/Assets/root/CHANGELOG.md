@@ -171,6 +171,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   profile 0, the render feature) in a Properties window.
 - Light Profile's Inspector shows only the chosen source's fields, and warns about raw tables that draw wrong: smaller
   than 8 x 16 texels, 8 bits per channel or block-compressed, normalized (0 to 1 only) or sRGB.
+- **Lazy profile slices:** the table holds one slice per profile some light of the store uses (the Scattering settings
+  count as one; no point lights, no table), keyed by the profile itself so reordering the list moves no slice; a
+  light's profile reaches its slice through a remap texture (R16_SFloat, one texel per profile index, read once per
+  vertex). A slice no light uses stays for **Light Profile Release Delay** (`LightProfileReleaseDelay`, 15 s) and is
+  then freed; `ReleaseUnusedLightProfiles()` frees them at once. **Lookup Table Strategy** (`LookupTableStrategy`):
+  FewerRebuilds (default: doubles when full, reuses freed slices, shrinks at a quarter use) or LeastMemory (exactly the
+  slices in use). When the slice count changes, kept slices are copied on the GPU instead of rebaked. Measured on a
+  Mali-G52 and G77: the remap costs nothing measurable (a material-array remap measured the same and is archived).
 - Profiler marker `Fuluma.PointLights.LookupBake`; samplers "Fuluma Bake PointLight Chord Table" and "Fuluma Bake
   PointLight Chord Segments" (`FulumaProfiling.PointLookupTableName`, `PointLookupSegmentsName`).
 

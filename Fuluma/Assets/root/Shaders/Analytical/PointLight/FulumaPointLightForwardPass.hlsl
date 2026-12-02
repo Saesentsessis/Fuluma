@@ -119,8 +119,8 @@ Varyings FulumaPointLightVertex(Attributes input)
     output.positionCS = TransformWorldToHClip(positionWS);
     output.viewVectorWS = positionWS - cameraPosition;
     output.lightToCameraRange = float4(cameraPosition - light.position, light.range);
-    // A profile past the feature's list draws with slice 0 (PointLightData.Profile).
-    uint slice = light.profile < (uint)_FulumaPointChordSlices ? light.profile : 0u;
+    // Only profiles some light uses have a slice: the remap gives it (PointLightProfileSlots.cs).
+    uint slice = FulumaPointSliceOfProfile(light.profile);
     output.radianceInverseRange2 = float4(light.radiance * FulumaPointLightScale(light.range),
         rcp(light.range * light.range));
 #if defined(FULUMA_POINT_SLICE_OWN_ROW)

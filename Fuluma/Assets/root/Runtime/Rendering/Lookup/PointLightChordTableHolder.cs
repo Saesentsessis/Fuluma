@@ -26,8 +26,10 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 	/// <item>GPU: <see cref="IsGpuBakePending"/> asks the pass to record a slice's bake into the frame before its draws
 	/// (render graph passes, or the Compatibility path's camera setup), then <see cref="MarkGpuBaked"/>.</item>
 	/// </list>
-	/// A change of size, baking type or slice count recreates the array (every slice rebakes); a changed slice rebakes alone.
-	/// A render texture that loses its content (device loss, the Editor releasing it) is recreated and rebaked by
+	/// A change of size or baking type recreates the array and rebakes every slice. A change of slice count recreates it
+	/// too, but copies every finished slice whose description is still wanted into its new place on the GPU (rebaked where
+	/// the device can't copy textures, or where its bake hadn't finished); a changed slice rebakes alone, and a slice marked
+	/// unused is never baked. A render texture that loses its content (device loss, the Editor releasing it) is recreated and rebaked by
 	/// <see cref="BeforeCamera"/>, as HDRP does for its pre-integrated lookup textures.
 	/// </summary>
 	internal sealed class PointLightChordTableHolder : IDisposable
@@ -67,6 +69,13 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		private LookupTableBaking _baking;
 		private PointLightChordSlice[] _slices = Array.Empty<PointLightChordSlice>();
 		private bool[] _gpuPending = Array.Empty<bool>();
+
+		/// <summary>
+		/// Per slice: whether it holds a profile in use (unused slices are never baked), and whether its content is finished
+		/// on the GPU (CPU bake uploaded, or GPU bake run), so a resize can copy it.
+		/// </summary>
+		private bool[] _used = Array.Empty<bool>();
+		private bool[] _baked = Array.Empty<bool>();
 
 		/// <summary>
 		/// CPU bakes in flight: the slice, its values, the jobs writing them.
@@ -127,9 +136,14 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		public int Rows => _rows;
 
 		/// <summary>
-		/// Slices in the array: 1 + the feature's profiles.
+		/// Slices in the array (0 while there is none).
 		/// </summary>
-		public int SliceCount => _slices.Length;
+		public int SliceCount => _table != null ? _slices.Length : 0;
+
+		/// <summary>
+		/// Whether slice <paramref name="slice"/> holds a profile in use.
+		/// </summary>
+		public bool IsUsed(int slice) => _used[slice];
 
 		public ComputeShader Compute => _compute;
 
@@ -179,30 +193,76 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		}
 
 		/// <summary>
-		/// Makes the table array match the arguments: recreated when the size, the baking type or the slice count changed,
-		/// a slice rebaked (deferred) when its description changed, untouched otherwise.
+		/// <see cref="Update(int, ReadOnlySpan{PointLightChordSlice}, ReadOnlySpan{bool}, LookupTableBaking)"/> with every
+		/// slice in use (at least one).
 		/// </summary>
-		/// <returns>Whether <see cref="Table"/> is a new texture (materials must take it).</returns>
 		public bool Update(int rows, ReadOnlySpan<PointLightChordSlice> slices, LookupTableBaking requested)
+		{
+			var count = math.max(1, slices.Length);
+			var padded = new PointLightChordSlice[count];
+			slices.CopyTo(padded);
+			var used = new bool[count];
+			Array.Fill(used, true);
+			return Update(rows, padded, used, requested);
+		}
+
+		/// <summary>
+		/// Makes the table array match the arguments: one slice per entry of <paramref name="slices"/> (none: no array at
+		/// all), baked only where <paramref name="used"/> is set. Recreated when the size or baking type changed (every slice
+		/// rebakes) or the slice count changed (finished slices still wanted are copied over); a slice whose description
+		/// changed rebakes (deferred) alone; untouched otherwise.
+		/// </summary>
+		/// <returns>Whether <see cref="Table"/> is a new texture, or gone (materials must take it).</returns>
+		public bool Update(int rows, ReadOnlySpan<PointLightChordSlice> slices, ReadOnlySpan<bool> used, LookupTableBaking requested)
 		{
 			rows = PointLightChordTable.ClampRows(rows);
 			var baking = Resolve(requested, rows, GpuCapabilities.Current);
-			var count = math.max(1, slices.Length);
+			var count = slices.Length;
 
+			if (count == 0)
+			{
+				if (_table == null)
+					return false;
+
+				CancelCpuBakes();
+				DestroyTextures();
+				ResizeState(0);
+				return true;
+			}
+
+			var resize = _table != null && _rows == rows && _baking == baking && _slices.Length != count;
 			var recreate = _table == null || _rows != rows || _baking != baking || _slices.Length != count;
-			if (recreate == false && slices.SequenceEqual(_slices))
+			if (recreate == false && slices.SequenceEqual(_slices) && used.SequenceEqual(_used))
 				return false;
 
 			using var profilerScope = FulumaProfiling.PointLookupBake.Auto();
 
+			// A resize keeps the old array until its finished, still wanted slices are copied over.
+			var oldTable = resize ? _table : null;
+			var oldSlices = resize ? _slices : null;
+			var oldBaked = resize ? _baked : null;
 			if (recreate)
 			{
 				CancelCpuBakes();
-				DestroyTextures();
+				if (resize)
+				{
+					// Only the handles and curves: the old texture is still the copy source.
+					_handle?.Release();
+					_handle = null;
+					_table = null;
+					_curvesHandle?.Release();
+					_curvesHandle = null;
+					CoreUtils.Destroy(_curves);
+					_curves = null;
+				}
+				else
+				{
+					DestroyTextures();
+				}
+
 				_rows = rows;
 				_baking = baking;
-				_slices = new PointLightChordSlice[count];
-				_gpuPending = new bool[count];
+				ResizeState(count);
 				_table = baking == LookupTableBaking.CPU
 					? CreateCpuTable(rows, count)
 					: PointLightChordTableGpuBaker.CreateTable(rows, count, randomWrite: baking == LookupTableBaking.PreferGPUCompute);
@@ -216,17 +276,33 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			}
 
 			var curvesChanged = false;
+			var copiedOnCpu = false;
 			for (var slice = 0; slice < count; slice++)
 			{
-				var description = slice < slices.Length ? slices[slice] : default;
-				if (recreate == false && description.Equals(_slices[slice]))
+				var description = slices[slice];
+				var isUsed = used[slice];
+				if (recreate == false && description.Equals(_slices[slice]) && isUsed == _used[slice])
 					continue;
 
 				_slices[slice] = description;
+				_used[slice] = isUsed;
+				_baked[slice] = false;
+				if (isUsed == false)
+				{
+					_gpuPending[slice] = false;
+					continue;
+				}
+
 				if (description.Source == LightProfileSource.Curve)
 				{
 					WriteCurve(slice, description.Profile);
 					curvesChanged = true;
+				}
+
+				if (oldTable != null && TryCopySlice(oldTable, oldSlices, oldBaked, description, slice, ref copiedOnCpu))
+				{
+					_baked[slice] = true;
+					continue;
 				}
 
 				if (baking == LookupTableBaking.CPU)
@@ -234,6 +310,12 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 				else
 					_gpuPending[slice] = true;
 			}
+
+			if (copiedOnCpu)
+				((Texture2DArray)_table).Apply(false, false);
+
+			if (oldTable != null)
+				CoreUtils.Destroy(oldTable);
 
 			if (curvesChanged || recreate)
 				_curves.Apply(false, false);
@@ -272,6 +354,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 					}
 
 					values.Dispose();
+					_baked[slice] = true;
 				}
 
 				_cpuBakes.Clear();
@@ -284,20 +367,77 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			if (_table is RenderTexture texture && texture.IsCreated() == false)
 			{
 				texture.Create();
-				Array.Fill(_gpuPending, true);
+				for (var slice = 0; slice < _used.Length; slice++)
+				{
+					_gpuPending[slice] = _used[slice];
+					_baked[slice] = false;
+				}
 			}
 		}
 
 		/// <summary>
 		/// The GPU bake recorded for slice <paramref name="slice"/> has run.
 		/// </summary>
-		public void MarkGpuBaked(int slice) => _gpuPending[slice] = false;
+		public void MarkGpuBaked(int slice)
+		{
+			_gpuPending[slice] = false;
+			_baked[slice] = true;
+		}
 
 		public void Dispose()
 		{
 			CancelCpuBakes();
 			DestroyTextures();
 			CoreUtils.Destroy(_rasterMaterial);
+		}
+
+		/// <summary>
+		/// The per-slice state arrays at <paramref name="count"/> slices, cleared.
+		/// </summary>
+		private void ResizeState(int count)
+		{
+			_slices = new PointLightChordSlice[count];
+			_gpuPending = new bool[count];
+			_used = new bool[count];
+			_baked = new bool[count];
+		}
+
+		/// <summary>
+		/// Copies a finished slice of <paramref name="oldTable"/> with the same description into slice
+		/// <paramref name="slice"/> of the new table: on the GPU where the device copies textures, else between two
+		/// readable CPU arrays (<paramref name="copiedOnCpu"/>: the new array needs an Apply). False when no such slice exists
+		/// or it can't be copied (the caller bakes instead).
+		/// </summary>
+		private bool TryCopySlice(Texture oldTable, PointLightChordSlice[] oldSlices, bool[] oldBaked,
+			in PointLightChordSlice description, int slice, ref bool copiedOnCpu)
+		{
+			var source = -1;
+			for (var i = 0; i < oldSlices.Length; i++)
+			{
+				if (oldBaked[i] && oldSlices[i].Equals(description))
+				{
+					source = i;
+					break;
+				}
+			}
+
+			if (source < 0)
+				return false;
+
+			if (CopiesSlicesOnGpu)
+			{
+				Graphics.CopyTexture(oldTable, source, 0, _table, slice, 0);
+				return true;
+			}
+
+			if (oldTable is Texture2DArray oldArray && oldArray.isReadable && _table is Texture2DArray newArray && newArray.isReadable)
+			{
+				newArray.SetPixelData(oldArray.GetPixelData<half2>(0, source), 0, slice);
+				copiedOnCpu = true;
+				return true;
+			}
+
+			return false;
 		}
 
 		/// <summary>

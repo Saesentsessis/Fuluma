@@ -21,10 +21,11 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
         // Depth test of the outside pass: LessEqual, or Always when the feature doesn't use scene depth.
         [Enum(UnityEngine.Rendering.CompareFunction)] _FulumaOutsideZTest("Outside Pass Depth Test", Float) = 4
         _FulumaClipPieceLimit("Clip Box Piece Limit", Float) = 3
-        // The chord table array and its slice count (PointLightChordTableHolder.cs); declared so material
-        // copies carry them.
+        // The chord table array (PointLightChordTableHolder.cs) and the profile-to-slice remap (PointLightProfileSlots.cs);
+        // declared so material copies carry them.
         [NoScaleOffset] _FulumaPointChordTable("Chord Table", 2DArray) = "" {}
-        _FulumaPointChordSlices("Chord Table Slices", Float) = 1
+        [NoScaleOffset] _FulumaPointProfileSlices("Profile Slices", 2D) = "black" {}
+        _FulumaPointProfileCount("Profile Count", Float) = 1
         _FulumaPointChordScale("Chord Table Addressing", Vector) = (1, 0, 1, 0)
     }
 

@@ -109,7 +109,13 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private static readonly int NearFadeDistanceId = Shader.PropertyToID("_FulumaNearFadeDistance");
 		private static readonly int ChordTableId = Shader.PropertyToID("_FulumaPointChordTable");
 		private static readonly int ChordScaleId = Shader.PropertyToID("_FulumaPointChordScale");
-		private static readonly int ChordSlicesId = Shader.PropertyToID("_FulumaPointChordSlices");
+		private static readonly int ProfileSlicesId = Shader.PropertyToID("_FulumaPointProfileSlices");
+		private static readonly int ProfileCountId = Shader.PropertyToID("_FulumaPointProfileCount");
+
+		/// <summary>
+		/// Default of the release delay (<see cref="SetLightProfileSlots"/>), seconds.
+		/// </summary>
+		public const float DefaultLightProfileReleaseDelay = 15f;
 		private static readonly int VisibleLightsId = Shader.PropertyToID("_FulumaVisiblePointLights");
 		private static readonly int VisibleOffsetId = Shader.PropertyToID("_FulumaVisibleOffset");
 		private static readonly int LowResDepthId = Shader.PropertyToID("_FulumaLowResDepth");
@@ -374,10 +380,24 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private PointLightChordModel _lookupModel;
 
 		/// <summary>
-		/// The feature's light profiles (slices 1 and up), and the slice descriptions handed to the holder (reused).
+		/// The feature's light profiles (a light's profile p is entry p - 1), which profiles have slices, and the slice
+		/// descriptions and use flags handed to the holder (reused).
 		/// </summary>
 		private LightProfile[] _lookupProfiles = System.Array.Empty<LightProfile>();
+		private PointLightProfileSlots _profileSlots;
 		private PointLightChordSlice[] _lookupSlices = System.Array.Empty<PointLightChordSlice>();
+		private bool[] _lookupSliceUsed = System.Array.Empty<bool>();
+		private float _profileReleaseDelay = DefaultLightProfileReleaseDelay;
+		private LookupTableStrategy _lookupStrategy;
+		private bool _releaseUnusedProfiles;
+
+		/// <summary>
+		/// Profile index to slice, as the shader reads it: an R16_SFloat texture, one texel per profile index (exact integers
+		/// up to 2048, the texture array's layer limit; Unity won't create integer textures it can't sample). A material array
+		/// measured the same on phones and capped the profiles (archived in the repository's
+		/// Fuluma/Assets/Archive/PointLightProfileRemapArray).
+		/// </summary>
+		private Texture2D _profileRemap;
 
 		private PointLightCuller _culler;
 
@@ -495,6 +515,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				CreateLowResolutionMaterial();
 
 			_culler = new PointLightCuller();
+			_profileSlots = new PointLightProfileSlots(Unity.Collections.Allocator.Persistent);
 			_drawProperties = new MaterialPropertyBlock();
 			_lowResolutionDrawProperties = new MaterialPropertyBlock();
 
@@ -689,6 +710,39 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
+		/// How profile slices come and go (<see cref="PointLightProfileSlots"/>): a profile no light has used for
+		/// <paramref name="releaseDelay"/> seconds loses its slice, and the array's slice count follows
+		/// <paramref name="strategy"/>. Applies from the next camera.
+		/// </summary>
+		public void SetLightProfileSlots(float releaseDelay, LookupTableStrategy strategy)
+		{
+			_profileReleaseDelay = math.max(0f, releaseDelay);
+			_lookupStrategy = strategy;
+		}
+
+		/// <summary>
+		/// Frees every profile slice no light uses at the next camera, without waiting for the release delay, and shrinks the
+		/// array as far as the strategy allows.
+		/// </summary>
+		public void ReleaseUnusedLightProfiles() => _releaseUnusedProfiles = true;
+
+		/// <summary>
+		/// Slices the table array has (occupied or free), as of the last prepared camera (tests).
+		/// </summary>
+		internal int ProfileSliceCapacity => _profileSlots.Capacity;
+
+		/// <summary>
+		/// Slices holding a profile some light uses (or used within the release delay), as of the last prepared camera
+		/// (tests).
+		/// </summary>
+		internal int OccupiedProfileSlices => _profileSlots.Occupied;
+
+		/// <summary>
+		/// The slice profile index <paramref name="profile"/> draws with, as of the last prepared camera (tests).
+		/// </summary>
+		internal int SliceOfProfile(int profile) => _profileSlots.Remap[math.min(profile, _profileSlots.Remap.Length - 1)];
+
+		/// <summary>
 		/// Global multiplier on every light's brightness (the materials' <c>_Intensity</c>). Applies immediately.
 		/// </summary>
 		public void SetIntensity(float intensity)
@@ -744,6 +798,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_clipBoxesEnabled = false;
 			_chordTable?.Dispose();
 			_chordTable = null;
+			_profileSlots.Dispose();
+			CoreUtils.Destroy(_profileRemap);
+			_profileRemap = null;
 
 			LightGpuMirror.UntraceHolder(this);
 			_mirror?.Release();
@@ -845,6 +902,35 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			ApplyLookupTable(_material);
 			ApplyLookupTable(_lowResolutionMaterial);
 			_holderVersion++;
+		}
+
+		/// <summary>
+		/// The remap (profile index to slice) where the shader reads it: the R16_SFloat texture, recreated when the profile
+		/// range outgrows it.
+		/// </summary>
+		private void UploadProfileRemap()
+		{
+			var remap = _profileSlots.Remap;
+
+			var width = math.ceilpow2(math.max(remap.Length, 1));
+			if (_profileRemap == null || _profileRemap.width < width)
+			{
+				CoreUtils.Destroy(_profileRemap);
+				_profileRemap = new Texture2D(width, 1, UnityEngine.Experimental.Rendering.GraphicsFormat.R16_SFloat,
+					UnityEngine.Experimental.Rendering.TextureCreationFlags.None)
+				{
+					name = "Fuluma Point Light Profile Slices",
+					hideFlags = HideFlags.HideAndDontSave,
+					filterMode = FilterMode.Point,
+					wrapMode = TextureWrapMode.Clamp
+				};
+			}
+
+			var texels = _profileRemap.GetPixelData<half>(0);
+			for (var profile = 0; profile < texels.Length; profile++)
+				texels[profile] = new half(profile < remap.Length ? remap[profile] : 0);
+
+			_profileRemap.Apply(false, false);
 		}
 
 		/// <summary>
@@ -1079,6 +1165,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			material = materials[index] ??= new Material(holder.shader) { hideFlags = HideFlags.HideAndDontSave };
 			syncedVersions[index] = _holderVersion;
 			material.CopyPropertiesFromMaterial(holder);
+			ApplyLookupTable(material);
 			material.SetKeyword(_clipBoxSingleKeyword, clipClass == ClipClassJob.OneBox);
 			material.SetKeyword(_clipBoxPairKeyword, clipClass == ClipClassJob.KeepMinusSubtract);
 			material.SetKeyword(_clipBoxUnionKeyword, clipClass == ClipClassJob.TwoKeeps);
@@ -1196,40 +1283,49 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// Describes every slice (slice 0: the feature's model; then one per profile, its anisotropy with the feature's
-		/// falloff and lamp) and hands them to the holder, which recreates, rebakes changed slices (deferred to the next
-		/// camera that draws: BeforeCamera and the GPU bake passes) or does nothing.
+		/// Brings the profile slots up to date with the store's lights (<see cref="PointLightProfileSlots"/>), describes
+		/// every slice (a profile's anisotropy with the feature's falloff and lamp, or the feature's own model) and hands them
+		/// to the holder, which recreates (copying the slices it keeps), rebakes changed slices (deferred to the next camera
+		/// that draws: BeforeCamera and the GPU bake passes) or does nothing. A changed remap is uploaded.
 		/// </summary>
-		/// <returns>Whether the table is a new texture.</returns>
+		/// <returns>Whether the holders must take new bindings (a new or resized table, or a new remap).</returns>
 		private bool UpdateLookupTable()
 		{
-			var count = 1 + _lookupProfiles.Length;
-			if (_lookupSlices.Length != count)
-				_lookupSlices = new PointLightChordSlice[count];
+			var layoutChanged = _profileSlots.Update(_mirror?.Store, _lookupProfiles, Time.realtimeSinceStartupAsDouble,
+				_profileReleaseDelay, _lookupStrategy, _releaseUnusedProfiles);
+			_releaseUnusedProfiles = false;
 
-			_lookupSlices[0] = new PointLightChordSlice(_lookupModel, null);
-			for (var i = 0; i < _lookupProfiles.Length; i++)
+			var capacity = _profileSlots.Capacity;
+			if (_lookupSlices.Length != capacity)
 			{
-				var profile = _lookupProfiles[i];
-				var model = profile != null ? new PointLightChordModel(profile.Anisotropy, _lookupModel.Falloff, _lookupModel.Glare) : _lookupModel;
-				_lookupSlices[i + 1] = new PointLightChordSlice(model, profile);
+				_lookupSlices = new PointLightChordSlice[capacity];
+				_lookupSliceUsed = new bool[capacity];
 			}
 
+			_profileSlots.Describe(_lookupProfiles, _lookupModel, _lookupSlices, _lookupSliceUsed);
 			_chordTable ??= new PointLightChordTableHolder(_lookupCompute, _lookupRasterShader);
-			return _chordTable.Update(_lookupRows, _lookupSlices, _lookupBaking);
+			var recreated = _chordTable.Update(_lookupRows, _lookupSlices, _lookupSliceUsed, _lookupBaking);
+
+			if (layoutChanged || _profileRemap == null)
+				UploadProfileRemap();
+
+			return recreated || layoutChanged;
 		}
 
 		/// <summary>
-		/// The table, its addressing and its slice count on a holder.
+		/// The table, its addressing and the profile remap on a holder.
 		/// </summary>
 		private void ApplyLookupTable(Material material)
 		{
-			if (material == null)
+			if (material == null || _chordTable == null)
 				return;
 
 			material.SetTexture(ChordTableId, _chordTable.Table);
-			material.SetVector(ChordScaleId, PointLightChordTable.ShaderScale(_chordTable.Rows));
-			material.SetFloat(ChordSlicesId, _chordTable.SliceCount);
+			if (_chordTable.Table != null)
+				material.SetVector(ChordScaleId, PointLightChordTable.ShaderScale(_chordTable.Rows));
+
+			material.SetFloat(ProfileCountId, _profileSlots.Remap.Length);
+			material.SetTexture(ProfileSlicesId, _profileRemap);
 		}
 
 		/// <summary>

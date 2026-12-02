@@ -86,6 +86,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		private bool _pointProfilesReplaced;
 		private LightProfile[] _previousPointProfiles;
 		private LookupTableBaking _previousPointLookupBaking;
+		private bool _profileSlotsReplaced;
+		private float _previousReleaseDelay;
+		private LookupTableStrategy _previousStrategy;
 		private bool _previousPointLods;
 
 		/// <summary>
@@ -362,6 +365,22 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		}
 
 		/// <summary>
+		/// The feature's light profile release delay and lookup table strategy until <see cref="Dispose"/>.
+		/// </summary>
+		public void UseLightProfileSlots(float releaseDelay, LookupTableStrategy strategy)
+		{
+			if (_profileSlotsReplaced == false)
+			{
+				_previousReleaseDelay = Feature.LightProfileReleaseDelay;
+				_previousStrategy = Feature.LookupTableStrategy;
+				_profileSlotsReplaced = true;
+			}
+
+			Feature.LightProfileReleaseDelay = releaseDelay;
+			Feature.LookupTableStrategy = strategy;
+		}
+
+		/// <summary>
 		/// The feature's Point Light LODs fidelity setting until <see cref="Dispose"/>.
 		/// </summary>
 		public void UsePointLightLods(bool enabled)
@@ -625,6 +644,12 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 
 			if (_pointProfilesReplaced)
 				Feature.PointLightProfiles = _previousPointProfiles;
+
+			if (_profileSlotsReplaced)
+			{
+				Feature.LightProfileReleaseDelay = _previousReleaseDelay;
+				Feature.LookupTableStrategy = _previousStrategy;
+			}
 
 			if (_pointLookupReplaced)
 			{

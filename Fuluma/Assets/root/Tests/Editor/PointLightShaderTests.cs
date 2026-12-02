@@ -214,7 +214,13 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			tableArray.Apply(false, false);
 			material.SetTexture("_FulumaPointChordTable", tableArray);
 			material.SetVector("_FulumaPointChordScale", PointLightChordTable.ShaderScale(table.height));
-			material.SetFloat("_FulumaPointChordSlices", 1f);
+			// One profile, slice 0: the remap the pass would upload.
+			var remap = new Texture2D(1, 1, UnityEngine.Experimental.Rendering.GraphicsFormat.R16_SFloat,
+				UnityEngine.Experimental.Rendering.TextureCreationFlags.None) { filterMode = FilterMode.Point };
+			remap.SetPixelData(new[] { new Unity.Mathematics.half(0) }, 0);
+			remap.Apply(false, false);
+			material.SetTexture("_FulumaPointProfileSlices", remap);
+			material.SetFloat("_FulumaPointProfileCount", 1f);
 
 			var transforms = new GraphicsBuffer(GraphicsBuffer.Target.Structured, 1, PackedPointTransformData.Size);
 			var lights = new GraphicsBuffer(GraphicsBuffer.Target.Structured, 1, PackedPointLightData.Size);
@@ -266,6 +272,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				Object.DestroyImmediate(target);
 				Object.DestroyImmediate(readback);
 				Object.DestroyImmediate(tableArray);
+				Object.DestroyImmediate(remap);
 				Object.DestroyImmediate(material);
 				Object.DestroyImmediate(lods.Mesh);
 			}

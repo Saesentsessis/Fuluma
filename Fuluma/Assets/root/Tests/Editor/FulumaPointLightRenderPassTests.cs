@@ -46,7 +46,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			bool forceGeneralClipVariant = false, float range = 4f, float totalTolerance = 0.01f, int msaaSamples = 1,
 			int lookupRows = PointLightChordTable.Rows,
 			LookupTableBaking lookupBaking = LookupTableBaking.PreferGPUCompute, LightProfile[] profiles = null,
-			ushort lightProfile = 0, double? expectedAnisotropy = null)
+			ushort lightProfile = 0, double? expectedAnisotropy = null, bool recreatePasses = false)
 		{
 			using var scene = new RenderScene(msaaSamples, Size);
 			if (orthographicSize > 0f)
@@ -62,6 +62,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			scene.UsePointLightLookupTable(lookupRows, lookupBaking);
 			if (profiles != null)
 				scene.UsePointLightProfiles(profiles);
+			if (recreatePasses)
+				scene.Feature.Create();
 			if (descriptor != null)
 			{
 				scene.UsePointLightLods(true);
@@ -525,7 +527,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.03f, lookupBaking: baking,
 					profiles: new[] { profile }, lightProfile: 1, expectedAnisotropy: 0.8, totalTolerance: 0.03f,
 					afterLitRender: pass => slices = pass.ChordTable != null ? TextureSlices(pass.ChordTable) : 0);
-				Assert.AreEqual(2, slices, "Slice 0 (the feature) and the profile's.");
+				Assert.AreEqual(1, slices, "Only the profile's slice: no light uses the Scattering settings.");
 			}
 			finally
 			{
@@ -539,6 +541,84 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			RenderTexture render => render.volumeDepth,
 			_ => 1
 		};
+
+		// Only used profiles have slices, and a resize keeps the finished ones: a light of profile 1 draws the same picture
+		// before and after a light of profile 2 (behind the camera) makes the array grow (Least Memory: 1 -> 2 slices), the
+		// kept slice copied on the GPU (or between readable arrays) instead of rebaked.
+		[TestCase(LookupTableBaking.PreferGPUCompute)]
+		[TestCase(LookupTableBaking.GPURaster)]
+		[TestCase(LookupTableBaking.CPU)]
+		public void Render_LightProfiles_GrowingTheArray_KeepsTheBakedSlices(LookupTableBaking baking)
+		{
+			var first = Profile(LightProfileSource.Model, 0.8f);
+			var second = Profile(LightProfileSource.Model, 0.3f);
+			try
+			{
+				using var scene = new RenderScene(1, Size);
+				scene.SetCamera(Vector3.zero, Vector3.forward);
+				scene.UseScattering(ScatteringPhase.Isotropic, 0f, DistanceFalloff.RangeScaled, LampGlare.None);
+				scene.UsePointLightLookupTable(PointLightChordTable.Rows, baking);
+				scene.UsePointLightProfiles(first, second);
+				scene.UseLightProfileSlots(1000f, LookupTableStrategy.LeastMemory);
+
+				var data = RenderScene.DefaultTestPointLight();
+				data.Profile = 1;
+				scene.AddPointLight(new Vector3(0.5f, -0.3f, 6f), data);
+
+				var capacity = 0;
+				var before = scene.RenderLightContribution(() => capacity = scene.Feature.PointLightRenderPass.ProfileSliceCapacity);
+				Assert.AreEqual(1, capacity);
+
+				data.Profile = 2;
+				var behind = scene.Feature.Store.AddPointLight(new float3(0f, 0f, -20f), data);
+				var after = scene.RenderLightContribution(() => capacity = scene.Feature.PointLightRenderPass.ProfileSliceCapacity);
+				scene.Feature.Store.Remove(behind);
+
+				Assert.AreEqual(2, capacity, "The array grew for profile 2.");
+				Assert.Greater(Total(before), 0.0);
+				Assert.AreEqual(Total(before), Total(after), Total(before) * 1e-3, "Profile 1's slice kept its content.");
+			}
+			finally
+			{
+				Object.DestroyImmediate(first);
+				Object.DestroyImmediate(second);
+			}
+		}
+
+		// A slice no light uses stays for the release delay, and goes at once on an explicit release.
+		[Test]
+		public void Render_LightProfiles_UnusedSlices_StayUntilReleased()
+		{
+			var profile = Profile(LightProfileSource.Model, 0.5f);
+			try
+			{
+				using var scene = new RenderScene(1, Size);
+				scene.SetCamera(Vector3.zero, Vector3.forward);
+				scene.UsePointLightProfiles(profile);
+				scene.UseLightProfileSlots(1000f, LookupTableStrategy.LeastMemory);
+				scene.AddPointLight(new Vector3(0f, 0f, 7f), RenderScene.DefaultTestPointLight());
+
+				var data = RenderScene.DefaultTestPointLight();
+				data.Profile = 1;
+				var light = scene.Feature.Store.AddPointLight(new float3(0f, 0f, -20f), data);
+				var occupied = 0;
+				scene.RenderLightContribution(() => occupied = scene.Feature.PointLightRenderPass.OccupiedProfileSlices);
+				Assert.AreEqual(2, occupied, "The Scattering settings and the profile.");
+
+				scene.Feature.Store.Remove(light);
+				scene.RenderLightContribution();
+				scene.RenderLightContribution(() => occupied = scene.Feature.PointLightRenderPass.OccupiedProfileSlices);
+				Assert.AreEqual(2, occupied, "Within the release delay the slice stays.");
+
+				scene.Feature.ReleaseUnusedLightProfiles();
+				scene.RenderLightContribution(() => occupied = scene.Feature.PointLightRenderPass.OccupiedProfileSlices);
+				Assert.AreEqual(1, occupied, "Released on request.");
+			}
+			finally
+			{
+				Object.DestroyImmediate(profile);
+			}
+		}
 
 		// A profile index past the list draws with slice 0 (the feature's model, isotropic here).
 		[Test]

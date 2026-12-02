@@ -75,6 +75,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private static LightBufferTiming Defined(LightBufferTiming value)
 			=> (uint)value > (uint)LightBufferTiming.BeforeOpaques ? LightBufferTiming.Auto : value;
 
+		private static LookupTableStrategy Defined(LookupTableStrategy value)
+			=> (uint)value > (uint)LookupTableStrategy.LeastMemory ? LookupTableStrategy.FewerRebuilds : value;
+
 		/// <summary>
 		/// A camera rendering into a depth-only texture (shadow or depth captures).
 		/// </summary>
@@ -161,8 +164,14 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		[Tooltip("How the lookup table is baked: compute shader, a full-screen triangle (devices without compute shaders), or a CPU job. Each falls back to the next one when the device can't do it.")]
 		[SerializeField] private LookupTableBaking pointLightLookupBaking = LookupTableBaking.PreferGPUCompute;
 
-		[Tooltip("Light profiles for the lookup table: a point light's Profile 1 uses the first entry, 2 the second, and so on; 0 uses the Scattering settings above. Each profile is one slice of the table (rows x rows x 8 bytes).")]
+		[Tooltip("Light profiles for the lookup table: a point light's Profile 1 uses the first entry, 2 the second, and so on; 0 uses the Scattering settings above. A profile takes a slice of the table (rows x rows x 8 bytes) only while lights use it.")]
 		[SerializeField] private LightProfile[] pointLightProfiles = System.Array.Empty<LightProfile>();
+
+		[Tooltip("Seconds a light profile's table slice stays after the last light using it is gone (0: freed at the next camera). Lights that come back within it reuse the slice without a rebake.")]
+		[SerializeField, Min(0f)] private float lightProfileReleaseDelay = FulumaPointLightRenderPass.DefaultLightProfileReleaseDelay;
+
+		[Tooltip("How the lookup table's slice count follows the profiles in use. Fewer Rebuilds: doubles when full and keeps free slices for the next profiles, shrinks only at a quarter use (up to twice the memory). Least Memory: exactly the slices in use, recreated on every change.")]
+		[SerializeField] private LookupTableStrategy lookupTableStrategy = LookupTableStrategy.FewerRebuilds;
 
 		[Tooltip("FulumaPointChordTableBake, the lookup table's compute bake (filled in by the Editor when empty, so builds include it).")]
 		[SerializeField] private ComputeShader pointLightLookupComputeShader;
@@ -532,6 +541,40 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				ApplyScattering();
 			}
 		}
+
+		/// <summary>
+		/// Seconds a light profile's table slice stays after the last light using it is gone (0: freed at the next camera).
+		/// Applies from the next camera.
+		/// </summary>
+		public float LightProfileReleaseDelay
+		{
+			get => lightProfileReleaseDelay;
+			set
+			{
+				lightProfileReleaseDelay = ClampFinite(value, 0f, float.MaxValue, FulumaPointLightRenderPass.DefaultLightProfileReleaseDelay);
+				ApplyScattering();
+			}
+		}
+
+		/// <summary>
+		/// How the lookup table's slice count follows the light profiles in use (<see cref="Lookup.LookupTableStrategy"/>).
+		/// Applies from the next camera.
+		/// </summary>
+		public LookupTableStrategy LookupTableStrategy
+		{
+			get => lookupTableStrategy;
+			set
+			{
+				lookupTableStrategy = Defined(value);
+				ApplyScattering();
+			}
+		}
+
+		/// <summary>
+		/// Frees, at the next camera, every light profile slice no light uses, without waiting for
+		/// <see cref="LightProfileReleaseDelay"/>, and shrinks the lookup table as far as its strategy allows.
+		/// </summary>
+		public void ReleaseUnusedLightProfiles() => _pointLightRenderPass?.ReleaseUnusedLightProfiles();
 
 		/// <summary>
 		/// The point light lookup table's compute bake (<see cref="LookupTableBaking.PreferGPUCompute"/>); null: that bake
@@ -1137,6 +1180,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		{
 			_spotLightRenderPass?.SetScattering(scatteringPhase, scatteringAnisotropy, distanceFalloff, lampGlare);
 			_pointLightRenderPass?.SetLookupTable(pointLightLookupRows, pointLightLookupBaking, pointLightProfiles);
+			_pointLightRenderPass?.SetLightProfileSlots(lightProfileReleaseDelay, lookupTableStrategy);
 			_pointLightRenderPass?.SetScattering(scatteringPhase, scatteringAnisotropy, distanceFalloff, lampGlare);
 		}
 
@@ -1337,6 +1381,10 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			if ((uint)pointLightLookupBaking > (uint)LookupTableBaking.CPU)
 				pointLightLookupBaking = LookupTableBaking.PreferGPUCompute;
+
+			lightProfileReleaseDelay = ClampFinite(lightProfileReleaseDelay, 0f, float.MaxValue,
+				FulumaPointLightRenderPass.DefaultLightProfileReleaseDelay);
+			lookupTableStrategy = Defined(lookupTableStrategy);
 		}
 
 		/// <summary>

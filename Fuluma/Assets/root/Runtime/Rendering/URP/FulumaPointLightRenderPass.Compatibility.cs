@@ -45,7 +45,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			// This frame's settings and profile versions first: preparing the camera (which also refreshes) comes after this
 			// bake.
 			RefreshLookupTable();
-			if (_chordTable.Baking == LookupTableBaking.CPU)
+			if (_chordTable.Table == null || _chordTable.Baking == LookupTableBaking.CPU)
 				return;
 
 			// Recreates a render texture that lost its content (and asks for its bake).

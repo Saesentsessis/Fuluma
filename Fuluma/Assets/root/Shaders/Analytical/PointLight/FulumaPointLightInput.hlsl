@@ -36,8 +36,19 @@ CBUFFER_START(UnityPerMaterial)
     float _FulumaNearFadeDistance;  // _FULUMA_NEAR_FADE: eye-depth distance past the near plane over which the glow fades in
     float _FulumaClipPieceLimit;    // _FULUMA_CLIP_BOXES: most pieces of a ray integrated (3 to 5), the rest merge
     float4 _FulumaPointChordScale;  // the chord table's addressing, see PointLightChordTable.ShaderScale
-    float _FulumaPointChordSlices;  // slices in the table array (1 + the feature's light profiles)
+    float _FulumaPointProfileCount; // entries of the profile-to-slice remap (profile indices a light may hold)
 CBUFFER_END
+
+// Profile index to table slice (PointLightProfileSlots.cs): only profiles some light uses have a slice. One texel per
+// profile index (R16_SFloat: exact integers up to 2048, the texture array's layer limit), read with a load.
+Texture2D<float> _FulumaPointProfileSlices;
+
+// The table slice of a light's profile (an index past the remap draws with profile 0's slice).
+uint FulumaPointSliceOfProfile(uint profile)
+{
+    profile = profile < (uint)_FulumaPointProfileCount ? profile : 0u;
+    return (uint)(_FulumaPointProfileSlices.Load(int3(profile, 0, 0)) + 0.5);
+}
 
 // The chord table array Q(h, phi), one slice per light profile (PointLightChordTable.cs, PointLightChordTableHolder.cs):
 // rows = sqrt(h / range), columns = tan(phi / 2), any size (addressed through _FulumaPointChordScale). Bilinear and

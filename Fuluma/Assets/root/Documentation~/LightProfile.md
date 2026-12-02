@@ -16,8 +16,12 @@ table today; spot lights will bake the same description later.
    second, and so on. **0** (the default) uses the feature's own **Scattering** settings.
 3. An index past the list, or an empty list entry, uses the feature's settings.
 
-Each profile is one slice of the lookup table: rows × rows × 8 bytes (128 KB at the default 128 rows). Editing a profile
-rebakes its slice on the next frame; nothing is rebuilt.
+A profile takes one slice of the lookup table, rows × rows × 8 bytes (128 KB at the default 128 rows), only while some
+light uses it: profiles in the list that no light picks cost nothing. When the last light using a profile is gone, its
+slice stays for the feature's **Light Profile Release Delay** (15 s by default), so a light that comes back reuses it,
+then it is freed (`FulumaRenderFeature.ReleaseUnusedLightProfiles()` frees unused slices at once). How the table grows
+and shrinks is the feature's **Lookup Table Strategy**. Editing a profile rebakes its slice on the next frame; reordering
+the list moves no slice.
 
 ## Sources
 

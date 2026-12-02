@@ -148,7 +148,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		private void RecordLookupBake(RenderGraph renderGraph)
 		{
-			if (_chordTable == null || _chordTable.Baking == LookupTableBaking.CPU)
+			if (_chordTable == null || _chordTable.Table == null || _chordTable.Baking == LookupTableBaking.CPU)
 				return;
 
 			_lookupTexture = renderGraph.ImportTexture(_chordTable.Handle);

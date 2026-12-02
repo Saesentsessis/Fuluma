@@ -120,12 +120,16 @@ Each option is its own shader variant; see [Scattering](../README.md#scattering)
 | Point Light Shader      | `Hidden/Fuluma/Analytical/PointLight`, filled in by the Editor when empty so builds include it.                                                    | The package's shader | Shader                                                    | Recreates the pass                                                  |
 | Point Light Lookup Rows | Rows of the lookup table every point light draws through; it is twice as wide, 8 bytes per row² and slice (128 KB at 128 rows).                    | 128                  | 8 to 512                                                  | Next camera (recreates and rebakes the table)                       |
 | Point Light Lookup Baking | How the table is baked: Prefer GPU Compute, GPU Raster (a full-screen triangle) or CPU (Burst jobs). A type the device can't do falls back to the next one. | Prefer GPU Compute | Lookup Table Baking                                   | Next camera (recreates and rebakes the table)                       |
-| Point Light Profiles    | [Light Profiles](LightProfile.md), one table slice each: a point light's Profile 1 uses the first entry. Profile 0 uses the Scattering settings.  | Empty                | Light Profiles                                            | Next camera (a changed count recreates the table; edits rebake their slice) |
+| Point Light Profiles    | [Light Profiles](LightProfile.md): a point light's Profile 1 uses the first entry. Profile 0 uses the Scattering settings. A profile has a table slice only while lights use it. | Empty | Light Profiles                                 | Next camera (edits rebake their slice)                              |
+| Light Profile Release Delay | Seconds a profile's table slice stays after the last light using it is gone (0: freed at the next camera). Lights that come back within it reuse the slice without a rebake. | 15 | ≥ 0                                            | Next camera                                                         |
+| Lookup Table Strategy   | How the table's slice count follows the profiles in use. Fewer Rebuilds: doubles when full (1, 2, 4, 8...), keeps freed slices for the next profiles and shrinks only at a quarter use (up to twice the memory). Least Memory: exactly the slices in use, recreated on every change. | Fewer Rebuilds | Lookup Table Strategy                 | Next camera                                                         |
 | Point Light Lookup Compute Shader, Point Light Lookup Raster Shader | The table's bake shaders, filled in by the Editor when empty so builds include them. | The package's shaders | Shaders                                    | Recreates the pass                                                  |
 
 Point lights draw through a pre-integrated chord lookup table: two texture fetches per light and view ray, whatever the
-phase, falloff window or profile. Slice 0 is baked from the feature's Scattering settings; the table is baked on the
-first camera that draws and rebaked, slice by slice, when what it is baked from changes.
+phase, falloff window or profile. The table holds one slice per profile some light of the store uses (the feature's
+Scattering settings count as one; no point lights, no table). It is baked on the first camera that draws and rebaked,
+slice by slice, when what it is baked from changes; when its slice count changes, the slices it keeps are copied over on
+the GPU instead of rebaked.
 
 Point lights share the feature's Light Intensity, Scattering settings, Scene Depth, near-plane fade, clip boxes, light
 buffer and event with spot lights.
@@ -182,6 +186,8 @@ buffer and event with spot lights.
 | `NearPlaneFadeDistance`, `ClipBoxPieceLimit`, `MaxSpotLights`, `SpotLightDescriptor`, `SpotLightShader`                          | As in the Inspector.                                                                          |
 | `LightBufferScale`, `LightBufferLights`, `LargeLightScreenSize`, `LightBufferUpsample`, `LightBufferTiming`, `LightBufferShader` | Light buffer settings.                                                                        |
 | `SpotLightBufferSize`, `ClipBoxBufferSize`, `DynamicBufferCount`                                                                 | Read-only: the capacities used when a store's GPU buffers are created.                        |
+| `PointLightLookupRows`, `PointLightLookupBaking`, `PointLightProfiles`, `LightProfileReleaseDelay`, `LookupTableStrategy` | Point light lookup table settings; they apply from the next camera. |
+| `ReleaseUnusedLightProfiles()` | Frees, at the next camera, every profile slice no light uses, without waiting for the release delay, and shrinks the table as far as its strategy allows. |
 | `GpuBufferType`, `ActiveGpuBufferType` | The GPU Buffer Type setting (setting it recreates the pass), and the type it resolved to on this device (`GpuBufferStorage`: None, Structured or Constant). |
 
 > [!WARNING]
