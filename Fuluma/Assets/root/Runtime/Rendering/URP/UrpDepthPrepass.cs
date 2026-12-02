@@ -208,14 +208,17 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// Whether this device runs WebGL or WebGPU, where URP never primes depth.
+		/// Whether URP turns depth priming off for the web (WebGL and WebGPU). URP decides it at compile time, so it is
+		/// also true in the Editor while the build target is WebGL, and false for WebGPU on any other target: this
+		/// mirrors that exactly.
 		/// </summary>
 		private static bool IsWebGl()
 		{
-			if (s_deviceFlags == DeviceFlags.None)
-				s_deviceFlags = QueryDevice();
-
-			return (s_deviceFlags & DeviceFlags.WebGl) != 0;
+#if PLATFORM_WEBGL
+			return true;
+#else
+			return false;
+#endif
 		}
 
 		private static DeviceFlags QueryDevice()
@@ -226,13 +229,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			if (SystemInfo.supportsMultisampledTextures != 0 && SystemInfo.graphicsDeviceType != GraphicsDeviceType.OpenGLES3)
 				flags |= DeviceFlags.CopiesMsaaDepth;
-
-			var webGl = Application.platform == RuntimePlatform.WebGLPlayer;
-#if UNITY_6000_0_OR_NEWER
-			webGl |= SystemInfo.graphicsDeviceType == GraphicsDeviceType.WebGPU;
-#endif
-			if (webGl)
-				flags |= DeviceFlags.WebGl;
 
 			return flags;
 		}
@@ -317,8 +313,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			None = 0,
 			Queried = 1 << 0,
 			CopiesDepth = 1 << 1,
-			CopiesMsaaDepth = 1 << 2,
-			WebGl = 1 << 3
+			CopiesMsaaDepth = 1 << 2
 		}
 
 #if !UNITY_6000_3_OR_NEWER || (URP_COMPATIBILITY_MODE && !UNITY_6000_4_OR_NEWER)

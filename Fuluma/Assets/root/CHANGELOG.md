@@ -119,6 +119,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Light Buffer Timing Auto (Unity 6.2+): a depth prepass whose Prepass Layer Mask differs from the Opaque Layer Mask
   (among the camera's layers) counted as a full prepass, so the buffer was drawn from a depth missing some opaques and
   the glow showed through them. Auto now draws the buffer after the opaques in that case.
+- Light Buffer Timing Auto in the Editor with WebGL as the build target: URP turns depth priming off for every WebGL
+  build target, Editor included, while Fuluma checked the running platform and expected priming, so the buffer was
+  drawn from a depth URP never primed. Fuluma now uses URP's rule. WebGL players were not affected.
 
 ## [0.3.1] - 2026-12-01
 
