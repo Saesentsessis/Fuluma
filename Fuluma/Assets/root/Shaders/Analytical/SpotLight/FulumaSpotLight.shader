@@ -10,6 +10,10 @@
 //   FulumaSpotLightForwardPass.hlsl  vertex/fragment programs
 //   ../ShaderLibrary/Intersections.hlsl  ray vs. sphere-capped cone (shared by analytical lights)
 //   ../ShaderLibrary/ClipBoxes.hlsl      clip box intervals along the ray (clip box variants only)
+//
+// A keyword only one stage reads is declared for that stage (multi_compile_local_vertex / _fragment), so the other stage
+// compiles fewer programs; found by comparing each stage's bytecode with and without the keyword. The GPU buffer type
+// keywords stay on both stages: they pick the shader target.
 Shader "Hidden/Fuluma/Analytical/SpotLight"
 {
     Properties
@@ -63,24 +67,24 @@ Shader "Hidden/Fuluma/Analytical/SpotLight"
             // _CameraDepthTexture where depth can't be read as an input attachment, or the pass's low-resolution depth
             // when the lights draw into a downsampled buffer, or none (_DEPTH_NONE: the feature's "Use Scene Depth" off).
             // Local on purpose: URP's global keywords of the same name don't leak in.
-            #pragma multi_compile_local _ _FULUMA_DEPTH_INPUT_ATTACHMENT _FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA _DEPTH_LOW_RES _DEPTH_NONE
+            #pragma multi_compile_local_fragment _ _FULUMA_DEPTH_INPUT_ATTACHMENT _FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA _DEPTH_LOW_RES _DEPTH_NONE
 
             // Fades the glow where this pass's proxy fragments approach the near plane, which cuts them off with a hard
             // edge when the camera is near the light (feature toggle; only this pass, since only its lights can be
             // clipped by the near plane).
-            #pragma multi_compile_local _ _FULUMA_NEAR_FADE
+            #pragma multi_compile_local_fragment _ _FULUMA_NEAR_FADE
 
             // Lights limited by clip boxes (feature setting; only while the store uses boxes). Local, like the others.
             #pragma multi_compile_local _ _FULUMA_CLIP_BOX_SINGLE _FULUMA_CLIP_BOX_PAIR _FULUMA_CLIP_BOX_UNION _FULUMA_CLIP_BOX_EXCLUDE _FULUMA_CLIP_BOXES
 
             // Cancellation-free cone intersections for wide lights (feature toggle "Wide Cone Precision"): a few more
             // instructions per pixel, exact near the axis of cones wider than ~160 degrees.
-            #pragma multi_compile_local _ _FULUMA_WIDE_CONES
+            #pragma multi_compile_local_fragment _ _FULUMA_WIDE_CONES
 
             // Light model (feature settings "Scattering"): phase function, distance falloff, lamp glare.
-            #pragma multi_compile_local _ _FULUMA_PHASE_HG
-            #pragma multi_compile_local _ _FULUMA_FALLOFF_UNITY
-            #pragma multi_compile_local _ _FULUMA_POINT_LAMP
+            #pragma multi_compile_local_fragment _ _FULUMA_PHASE_HG
+            #pragma multi_compile_local_fragment _ _FULUMA_FALLOFF_UNITY
+            #pragma multi_compile_local_fragment _ _FULUMA_POINT_LAMP
 
             // Shading quality of the drawn LOD (SpotLightProxyDescriptor.Quality): Fast = one sample per ray.
             #pragma multi_compile_local _ _FULUMA_ONE_SAMPLE
@@ -120,19 +124,19 @@ Shader "Hidden/Fuluma/Analytical/SpotLight"
             // _CameraDepthTexture where depth can't be read as an input attachment, or the pass's low-resolution depth
             // when the lights draw into a downsampled buffer, or none (_DEPTH_NONE: the feature's "Use Scene Depth" off).
             // Local on purpose: URP's global keywords of the same name don't leak in.
-            #pragma multi_compile_local _ _FULUMA_DEPTH_INPUT_ATTACHMENT _FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA _DEPTH_LOW_RES _DEPTH_NONE
+            #pragma multi_compile_local_fragment _ _FULUMA_DEPTH_INPUT_ATTACHMENT _FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA _DEPTH_LOW_RES _DEPTH_NONE
 
             // Lights limited by clip boxes (feature setting; only while the store uses boxes). Local, like the others.
             #pragma multi_compile_local _ _FULUMA_CLIP_BOX_SINGLE _FULUMA_CLIP_BOX_PAIR _FULUMA_CLIP_BOX_UNION _FULUMA_CLIP_BOX_EXCLUDE _FULUMA_CLIP_BOXES
 
             // Cancellation-free cone intersections for wide lights (feature toggle "Wide Cone Precision"): a few more
             // instructions per pixel, exact near the axis of cones wider than ~160 degrees.
-            #pragma multi_compile_local _ _FULUMA_WIDE_CONES
+            #pragma multi_compile_local_fragment _ _FULUMA_WIDE_CONES
 
             // Light model (feature settings "Scattering"): phase function, distance falloff, lamp glare.
-            #pragma multi_compile_local _ _FULUMA_PHASE_HG
-            #pragma multi_compile_local _ _FULUMA_FALLOFF_UNITY
-            #pragma multi_compile_local _ _FULUMA_POINT_LAMP
+            #pragma multi_compile_local_fragment _ _FULUMA_PHASE_HG
+            #pragma multi_compile_local_fragment _ _FULUMA_FALLOFF_UNITY
+            #pragma multi_compile_local_fragment _ _FULUMA_POINT_LAMP
 
             // Shading quality of the drawn LOD (SpotLightProxyDescriptor.Quality): Fast = one sample per ray.
             #pragma multi_compile_local _ _FULUMA_ONE_SAMPLE

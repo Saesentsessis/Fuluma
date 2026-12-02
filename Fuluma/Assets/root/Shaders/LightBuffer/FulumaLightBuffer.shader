@@ -15,7 +15,8 @@
 // compile FulumaLightBuffer.hlsl, and their passes have the same order and names.
 // _FULUMA_CAMERA_DEPTH_TEXTURE (passes 0 and 2): the scene depth is URP's _CameraDepthTexture instead of the texture
 // the pass is given. The Compatibility path uses it where the camera's depth attachment can't be sampled (MSAA, or no
-// intermediate depth), since C# there can't bind URP's depth texture.
+// intermediate depth), since C# there can't bind URP's depth texture. Both keywords are fragment-only (the vertex stage is
+// Blitter's shared triangle).
 Shader "Hidden/Fuluma/LightBuffer"
 {
     // Shader model 4.5: the depth passes gather 2x2 texels per fetch.
@@ -37,8 +38,8 @@ Shader "Hidden/Fuluma/LightBuffer"
             #pragma target 4.5
             #pragma vertex Vert
             #pragma fragment DownsampleDepthFragment
-            #pragma multi_compile_local _ _FULUMA_CHECKERBOARD
-            #pragma multi_compile_local _ _FULUMA_CAMERA_DEPTH_TEXTURE
+            #pragma multi_compile_local_fragment _ _FULUMA_CHECKERBOARD
+            #pragma multi_compile_local_fragment _ _FULUMA_CAMERA_DEPTH_TEXTURE
             #define FULUMA_PASS_DOWNSAMPLE
             #include "FulumaLightBuffer.hlsl"
             ENDHLSL
@@ -75,7 +76,7 @@ Shader "Hidden/Fuluma/LightBuffer"
             #pragma target 4.5
             #pragma vertex Vert
             #pragma fragment DepthAwareCompositeFragment
-            #pragma multi_compile_local _ _FULUMA_CAMERA_DEPTH_TEXTURE
+            #pragma multi_compile_local_fragment _ _FULUMA_CAMERA_DEPTH_TEXTURE
             #define FULUMA_PASS_DEPTH_AWARE
             #include "FulumaLightBuffer.hlsl"
             ENDHLSL
@@ -102,8 +103,8 @@ Shader "Hidden/Fuluma/LightBuffer"
             #pragma target 3.5
             #pragma vertex Vert
             #pragma fragment DownsampleDepthFragment
-            #pragma multi_compile_local _ _FULUMA_CHECKERBOARD
-            #pragma multi_compile_local _ _FULUMA_CAMERA_DEPTH_TEXTURE
+            #pragma multi_compile_local_fragment _ _FULUMA_CHECKERBOARD
+            #pragma multi_compile_local_fragment _ _FULUMA_CAMERA_DEPTH_TEXTURE
             #define FULUMA_PASS_DOWNSAMPLE
             #include "FulumaLightBuffer.hlsl"
             ENDHLSL
@@ -140,7 +141,7 @@ Shader "Hidden/Fuluma/LightBuffer"
             #pragma target 3.5
             #pragma vertex Vert
             #pragma fragment DepthAwareCompositeFragment
-            #pragma multi_compile_local _ _FULUMA_CAMERA_DEPTH_TEXTURE
+            #pragma multi_compile_local_fragment _ _FULUMA_CAMERA_DEPTH_TEXTURE
             #define FULUMA_PASS_DEPTH_AWARE
             #include "FulumaLightBuffer.hlsl"
             ENDHLSL

@@ -215,6 +215,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   integration and the integrand are shared (`PointLightChordBake`, `PointLightChordIntegrand`). The angle and log
   layouts measured against them are archived. Raw tables must be authored for the feature's layout (Light Profile
   manual page).
+- Shader keywords only one stage reads are declared for that stage (`multi_compile_local_fragment` / `_vertex`): depth
+  sources, near fade, light model and wide cones (spot, point: fragment; point falloff: vertex), the light buffer's
+  checkerboard and depth texture (fragment). On Direct3D and Metal, before stripping, the spot shader compiles 8712
+  programs instead of 17280 and the point shader 2304 instead of 8640. Vulkan and OpenGL ES 3 declare fragment-only
+  keywords for the vertex stage too (Unity 2022.3 and 6000.7): there only the point shader's fragment stage drops
+  (Unity falloff is vertex-only), 8640 to 6480 programs; the spot and light buffer shaders are unchanged. The GPU buffer
+  type keeps both stages (it selects the shader target).
 - The CPU bake reads a raw table straight from its pixel data in a Burst job: one, two or four channels in 32 or 16-bit
   float or 8 or 16-bit normalized formats; other formats (or an unreadable texture) bake the profile's model, with one
   warning.

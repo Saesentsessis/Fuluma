@@ -12,6 +12,10 @@
 //   ../ShaderLibrary/ClipBoxVariants.hlsl    clip box variants, one per clip class (shared)
 //   ../ShaderLibrary/ClipBoxes.hlsl          clip box intervals along the ray (shared, clip box variants only)
 //   ../ShaderLibrary/ClipBoxVaryings.hlsl    vertex-side clip boxes and the region they give a ray (shared)
+//
+// A keyword only one stage reads is declared for that stage (multi_compile_local_vertex / _fragment), so the other stage
+// compiles fewer programs; found by comparing each stage's bytecode with and without the keyword. The GPU buffer type
+// keywords stay on both stages: they pick the shader target.
 Shader "Hidden/Fuluma/Analytical/PointLight"
 {
     Properties
@@ -65,16 +69,16 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
             #pragma fragment FulumaPointLightFragment
 
             // Scene depth source, set per camera by the pass (see FulumaSpotLight.shader).
-            #pragma multi_compile_local _ _FULUMA_DEPTH_INPUT_ATTACHMENT _FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA _DEPTH_LOW_RES _DEPTH_NONE
+            #pragma multi_compile_local_fragment _ _FULUMA_DEPTH_INPUT_ATTACHMENT _FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA _DEPTH_LOW_RES _DEPTH_NONE
 
             // Fades the glow where the near plane cuts the proxy (only this pass's lights can be cut).
-            #pragma multi_compile_local _ _FULUMA_NEAR_FADE
+            #pragma multi_compile_local_fragment _ _FULUMA_NEAR_FADE
 
             // Light model (feature settings "Scattering", shared with spot lights): the phase and the falloff's window are
             // in the chord table; these two pick the light's scale (distance falloff) and the ray's padding (lamp glare),
             // which the table's rows are baked with.
-            #pragma multi_compile_local _ _FULUMA_FALLOFF_UNITY
-            #pragma multi_compile_local _ _FULUMA_POINT_LAMP
+            #pragma multi_compile_local_vertex _ _FULUMA_FALLOFF_UNITY
+            #pragma multi_compile_local_fragment _ _FULUMA_POINT_LAMP
 
             // Lights limited by clip boxes, one variant per clip class (feature setting; only while the store uses boxes).
             #pragma multi_compile_local _ _FULUMA_CLIP_BOX_SINGLE _FULUMA_CLIP_BOX_PAIR _FULUMA_CLIP_BOX_UNION _FULUMA_CLIP_BOX_EXCLUDE _FULUMA_CLIP_BOXES
@@ -85,7 +89,7 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
 
             // The lookup table's column layout (feature setting Point Light Lookup Accuracy): each row along its own chord,
             // spread in sqrt (default) or asinh.
-            #pragma multi_compile_local _ _FULUMA_ACCURATE_CHORD_COLUMNS
+            #pragma multi_compile_local_fragment _ _FULUMA_ACCURATE_CHORD_COLUMNS
 
             #include "FulumaPointLightInput.hlsl"
             #include "FulumaPointLightForwardPass.hlsl"
@@ -114,10 +118,10 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
             #pragma vertex FulumaPointLightVertex
             #pragma fragment FulumaPointLightFragment
 
-            #pragma multi_compile_local _ _FULUMA_DEPTH_INPUT_ATTACHMENT _FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA _DEPTH_LOW_RES _DEPTH_NONE
+            #pragma multi_compile_local_fragment _ _FULUMA_DEPTH_INPUT_ATTACHMENT _FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA _DEPTH_LOW_RES _DEPTH_NONE
 
-            #pragma multi_compile_local _ _FULUMA_FALLOFF_UNITY
-            #pragma multi_compile_local _ _FULUMA_POINT_LAMP
+            #pragma multi_compile_local_vertex _ _FULUMA_FALLOFF_UNITY
+            #pragma multi_compile_local_fragment _ _FULUMA_POINT_LAMP
 
             // Lights limited by clip boxes, one variant per clip class (feature setting; only while the store uses boxes).
             #pragma multi_compile_local _ _FULUMA_CLIP_BOX_SINGLE _FULUMA_CLIP_BOX_PAIR _FULUMA_CLIP_BOX_UNION _FULUMA_CLIP_BOX_EXCLUDE _FULUMA_CLIP_BOXES
@@ -128,7 +132,7 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
 
             // The lookup table's column layout (feature setting Point Light Lookup Accuracy): each row along its own chord,
             // spread in sqrt (default) or asinh.
-            #pragma multi_compile_local _ _FULUMA_ACCURATE_CHORD_COLUMNS
+            #pragma multi_compile_local_fragment _ _FULUMA_ACCURATE_CHORD_COLUMNS
 
             #include "FulumaPointLightInput.hlsl"
             #include "FulumaPointLightForwardPass.hlsl"
