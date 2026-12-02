@@ -140,10 +140,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// Imports the GPU-baked chord table into this camera's graph and, when it needs a bake, records it first: one
-		/// compute pass, or two raster passes (segments into a transient float target, then the table). Recorded before any
-		/// draw of the camera, run once (the pass that runs it clears <see cref="PointLightChordTableHolder.GpuBakePending"/>;
-		/// cameras record and execute one after another).
+		/// Imports the GPU-baked chord table array into this camera's graph and, when slices need a bake, records them first:
+		/// one compute pass dispatching every pending slice, or per pending slice two raster passes (segments into a
+		/// transient float target, then the slice); a Raw Table slice is one raster pass resampling the user's texture
+		/// (every GPU baking type). Recorded before any draw of the camera; each slice's pending flag is cleared by the pass
+		/// that runs its bake (cameras record and execute one after another).
 		/// </summary>
 		private void RecordLookupBake(RenderGraph renderGraph)
 		{
@@ -154,19 +155,46 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			if (_chordTable.GpuBakePending == false)
 				return;
 
-			if (_chordTable.Baking == LookupTableBaking.PreferGPUCompute)
+			var curves = renderGraph.ImportTexture(_chordTable.CurvesHandle);
+			var compute = _chordTable.Baking == LookupTableBaking.PreferGPUCompute;
+			var integrated = false;
+			for (var slice = 0; slice < _chordTable.SliceCount; slice++)
+			{
+				if (_chordTable.IsGpuBakePending(slice) == false)
+					continue;
+
+				if (_chordTable.Slice(slice).Source == LightProfileSource.RawTable)
+					RecordResample(renderGraph, slice);
+				else
+					integrated = true;
+			}
+
+			if (integrated == false)
+				return;
+
+			if (compute)
 			{
 				using var builder = renderGraph.AddComputePass(FulumaProfiling.PointLookupTableName, out LookupComputePassData data,
 					FulumaProfiling.PointLookupTableSampler);
 				builder.UseTexture(_lookupTexture, AccessFlags.Write);
+				builder.UseTexture(curves);
 				builder.AllowPassCulling(false);
 				data.Holder = _chordTable;
 				data.Table = _lookupTexture;
+				data.Curves = curves;
 				builder.SetRenderFunc(static (LookupComputePassData pData, ComputeGraphContext context) =>
 				{
 					var holder = pData.Holder;
-					PointLightChordTableGpuBaker.BakeCompute(context.cmd, holder.Compute, pData.Table, holder.Rows, holder.Model);
-					holder.MarkGpuBaked();
+					for (var slice = 0; slice < holder.SliceCount; slice++)
+					{
+						var description = holder.Slice(slice);
+						if (holder.IsGpuBakePending(slice) == false || description.Source == LightProfileSource.RawTable)
+							continue;
+
+						PointLightChordTableGpuBaker.BakeCompute(context.cmd, holder.Compute, pData.Table, pData.Curves, holder.Rows, slice,
+							description.Model, description.Source == LightProfileSource.Curve);
+						holder.MarkGpuBaked(slice);
+					}
 				});
 				return;
 			}
@@ -179,37 +207,69 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				name = "Fuluma Point Light Chord Segments"
 			});
 
-			using (var builder = renderGraph.AddRasterRenderPass(FulumaProfiling.PointLookupSegmentsName, out LookupRasterPassData data,
-				       FulumaProfiling.PointLookupSegmentsSampler))
+			for (var slice = 0; slice < _chordTable.SliceCount; slice++)
 			{
-				builder.SetRenderAttachment(segments, 0, AccessFlags.WriteAll);
-				builder.AllowPassCulling(false);
-				data.Holder = _chordTable;
-				data.Segments = TextureHandle.nullHandle;
-				builder.SetRenderFunc(static (LookupRasterPassData pData, RasterGraphContext context) =>
-				{
-					var holder = pData.Holder;
-					PointLightChordTableGpuBaker.DrawSegments(context.cmd, holder.RasterMaterial, holder.Properties, holder.Rows, holder.Model);
-				});
-			}
+				if (_chordTable.IsGpuBakePending(slice) == false || _chordTable.Slice(slice).Source == LightProfileSource.RawTable)
+					continue;
 
-			using (var builder = renderGraph.AddRasterRenderPass(FulumaProfiling.PointLookupTableName, out LookupRasterPassData data,
-				       FulumaProfiling.PointLookupTableSampler))
-			{
-				builder.UseTexture(segments);
-				builder.SetRenderAttachment(_lookupTexture, 0, AccessFlags.WriteAll);
-				builder.AllowPassCulling(false);
-				data.Holder = _chordTable;
-				data.Segments = segments;
-				builder.SetRenderFunc(static (LookupRasterPassData pData, RasterGraphContext context) =>
+				using (var builder = renderGraph.AddRasterRenderPass(FulumaProfiling.PointLookupSegmentsName, out LookupRasterPassData data,
+					       FulumaProfiling.PointLookupSegmentsSampler))
 				{
-					var holder = pData.Holder;
-					RTHandle segmentsHandle = pData.Segments;
-					PointLightChordTableGpuBaker.DrawCumulative(context.cmd, holder.RasterMaterial, holder.Properties, segmentsHandle,
-						holder.Rows, holder.Model);
-					holder.MarkGpuBaked();
-				});
+					builder.SetRenderAttachment(segments, 0, AccessFlags.WriteAll);
+					builder.AllowPassCulling(false);
+					data.Holder = _chordTable;
+					data.Slice = slice;
+					data.Segments = TextureHandle.nullHandle;
+					builder.SetRenderFunc(static (LookupRasterPassData pData, RasterGraphContext context) =>
+					{
+						var holder = pData.Holder;
+						var description = holder.Slice(pData.Slice);
+						PointLightChordTableGpuBaker.DrawSegments(context.cmd, holder.RasterMaterial, holder.Properties, holder.Rows, pData.Slice,
+							description.Model, holder.Curves, description.Source == LightProfileSource.Curve);
+					});
+				}
+
+				using (var builder = renderGraph.AddRasterRenderPass(FulumaProfiling.PointLookupTableName, out LookupRasterPassData data,
+					       FulumaProfiling.PointLookupTableSampler))
+				{
+					builder.UseTexture(segments);
+					builder.SetRenderAttachment(_lookupTexture, 0, AccessFlags.WriteAll, 0, slice);
+					builder.AllowPassCulling(false);
+					data.Holder = _chordTable;
+					data.Slice = slice;
+					data.Segments = segments;
+					builder.SetRenderFunc(static (LookupRasterPassData pData, RasterGraphContext context) =>
+					{
+						var holder = pData.Holder;
+						var description = holder.Slice(pData.Slice);
+						RTHandle segmentsHandle = pData.Segments;
+						PointLightChordTableGpuBaker.DrawCumulative(context.cmd, holder.RasterMaterial, holder.Properties, segmentsHandle,
+							holder.Rows, pData.Slice, description.Model, holder.Curves, description.Source == LightProfileSource.Curve);
+						holder.MarkGpuBaked(pData.Slice);
+					});
+				}
 			}
+		}
+
+		/// <summary>
+		/// A Raw Table slice: the profile's texture resampled into the slice by one raster pass.
+		/// </summary>
+		private void RecordResample(RenderGraph renderGraph, int slice)
+		{
+			using var builder = renderGraph.AddRasterRenderPass(FulumaProfiling.PointLookupTableName, out LookupRasterPassData data,
+				FulumaProfiling.PointLookupTableSampler);
+			builder.SetRenderAttachment(_lookupTexture, 0, AccessFlags.WriteAll, 0, slice);
+			builder.AllowPassCulling(false);
+			data.Holder = _chordTable;
+			data.Slice = slice;
+			data.Segments = TextureHandle.nullHandle;
+			builder.SetRenderFunc(static (LookupRasterPassData pData, RasterGraphContext context) =>
+			{
+				var holder = pData.Holder;
+				PointLightChordTableGpuBaker.DrawResample(context.cmd, holder.RasterMaterial, holder.Properties, holder.Rows, pData.Slice,
+					holder.Slice(pData.Slice).Profile.RawTable);
+				holder.MarkGpuBaked(pData.Slice);
+			});
 		}
 
 		private void RecordFullResolutionPass(RenderGraph renderGraph, UniversalResourceData resources, Camera camera,
@@ -272,6 +332,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		{
 			public PointLightChordTableHolder Holder;
 			public TextureHandle Table;
+			public TextureHandle Curves;
 		}
 
 		/// <summary>
@@ -280,6 +341,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private class LookupRasterPassData
 		{
 			public PointLightChordTableHolder Holder;
+
+			/// <summary>
+			/// The slice the pass bakes.
+			/// </summary>
+			public int Slice;
 
 			/// <summary>
 			/// The second pass only: the segments the first one drew.

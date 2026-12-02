@@ -103,7 +103,7 @@ namespace Saesentsessis.Fuluma.Editor.Build
 		});
 
 		/// <summary>
-		/// The point light chord lookup table (Henyey-Greenstein only).
+		/// The point light chord lookup table (any phase: it replaces the phase keyword).
 		/// </summary>
 		public static readonly KeywordGroup PointLightLookup = new("pointLightLookup", "Point Light Lookup Table", new[]
 		{

@@ -21,6 +21,8 @@ struct FulumaPackedPointLightData
 {
     uint packedColor;       // RGBA8, R in the lowest byte; A is an intensity multiplier
     uint packedHalves;      // low 16 bits: half intensity, high 16 bits: reserved (0)
+    uint packedProfile;     // low 16 bits: the light's profile (its chord table slice), high 16 bits: spare (0)
+    uint spare;             // 0; the struct is 16 B (PackedPointLightData.Size)
 };
 
 // Clip box variants (one per clip class) and the clip box library.
@@ -35,12 +37,14 @@ CBUFFER_START(UnityPerMaterial)
     float _FulumaClipPieceLimit;    // _FULUMA_CLIP_BOXES: most pieces of a ray integrated (3 to 5), the rest merge
     float4 _FulumaPhase;            // _FULUMA_PHASE_HG: (a, b, m) of the phase function, see FulumaPhaseHG
     float4 _FulumaPointChordScale;  // _FULUMA_LUT: the chord table's addressing, see PointLightChordTable.ShaderScale
+    float _FulumaPointChordSlices;  // _FULUMA_LUT: slices in the table array (1 + the feature's light profiles)
 CBUFFER_END
 
 #if defined(_FULUMA_LUT)
-// The chord table Q(h, phi) (PointLightChordTable.cs): rows = sqrt(h / range), columns = tan(phi / 2), any size (addressed
-// through _FulumaPointChordScale). Bilinear and clamped by the texture's own sampler state.
-TEXTURE2D(_FulumaPointChordTable);
+// The chord table array Q(h, phi), one slice per light profile (PointLightChordTable.cs, PointLightChordTableHolder.cs):
+// rows = sqrt(h / range), columns = tan(phi / 2), any size (addressed through _FulumaPointChordScale). Bilinear and
+// clamped by the texture's own sampler state.
+TEXTURE2D_ARRAY(_FulumaPointChordTable);
 SAMPLER(sampler_FulumaPointChordTable);
 #endif
 
@@ -52,6 +56,7 @@ struct FulumaPointLight
     float3 position;
     float range;
     float3 radiance;    // linear color * intensity * alpha * material intensity
+    uint profile;       // the light's profile: its chord table slice (PointLightData.Profile)
 };
 
 FulumaPointLight FulumaDecodePointLight(FulumaPackedPointTransformData transform, FulumaPackedPointLightData data)
@@ -68,6 +73,7 @@ FulumaPointLight FulumaDecodePointLight(FulumaPackedPointTransformData transform
     light.position = transform.position;
     light.range = transform.range;
     light.radiance = color.rgb * (intensity * color.a * _Intensity);
+    light.profile = data.packedProfile & 0xFFFF;
     return light;
 }
 

@@ -959,10 +959,10 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 					Slots = slots,
 					SlotsPerPool = slotsPerPool,
 					StaticTransforms = _store.GetPointLightTransforms(LightTransformMode.Static).Reinterpret<uint4>(PackedPointTransformData.Size),
-					StaticLights = _store.GetPointLights(LightTransformMode.Static).Reinterpret<uint2>(PackedPointLightData.Size),
+					StaticLights = _store.GetPointLights(LightTransformMode.Static).Reinterpret<uint4>(PackedPointLightData.Size),
 					StaticReferences = _store.GetPointLightClipBoxReferences(LightTransformMode.Static).Reinterpret<uint2>(PackedClipBoxReferences.Size),
 					DynamicTransforms = _store.GetPointLightTransforms(LightTransformMode.Dynamic).Reinterpret<uint4>(PackedPointTransformData.Size),
-					DynamicLights = _store.GetPointLights(LightTransformMode.Dynamic).Reinterpret<uint2>(PackedPointLightData.Size),
+					DynamicLights = _store.GetPointLights(LightTransformMode.Dynamic).Reinterpret<uint4>(PackedPointLightData.Size),
 					DynamicReferences = _store.GetPointLightClipBoxReferences(LightTransformMode.Dynamic).Reinterpret<uint2>(PackedClipBoxReferences.Size),
 					Records = records
 				}.ScheduleBatch(compact.Count, PointLightRecordGatherJob.BatchSize).Complete();
@@ -975,13 +975,14 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 					var mode = compact[i].dynamic ? LightTransformMode.Dynamic : LightTransformMode.Static;
 					var index = (int)compact[i].index;
 					var transform = _store.GetPointLightTransforms(mode).Reinterpret<uint4>(PackedPointTransformData.Size)[index];
-					var light = _store.GetPointLights(mode).Reinterpret<uint2>(PackedPointLightData.Size)[index];
+					var light = _store.GetPointLights(mode).Reinterpret<uint4>(PackedPointLightData.Size)[index];
 					var references = _store.GetPointLightClipBoxReferences(mode)[index];
 					withBoxes += references.UsedCount > 0 ? 1 : 0;
 
 					var row = PointLightRecords.Row(i);
-					Assert.AreEqual(2 * i, row);
-					if (records[row].Equals(transform) && records[row + 1].Equals(new uint4(light, new uint2(references.Slots01, references.Slots23))))
+					Assert.AreEqual(PointLightRecords.Rows * i, row);
+					if (records[row].Equals(transform) && records[row + 1].Equals(light)
+					    && records[row + PointLightRecords.ReferencesRow].Equals(new uint4(references.Slots01, references.Slots23, 0u, 0u)))
 						continue;
 
 					wrong++;
@@ -1084,7 +1085,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 					if (pointLights)
 					{
 						records[row] = new uint4(1u, 2u, 3u, range);
-						records[row + 1] = new uint4(7u, 8u, references.Slots01, references.Slots23);
+						records[row + 1] = new uint4(7u, 8u, 0u, 0u);
+						records[row + PointLightRecords.ReferencesRow] = new uint4(references.Slots01, references.Slots23, 0u, 0u);
 					}
 					else
 					{
@@ -1145,7 +1147,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 					if (i < plain)
 						continue;
 
-					var words = pointLights ? records[row + 1].zw : records[row + 2].xy;
+					var words = pointLights ? records[row + PointLightRecords.ReferencesRow].xy : records[row + 2].xy;
 					Assert.AreEqual(new uint2(expected[i - plain].Slots01, expected[i - plain].Slots23), words, $"Light {i}: its references as table indices.");
 
 					// The rest of the record is untouched.

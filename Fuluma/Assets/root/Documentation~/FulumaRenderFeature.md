@@ -185,7 +185,10 @@ buffer and event with spot lights.
 
 > [!TIP]
 > **Pass rebuilds.** Settings marked "Recreates the pass" rebuild the materials and proxy mesh, so change them on
-> events such as a settings menu, not every frame.
+> events such as a settings menu, not every frame. Setting them from a script only marks the passes for a rebuild,
+> which runs once at the start of the next frame's rendering: changing several such settings in a row costs one
+> rebuild. The values themselves are corrected at once, and reading the feature's state that depends on the passes
+> (such as `ActiveGpuBufferType`) rebuilds them first.
 
 Pointing the feature at another store, for example one per loaded level:
 

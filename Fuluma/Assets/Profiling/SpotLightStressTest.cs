@@ -3,6 +3,7 @@ using System.Text;
 using Saesentsessis.Fuluma.Core;
 using Saesentsessis.Fuluma.Data;
 using Saesentsessis.Fuluma.Profiling;
+using Saesentsessis.Fuluma.Rendering.Lookup;
 using Saesentsessis.Fuluma.Rendering.Proxy;
 using Saesentsessis.Fuluma.Rendering.URP;
 using Unity.Burst;
@@ -258,16 +259,55 @@ namespace Saesentsessis.Fuluma.Tests
 		/// </summary>
 		public const string FastFromLodArgument = "-fulumaFastFromLod";
 
+		/// <summary>
+		/// Player command-line switch followed by a count: also spawn that many static point lights in the box (ranges from
+		/// <see cref="radiusRange"/>, random hues). They never move. <see cref="LightCountArgument"/> 0 leaves only them.
+		/// </summary>
+		public const string PointLightCountArgument = "-fulumaPointLightCount";
+
+		/// <summary>
+		/// Player command-line switch: point light LODs on (<see cref="FulumaRenderFeature.UsePointLightLods"/>).
+		/// </summary>
+		public const string PointLodsArgument = "-fulumaPointLods";
+
+		/// <summary>
+		/// Player command-line switch followed by a LOD index n: point LODs on with the built-in octahedron LODs (resolution
+		/// 3 / 2 / 1 at 0.25 / 0.08 / 0), LODs from n on <see cref="LightQuality.Fast"/>.
+		/// </summary>
+		public const string PointFastFromLodArgument = "-fulumaPointFastFromLod";
+
+		/// <summary>
+		/// Player command-line switch: point lights draw Henyey-Greenstein through the chord lookup table
+		/// (<see cref="FulumaRenderFeature.UsePointLightLookupTable"/>).
+		/// </summary>
+		public const string PointLutArgument = "-fulumaPointLut";
+
+		/// <summary>
+		/// Player command-line switch followed by a row count: the lookup table's rows
+		/// (<see cref="FulumaRenderFeature.PointLightLookupRows"/>).
+		/// </summary>
+		public const string PointLutRowsArgument = "-fulumaPointLutRows";
+
+		/// <summary>
+		/// Player command-line switch followed by a <see cref="LookupTableBaking"/> name: how the lookup table is baked.
+		/// </summary>
+		public const string PointLutBakingArgument = "-fulumaPointLutBaking";
+
 		private SpotLightProxyArrayDescriptor _qualityDescriptor;
 		private SpotLightProxyArrayDescriptor _descriptorBeforeQuality;
+		private PointLightProxyArrayDescriptor _pointQualityDescriptor;
+		private PointLightProxyArrayDescriptor _pointDescriptorBeforeQuality;
+		private int _pointLightCount;
+		private NativeArray<LightHandle> _pointHandles;
 
 		private void Start()
 		{
 			_feature = FindFeature();
-			ApplyCommandLine(System.Environment.GetCommandLineArgs());
+			var arguments = Arguments();
+			ApplyCommandLine(arguments);
 
 			_store = store != null ? store : _feature != null ? _feature.Store : LightStore.Default;
-			_dynamic = dynamicLights || System.Array.IndexOf(System.Environment.GetCommandLineArgs(), DynamicLightsArgument) >= 0;
+			_dynamic = dynamicLights || System.Array.IndexOf(arguments, DynamicLightsArgument) >= 0;
 			_handles = new NativeArray<LightHandle>(lightCount, Allocator.Persistent);
 
 			if (_dynamic)
@@ -275,8 +315,45 @@ namespace Saesentsessis.Fuluma.Tests
 			else
 				SpawnStaticLights();
 
+			SpawnPointLights();
 			SpawnOccluders();
-			AddClipRooms(System.Environment.GetCommandLineArgs());
+			AddClipRooms(arguments);
+		}
+
+		/// <summary>
+		/// The player's switches: its command line, or in a WebGL player (which has none) the page URL's query, e.g.
+		/// <c>index.html?-fulumaPointLut&amp;-fulumaPhase=HenyeyGreenstein</c> (a switch and its value joined by '=').
+		/// </summary>
+		private static string[] Arguments()
+		{
+#if UNITY_WEBGL && !UNITY_EDITOR
+			var url = Application.absoluteURL;
+			var query = url.IndexOf('?');
+			if (query < 0)
+				return System.Array.Empty<string>();
+
+			var arguments = new System.Collections.Generic.List<string>();
+			foreach (var part in url.Substring(query + 1).Split('&'))
+			{
+				if (part.Length == 0)
+					continue;
+
+				var text = System.Uri.UnescapeDataString(part.Replace('+', ' '));
+				var equals = text.IndexOf('=');
+				if (equals < 0)
+				{
+					arguments.Add(text);
+					continue;
+				}
+
+				arguments.Add(text.Substring(0, equals));
+				arguments.Add(text.Substring(equals + 1));
+			}
+
+			return arguments.ToArray();
+#else
+			return System.Environment.GetCommandLineArgs();
+#endif
 		}
 
 		private void ApplyCommandLine(string[] arguments)
@@ -309,8 +386,13 @@ namespace Saesentsessis.Fuluma.Tests
 
 			if (TryGetArgumentValue(arguments, LightCountArgument, out var countText)
 			    && int.TryParse(countText, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var count)
-			    && count > 0)
+			    && count >= 0)
 				lightCount = count;
+
+			if (TryGetArgumentValue(arguments, PointLightCountArgument, out var pointCountText)
+			    && int.TryParse(pointCountText, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var pointCount)
+			    && pointCount >= 0)
+				_pointLightCount = pointCount;
 
 			if (_feature == null)
 				return;
@@ -364,6 +446,49 @@ namespace Saesentsessis.Fuluma.Tests
 
 			if (TryGetArgumentValue(arguments, FastFromLodArgument, out var fastText) && int.TryParse(fastText, out var fastFromLod))
 				UseFastFromLod(fastFromLod);
+
+			ApplyPointLightArguments(arguments);
+		}
+
+		private void ApplyPointLightArguments(string[] arguments)
+		{
+			if (System.Array.IndexOf(arguments, PointLodsArgument) >= 0)
+				_feature.UsePointLightLods = true;
+
+			if (TryGetArgumentValue(arguments, PointFastFromLodArgument, out var fastText) && int.TryParse(fastText, out var fastFromLod))
+				UsePointFastFromLod(fastFromLod);
+
+			if (TryGetArgumentValue(arguments, PointLutRowsArgument, out var rowsText) && int.TryParse(rowsText, out var rows))
+				_feature.PointLightLookupRows = rows;
+
+			if (TryGetArgumentValue(arguments, PointLutBakingArgument, out var bakingText)
+			    && System.Enum.TryParse(bakingText, true, out LookupTableBaking baking))
+				_feature.PointLightLookupBaking = baking;
+
+			if (System.Array.IndexOf(arguments, PointLutArgument) >= 0)
+				_feature.UsePointLightLookupTable = true;
+		}
+
+		/// <summary>
+		/// The built-in octahedron LODs (PointLightProxyArrayData's defaults), Fast from <paramref name="firstFastLod"/> on,
+		/// with point LODs on. The descriptor's LOD list is private: filled through its serialized form.
+		/// </summary>
+		private void UsePointFastFromLod(int firstFastLod)
+		{
+			string Lod(int index, float screenSize, int resolution) =>
+				$"{{\"screenSize\":{screenSize.ToString(System.Globalization.CultureInfo.InvariantCulture)},\"quality\":{(index >= firstFastLod ? 1 : 0)},\"mesh\":0,\"resolution\":{resolution},\"mapping\":0,\"bandResolutions\":[]}}";
+
+			_pointQualityDescriptor = ScriptableObject.CreateInstance<PointLightProxyArrayDescriptor>();
+			JsonUtility.FromJsonOverwrite($"{{\"lods\":[{Lod(0, 0.25f, 3)},{Lod(1, 0.08f, 2)},{Lod(2, 0f, 1)}]}}", _pointQualityDescriptor);
+
+			_pointDescriptorBeforeQuality = _feature.PointLightDescriptor;
+			_feature.UsePointLightLods = true;
+			_feature.PointLightDescriptor = _pointQualityDescriptor;
+
+			var qualities = new StringBuilder();
+			foreach (var lod in _pointQualityDescriptor.Lods)
+				qualities.Append(lod.Quality).Append(' ');
+			UnityEngine.Debug.Log($"[FulumaStats] point LOD qualities: {qualities}");
 		}
 
 		/// <summary>
@@ -414,6 +539,14 @@ namespace Saesentsessis.Fuluma.Tests
 					_feature.SpotLightDescriptor = _descriptorBeforeQuality;
 
 				Destroy(_qualityDescriptor);
+			}
+
+			if (_pointQualityDescriptor != null)
+			{
+				if (_feature != null)
+					_feature.PointLightDescriptor = _pointDescriptorBeforeQuality;
+
+				Destroy(_pointQualityDescriptor);
 			}
 		}
 
@@ -586,6 +719,28 @@ namespace Saesentsessis.Fuluma.Tests
 			}
 		}
 
+		/// <summary>
+		/// <see cref="PointLightCountArgument"/>: static point lights in the box, from their own seeded sequence (the spot
+		/// lights' scene stays the same with or without them).
+		/// </summary>
+		private void SpawnPointLights()
+		{
+			if (_pointLightCount <= 0)
+				return;
+
+			_pointHandles = new NativeArray<LightHandle>(_pointLightCount, Allocator.Persistent);
+			var random = new Random(math.max(seed, 1u) * 104729u + 3u);
+			for (var i = 0; i < _pointLightCount; i++)
+			{
+				var light = PointLightData.Default;
+				light.Color = Color.HSVToRGB(random.NextFloat(), 0.6f, 1f);
+				light.Range = random.NextFloat(radiusRange.x, radiusRange.y);
+				_pointHandles[i] = _store.AddPointLight(RandomPosition(ref random), light);
+			}
+
+			UnityEngine.Debug.Log($"[FulumaStats] {_pointLightCount} static point lights.");
+		}
+
 		private float3 RandomPosition(ref Random random) => random.NextFloat3(bounds.min, bounds.max);
 
 		private SpotLightData RandomLight(ref Random random)
@@ -639,6 +794,10 @@ namespace Saesentsessis.Fuluma.Tests
 				foreach (var handle in _handles)
 					_store.Remove(handle); // false for lights a play-mode switch already released
 
+			if (_pointHandles.IsCreated && _store != null)
+				foreach (var handle in _pointHandles)
+					_store.Remove(handle);
+
 			if (_lightObjects != null)
 				foreach (var lightObject in _lightObjects)
 					if (lightObject != null)
@@ -650,6 +809,7 @@ namespace Saesentsessis.Fuluma.Tests
 				_transforms.Dispose();
 
 			DisposeIfCreated(ref _handles);
+			DisposeIfCreated(ref _pointHandles);
 			DisposeIfCreated(ref _placements);
 		}
 
@@ -884,6 +1044,12 @@ namespace Saesentsessis.Fuluma.Tests
 			private static readonly string[] MonospaceFonts = { "Consolas", "Menlo", "Courier New", "Droid Sans Mono", "Cutive Mono" };
 
 			/// <summary>
+			/// The feature's internal point light pass, for the stats (this development tool reads it by reflection).
+			/// </summary>
+			private static readonly System.Reflection.PropertyInfo PointPassProperty = typeof(FulumaRenderFeature).GetProperty(
+				"PointLightRenderPass", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+
+			/// <summary>
 			/// GUI size factor for dense screens (phones): 1 up to 160 dpi.
 			/// </summary>
 			public static float GuiScale => Mathf.Max(1f, Screen.dpi / 160f);
@@ -965,7 +1131,8 @@ namespace Saesentsessis.Fuluma.Tests
 
 				_content.text = Format(lightCount, dynamic, feature);
 				if (LogToConsole)
-					UnityEngine.Debug.Log("[FulumaStats]\n" + _content.text);
+					UnityEngine.Debug.Log("[FulumaStats]\n" + _content.text
+					                      + (feature != null ? $"\nGPU buffers: {feature.ActiveGpuBufferType}" : ""));
 				_elapsed = 0f;
 				_frames = 0;
 			}
@@ -1016,6 +1183,34 @@ namespace Saesentsessis.Fuluma.Tests
 				return $"{Mathf.Max(1, Mathf.CeilToInt(width * scale - 1e-3f))}x{Mathf.Max(1, Mathf.CeilToInt(height * scale - 1e-3f))}";
 			}
 
+			/// <summary>
+			/// Point lights drawn, per LOD, and what draws Henyey-Greenstein: the lookup table (with the baking type that
+			/// really ran: the pass's internal state, read by reflection in this development tool) or the closed form.
+			/// </summary>
+			private static void AppendPointLights(StringBuilder text, FulumaRenderFeature feature)
+			{
+				text.AppendFormat("Fuluma point lights: {0} static, {1} drawn by the last camera, triangles {2:N0}, per LOD ",
+					feature.Store.PointLightCount, FulumaProfiling.LastVisiblePointLights, FulumaProfiling.LastPointLightTriangles);
+				var perLod = FulumaProfiling.LastPointLightsPerLod;
+				var lastLod = perLod.Length - 1;
+				while (lastLod > 0 && perLod[lastLod] == 0)
+					lastLod--;
+				for (var lod = 0; lod <= lastLod; lod++)
+					text.Append(lod == 0 ? "" : " / ").Append(perLod[lod]);
+				text.Append('\n');
+
+				var pass = PointPassProperty?.GetValue(feature);
+				var usesTable = pass?.GetType().GetProperty("UsesLookupTable", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+					?.GetValue(pass) is true;
+				var baking = pass?.GetType().GetProperty("LookupBaking", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+					?.GetValue(pass);
+				text.AppendFormat("Point scattering {0} g {1:0.##}, LODs {2}, {3}\n", feature.ScatteringPhase, feature.ScatteringAnisotropy,
+					feature.UsePointLightLods ? "on" : "off",
+					usesTable
+						? $"lookup table {feature.PointLightLookupRows}x{2 * feature.PointLightLookupRows}, baked by {baking} (requested {feature.PointLightLookupBaking})"
+						: "closed form" + (feature.ScatteringPhase == ScatteringPhase.HenyeyGreenstein ? " + phase samples" : ""));
+			}
+
 			private string Format(int lightCount, bool dynamic, FulumaRenderFeature feature)
 			{
 				var text = _builder.Clear();
@@ -1040,6 +1235,8 @@ namespace Saesentsessis.Fuluma.Tests
 							: $"full resolution ({LightBufferSize(1f)})",
 						feature.UseClipBoxes ? (feature.Store != null && feature.Store.ClipBoxCount > 0 ? "on" : "on, none in the store") : "off",
 						feature.UseWideConePrecision ? "on" : "off");
+				if (feature != null && feature.Store != null && feature.Store.PointLightCount > 0)
+					AppendPointLights(text, feature);
 				text.AppendFormat("Frame {0:F2} ms ({1:F0} fps), averages per frame\n\n", frameMs, frameMs > 0 ? 1000.0 / frameMs : 0);
 
 				text.Append("Data preparation\n");

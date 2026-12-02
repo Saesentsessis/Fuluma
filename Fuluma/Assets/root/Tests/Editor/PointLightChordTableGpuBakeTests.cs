@@ -19,15 +19,16 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 	/// </summary>
 	public class PointLightChordTableGpuBakeTests
 	{
-
 		private ComputeShader _compute;
 		private Material _material;
+		private Texture2D _curves;
 
 		[SetUp]
 		public void SetUp()
 		{
 			GpuRequirement.IgnoreWithoutGraphicsDevice();
 			(_compute, _material) = LoadBakeShaders();
+			_curves = CreateCurves(1);
 		}
 
 		[TearDown]
@@ -35,6 +36,27 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		{
 			if (_material != null)
 				Object.DestroyImmediate(_material);
+
+			if (_curves != null)
+				Object.DestroyImmediate(_curves);
+		}
+
+		/// <summary>
+		/// A radial profile texture as the holder makes it (<see cref="LightProfile.CurveSamples"/> wide, one row per slice),
+		/// every row the range-scaled window; the caller destroys it.
+		/// </summary>
+		internal static Texture2D CreateCurves(int slices)
+		{
+			var curves = new Texture2D(LightProfile.CurveSamples, slices, TextureFormat.RFloat, false, true) { hideFlags = HideFlags.HideAndDontSave };
+			var pixels = curves.GetPixelData<float>(0);
+			for (var i = 0; i < pixels.Length; i++)
+			{
+				var x = (float)(i % LightProfile.CurveSamples) / (LightProfile.CurveSamples - 1);
+				pixels[i] = (1f - x * x) * (1f - x * x);
+			}
+
+			curves.Apply(false, false);
+			return curves;
 		}
 
 		/// <summary>
@@ -61,40 +83,45 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			return segments;
 		}
 
-		private static float[] ReadBack(RenderTexture texture)
+		/// <summary>
+		/// One slice of a table array (or a plain texture: slice 0): a table's two channels per texel, interleaved (R from
+		/// -90 degrees, G from +90).
+		/// </summary>
+		internal static float[] ReadBack(Texture texture, int slice = 0)
 		{
-			var request = AsyncGPUReadback.Request(texture, 0);
+			var request = AsyncGPUReadback.Request(texture, 0, 0, texture.width, 0, texture.height, slice, 1);
 			request.WaitForCompletion();
 			Assert.IsFalse(request.hasError);
-			if (texture.graphicsFormat == GraphicsFormat.R16_SFloat)
-				return request.GetData<half>().ToArray().Select(v => (float)v).ToArray();
+			if (texture.graphicsFormat == GraphicsFormat.R16G16_SFloat)
+				return request.GetData<half2>().ToArray().SelectMany(v => new[] { (float)v.x, (float)v.y }).ToArray();
 
 			return request.GetData<float>().ToArray();
 		}
 
 		private RenderTexture BakeWithCompute(int rows, float g, bool unity, bool lamp)
 		{
-			var target = PointLightChordTableGpuBaker.CreateTable(rows, randomWrite: true);
+			var target = PointLightChordTableGpuBaker.CreateTable(rows, 1, randomWrite: true);
 			using var commands = new CommandBuffer();
-			PointLightChordTableGpuBaker.BakeCompute(commands, _compute, target, ChordTableReference.Model(g, unity, lamp));
+			PointLightChordTableGpuBaker.BakeCompute(commands, _compute, target, 0, ChordTableReference.Model(g, unity, lamp), _curves, false);
 			Graphics.ExecuteCommandBuffer(commands);
 			return target;
 		}
 
 		private RenderTexture BakeWithTriangle(int rows, float g, bool unity, bool lamp)
 		{
-			var target = PointLightChordTableGpuBaker.CreateTable(rows, randomWrite: false);
+			var target = PointLightChordTableGpuBaker.CreateTable(rows, 1, randomWrite: false);
 			var segments = CreateSegments(target);
 			using var commands = new CommandBuffer();
-			PointLightChordTableGpuBaker.BakeTriangle(commands, _material, new MaterialPropertyBlock(), segments, target, ChordTableReference.Model(g, unity, lamp));
+			PointLightChordTableGpuBaker.BakeTriangle(commands, _material, new MaterialPropertyBlock(), segments, target, 0,
+				ChordTableReference.Model(g, unity, lamp), _curves, false);
 			Graphics.ExecuteCommandBuffer(commands);
 			Object.DestroyImmediate(segments);
 			return target;
 		}
 
 		/// <summary>
-		/// Largest difference to the CPU table, in percent of the table's largest value (rows near h = range have totals of
-		/// 1e-6, in half's denormals: relative to their own total the comparison means nothing).
+		/// Largest difference to the CPU table, both channels, in percent of the table's largest value (rows near h = range
+		/// have totals of 1e-6, in half's denormals: relative to their own total the comparison means nothing).
 		/// </summary>
 		private static double MaxDifferencePercent(float[] gpu, int rows, float g, bool unity, bool lamp)
 		{
@@ -104,12 +131,15 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			{
 				var peak = 0.0;
 				for (var row = 0; row < rows; row++)
-					peak = math.max(peak, (double)(float)cpu[row * columns + columns - 1]);
+					peak = math.max(peak, (double)(float)cpu[row * columns + columns - 1].x);
 
 				var worst = 0.0;
-				for (var row = 0; row < rows; row++)
-				for (var column = 0; column < columns; column++)
-					worst = math.max(worst, math.abs(gpu[row * columns + column] - (double)(float)cpu[row * columns + column]) / peak);
+				for (var texel = 0; texel < rows * columns; texel++)
+				{
+					var expected = (float2)cpu[texel];
+					worst = math.max(worst, math.abs(gpu[2 * texel] - (double)expected.x) / peak);
+					worst = math.max(worst, math.abs(gpu[2 * texel + 1] - (double)expected.y) / peak);
+				}
 
 				return worst * 100.0;
 			}
@@ -141,6 +171,53 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			finally
 			{
 				Object.DestroyImmediate(target);
+			}
+		}
+
+		/// <summary>
+		/// The CPU bake as the pass uses it (<see cref="PointLightChordTableHolder"/>): where the device copies texture arrays
+		/// on the GPU the table keeps no CPU copy (each slice goes through a staging array), and every slice holds exactly
+		/// what the jobs baked, in its own slice. Guards the copy landing in the wrong slice, or the CPU copy coming back.
+		/// </summary>
+		[Test]
+		public void CpuBake_UploadsEverySliceExactly_WithoutACpuCopyWhereTheGpuCopies()
+		{
+			const int rows = 64;
+			var slices = new[]
+			{
+				new PointLightChordSlice(ChordTableReference.Model(0.3f), null),
+				new PointLightChordSlice(ChordTableReference.Model(0.8f, true), null),
+				new PointLightChordSlice(ChordTableReference.Model(0f, false, true), null)
+			};
+
+			using var holder = new PointLightChordTableHolder(null, null);
+			holder.Update(rows, slices, LookupTableBaking.CPU);
+			holder.BeforeCamera();
+
+			var table = (Texture2DArray)holder.Table;
+			TestContext.WriteLine($"copy texture support {SystemInfo.copyTextureSupport}, table readable {table.isReadable}");
+			Assert.AreEqual(LookupTableBaking.CPU, holder.Baking);
+			Assert.AreEqual(PointLightChordTableHolder.CopiesSlicesOnGpu == false, table.isReadable, "A CPU copy only without GPU copies.");
+
+			var columns = PointLightChordTable.ColumnsFor(rows);
+			for (var slice = 0; slice < slices.Length; slice++)
+			{
+				var gpu = ReadBack(table, slice);
+				var cpu = PointLightChordTable.BakeData(rows, columns, slices[slice].Model, Allocator.TempJob);
+				try
+				{
+					for (var texel = 0; texel < rows * columns; texel++)
+					{
+						var expected = (float2)cpu[texel];
+						// A plain comparison per texel; the message is formatted only on a failure.
+						if (gpu[2 * texel] != expected.x || gpu[2 * texel + 1] != expected.y)
+							Assert.Fail($"Slice {slice}, texel {texel}: ({gpu[2 * texel]}, {gpu[2 * texel + 1]}) vs ({expected.x}, {expected.y}).");
+					}
+				}
+				finally
+				{
+					cpu.Dispose();
+				}
 			}
 		}
 

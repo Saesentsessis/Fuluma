@@ -71,17 +71,17 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			if (feature.UseClipBoxes == false)
 				pattern = schema.WithValue(pattern, FulumaShaderKeywords.ClipClass, 0);
 
+			// The lookup table holds the phase and the window: with it the pass draws without the phase keyword (the falloff and
+			// lamp keywords stay), and only Accurate LODs (see PointQualities).
+			var lookup = feature.UsePointLightLookupTable;
 			pattern = schema.WithValue(pattern, FulumaShaderKeywords.ScatteringPhase,
-				feature.ScatteringPhase == ScatteringPhase.HenyeyGreenstein ? 1 : 0);
+				lookup == false && feature.ScatteringPhase == ScatteringPhase.HenyeyGreenstein ? 1 : 0);
 			pattern = schema.WithValue(pattern, FulumaShaderKeywords.DistanceFalloff, feature.DistanceFalloff == DistanceFalloff.Unity ? 1 : 0);
 			pattern = schema.WithValue(pattern, FulumaShaderKeywords.LampGlare, feature.LampGlare == LampGlare.Point ? 1 : 0);
 			pattern = schema.WithValues(pattern, FulumaShaderKeywords.GpuBufferType,
 				KeywordValues(ReachableVariants(feature, context)));
 			pattern = schema.WithValues(pattern, FulumaShaderKeywords.PointLightQuality, PointQualities(feature));
-
-			// The lookup table draws only with Henyey-Greenstein scattering (and then only Accurate LODs, see PointQualities).
-			pattern = schema.WithValue(pattern, FulumaShaderKeywords.PointLightLookup,
-				feature.UsePointLightLookupTable && feature.ScatteringPhase == ScatteringPhase.HenyeyGreenstein ? 1 : 0);
+			pattern = schema.WithValue(pattern, FulumaShaderKeywords.PointLightLookup, lookup ? 1 : 0);
 			return pattern;
 		}
 

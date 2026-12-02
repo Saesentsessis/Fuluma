@@ -48,7 +48,10 @@ pieces are all covered):
 | g 0.9 | 256 x 256 | 0.07 | 0.26 | 0.3 / 3.2% | |
 
 - Storage format does not matter at this size: R16F, R16_UNorm and float32 are within noise of each other (R16_UNorm
-  needs the table normalized by its maximum). **R16F** is filterable on every target (GLES 3, WebGL 2; float32 linear
+  needs the table normalized by its maximum). **Wrong for dim rays** (found 2026-12-02): these metrics only count rays at least 1% of
+  the peak. A camera inside a forward-scattering light looking away from the lamp sees only such dim rays, and R16F
+  accumulated from -90 degrees was 20-1400% off there (rings, black pixels). The table is two-sided since: section
+  "Two-sided table (RG16F)". **R16F** is filterable on every target (GLES 3, WebGL 2; float32 linear
   filtering is an extension).
 - 128 x 256 R16F = 64 KB (tens of KB, in the texture cache). Baking 128 rows x 20k integrand evaluations is ~2.6 M
   evaluations: a Burst job, well under a frame, so even an animated `g` can rebake.
@@ -433,50 +436,332 @@ every LUT keyword set compiles), `FulumaPointLightRenderPassTests` (+ 16: g 0 to
 the setting, six clip box setups, constant buffers), stripping (Custom total 8640). Full suite: 562 tests (before the bake timing test), 518 pass, 44
 skipped (benchmarks), 0 fail. Not run: 2022.3 / 6000.0 scratch copies.
 
-### Device profiling note (ready to run; none was possible from the session)
+### On device (2026-12-02: Xiaomi 11T, Mali-G77 MC9, Vulkan 1.1.177; Xiaomi 15C, Mali-G52 MC2)
 
-1. Build the profiling players from this branch (`docs/dev` / CLAUDE.md "Profiling build"); the stress test
-   (`SpotLightStressTest`) has **no point lights yet**, so first add them (a count switch mirroring `-fulumaLightCount`
-   with `FakePointLight` / the store's `AddPointLight`, large overlap like the spot stress) and a switch
-   `-fulumaPointLut` that sets `Feature.UsePointLightLookupTable` (and `-fulumaPhase HenyeyGreenstein -fulumaAnisotropy
-   0.8`; pin `-fulumaMsaa 1`).
-2. Compare on the phones (Mali G52 / G77, `android_matrix.sh`; Poco X3 Adreno on request), same light count and
-   overlap, full resolution and scale 0.5: **(a)** isotropic, **(b)** HG Accurate, **(c)** HG Fast (point LOD quality
-   Fast), **(d)** HG + LUT; g 0.3 and 0.8. Check `Mali counters` for the texture unit (T cycles) next to A (arithmetic):
-   the table is 64 KB, so it should stay in the L1 / texture cache; if T dominates, try 64 x 128 (error x4) or a 2-LOD
-   split.
-3. Questions it answers: is the table faster than 3-5 node HG (static: yes, ~half the instructions); does the dependent
-   far fetch stall (compare unclipped vs the clip variants); does the early near fetch help (toggle the `far = max(...)`
-   change in `FulumaPointLightForwardPass.hlsl`); rebake cost when `g` is animated (below).
-4. Desktop: `desktop_matrix.sh` with the same switches (RTX 3060 numbers for HG Accurate / Fast are in
-   `PixelShaderIdeas.md` for spots, none for points yet).
+Player: `FulumaProfilingBuild.BuildAndroidLutFromCommandLine`. It is a Vulkan APK,
+`Fuluma/Builds/Profiling/Fuluma_lut.apk`. It keeps only the variants this comparison needs, and it assigns the point
+light shader and both bake shaders to the feature (the dev renderer asset predates them).
 
-### CPU cost (i5-11400F, 11 workers, Editor, `PointLightChordTableBenchmarks`, `FULUMA_BENCHMARK=1`)
+Script: `Fuluma/Builds/Profiling/lut_matrix.sh` (git-ignored, in this worktree).
 
-The first version of the bake used `math.pow(x, 1.5)` for the phase and took 13.9 ms (job 13.2 ms, 115 ms on one thread).
-`x * sqrt(x)` instead cut it 4.4x with identical accuracy (the bake accuracy table above is from the new job):
+Stress test switches added for point lights:
 
-| What | Median (min - p90) |
-|---|---|
-| **Rebake, g > 0** (job + upload), any g / falloff / lamp | **3.1 ms** (2.7 - 3.5) |
-| job only, 11 workers / one thread | 3.0 ms / 19.9 ms (before: 13.2 / 115) |
-| rebake, g = 0 (no phase math) | 2.4 ms |
-| upload only (`SetPixelData` + `Apply`, 64 KB) | 0.009 ms |
-| `Create` (allocate + bake + upload + destroy) | 3.3 ms |
-| feature setting off -> on -> off, same model (keyword + texture on two holders, no rebake) | 0.006 ms |
-| `ScatteringAnisotropy` changed with the table on (setter + rebake) | 3.1 ms |
-| `ScatteringAnisotropy` same value / changed with the table off | 0.001-0.002 ms |
-| whole render of one camera + one light with readback, table off vs on | 2.9-3.2 vs 3.0-3.3 ms: no measurable difference (noise 0.2 ms) |
+- `-fulumaPointLightCount <n>` (`-fulumaLightCount 0` now allowed, for a point-only scene)
+- `-fulumaPointLods`, `-fulumaPointFastFromLod <n>`
+- `-fulumaPointLut`, `-fulumaPointLutRows <n>`, `-fulumaPointLutBaking <type>`
 
-So a settings change costs one ~3 ms frame (an animated `g` would be 3 ms of mostly worker time per frame; fewer Simpson
-intervals or spreading the rows over frames would cut it if needed), and nothing runs per camera or per frame
-otherwise: the table is a texture on the holder materials that the quality copies take when a holder changes, so camera
-binding and draws record the same as before. Not measurable here: a profiler marker for the per-camera binding (recorders
-don't update within the one frame a test runs in) and the device (Mali / Adreno) CPU costs.
+The overlay and log show the lights drawn and which bake really ran.
+
+Scene: 1024 static point lights in the 100 x 20 x 100 box (464 drawn), 300 occluders, full resolution, MSAA off, point LODs
+on, range-scaled falloff, g 0.8. Mali GPU active cycles per frame, mean of the last 3 s, 2 interleaved rounds, thermal
+status 0 throughout:
+
+| Variant | round 1 | round 2 | vs HG Accurate |
+|---|---|---|---|
+| isotropic (closed form) | 18.6 M | 18.4 M | |
+| HG Accurate (closed form + 5 samples) | 39.1 M | 39.2 M | 1.00 |
+| HG Fast (closed form + 3 samples) | 30.6 M | 30.7 M | 0.78 |
+| **HG + lookup table, compute bake** | **16.6 M** | **16.6 M** | **0.42** |
+| HG + lookup table, raster bake | 16.6 M | 16.6 M | 0.42 |
+| HG + lookup table, CPU bake | 16.5 M | 16.5 M | 0.42 |
+
+Xiaomi 15C (Mali-G52 MC2, 1600 x 720), same scene and procedure:
+
+| Variant | round 1 | round 2 | vs HG Accurate |
+|---|---|---|---|
+| isotropic (closed form) | 52.0 M | 52.3 M | |
+| HG Accurate | 112.2 M | 112.8 M | 1.00 |
+| HG Fast | 87.2 M | 85.1 M | 0.77 |
+| **HG + lookup table, compute bake** | **48.7 M** | **49.2 M** | **0.43** |
+| HG + lookup table, raster bake | 48.1 M | 48.7 M | 0.43 |
+| HG + lookup table, CPU bake | 48.5 M | 48.7 M | 0.43 |
+
+- **The table is 2.3-2.4x cheaper than HG Accurate and 1.75-1.85x cheaper than Fast, on both GPUs.** It is also 7-10%
+  cheaper than the isotropic closed form, matching the DXBC count: no atan2, so 85 instructions against 96.
+- The bake type doesn't show in the frame; the table is baked once.
+- Side by side (`Captures/Android/21081111RG/lut_showcase_11t.png`, `Captures/Android/25078RA3EE/lut_showcase_15c.png`): the table's forward-scattering glow is visibly brighter
+  than Accurate's. That matches the quadrature's 8-23% underestimate at g 0.8 measured against the brute force.
+
+**Compute bake hang on the G77 (found and fixed here).** The first compute kernel hung the 11T for good: one frame, then
+nothing, the app alive but stuck.
+
+- It was bisected on the device with temporary kernels:
+  - writing zeros: runs;
+  - the segment integrals alone: run;
+  - the shared-memory Hillis-Steele scan alone: hangs.
+- The scan (8 steps, a barrier pair each) is now a single barrier followed by each thread summing the totals before its
+  own, at most 255 shared reads.
+- The fixed kernel runs on the 11T, gives the same table in the Editor (all 16 GPU bake tests pass, identical
+  differences), and the Mali-G52 (Xiaomi 15C) ran the original kernel without a hang.
+- The cause is the G77's Vulkan driver (1.1.177). It reports 512-thread groups, 32 KB shared memory and format-less
+  storage writes, so nothing the kernel asks for is out of its limits.
+
+The 15C ran both the original kernel (with the eight-step scan) and the fixed one without a hang.
+
+**Mistake during this run, for the record:** another session's profiling on both phones started a minute after this
+session checked they were free. This session's cleanup killed two of that session's `android_run.sh` processes, matched
+by script name only. It also installed `Fuluma_lut.apk` (same application id) over that session's player on both
+phones. Check a process's full command line before killing it (`~/.claude/docs/android-device-profiling.md`).
+
+### Light profiles: the table as a Texture2DArray (2026-12-02)
+
+The user's decisions:
+
+- The asset is one shared `LightProfile` for every light type.
+- A light picks it by index into the feature's **Point Light Profiles** (0 = the feature's Scattering settings).
+- The index is 16-bit, in a point record padded to 16 B.
+- The table replaces the phase keyword, so isotropic scattering is just a slice.
+- The user can provide a raw table texture.
+
+What exists:
+
+- **Data.** `PackedPointLightData` is 16 B: color 4, half intensity 2, half reserved (softness) 2, `Profile` 2, spare 6.
+  `PointLightData.Profile` is a `ushort`.
+  - Constant-buffer path: 3 rows per light instead of 2 (transform; light data; clip box references in xy, zw spare).
+    A 16 KB window holds 341 lights instead of 512.
+- **`LightProfile`** (`Runtime/Rendering/Lookup`): sources Model (anisotropy), Curve (anisotropy + an `AnimationCurve`
+  radial profile in place of the window, sampled at 256 points) and Raw Table (a user `Texture2D`; red channel, any size,
+  resampled). A version counter makes edits rebake the profile's slice on the next frame.
+  - User documentation: `Documentation~/LightProfile.md`, with the raw table format.
+- **Table array.** `PointLightChordTableHolder` keeps one slice per profile (slice 0: the feature's model). A change of
+  rows, baking type or slice count recreates the array; a changed slice rebakes alone.
+  - CPU: one job set per slice. A Raw Table slice is resampled on the main thread, so the texture must be readable;
+    otherwise it falls back to the model with a warning.
+  - Compute: one dispatch per slice into a `RWTexture2DArray`.
+  - Raster: two draws per slice, into the slice.
+  - Raw tables on the GPU: a third draw, resampling with an inline bilinear sampler.
+  - Curves reach the GPU bakes through a small `RFloat` texture, one row per slice.
+- **Shader.** `TEXTURE2D_ARRAY`. The vertex stage passes the light's slice as one more flat varying (`TEXCOORD10`; an
+  index past the list draws with slice 0). The fragment's table fetches take the slice.
+  - The lookup variant no longer needs `_FULUMA_PHASE_HG`: the pass turns that keyword off while the table draws, and
+    stripping keeps the lookup variants without it.
+- **Tests (pass level, 6000.7, every baking type where it applies).** Worst pixel against the brute force, 0.24-0.31% in
+  every case:
+  - an HG g 0.8 profile under an isotropic feature;
+  - an index past the list (slice 0);
+  - a Curve profile;
+  - a Raw Table profile (a 256-row CPU bake resampled into 128 rows);
+  - an edited profile rebaking, and back to the same picture;
+  - profiles through constant buffers;
+  - isotropic scattering through the table.
+
+  Suite: 613 tests, 566 pass, 47 skipped, 0 fail.
+
+#### Measured: what a profile owns (the user picks)
+
+- **A, phase only (built).** Profiles vary the phase (and curve or raw data); falloff and lamp stay feature-wide
+  keywords.
+- **B, phase + falloff + lamp.** A per-profile constant array (x: Unity falloff, y: point lamp) read in the vertex
+  stage. The range scale moves there, and the lamp padding becomes a run-time select on a second flat component. Built
+  temporarily, dumped, reverted.
+
+DXBC instructions (outside pass, `fxc`):
+
+| Variant | A fragment | B fragment | A vertex | B vertex |
+|---|---|---|---|---|
+| lookup table | 86 | 90 | 78 | 83 |
+| + one clip box | 124 | 128 | 116 | 120 |
+| + general clip boxes | 233 | 237 | 205 | 209 |
+| + Unity falloff + point lamp | 87 | 90 | 76 | 83 |
+
+`dxbc_cost.py`, longest fragment path: A 80 ALU / 10 SFU, desktop 90, mobile 120; B 84 / 10, desktop 94, mobile 124.
+
+- **B costs:** about 4 fragment and 5 vertex instructions (+4-5%) and one more varying component.
+- **B saves:** the falloff and lamp keywords in the lookup variants (4x fewer of them; Automatic stripping already
+  keeps only the used ones), and it allows per-light falloff and lamp.
+On device (2026-12-02, `ab_matrix.sh`: the same lut_matrix scene, table on with the compute bake, two builds installed
+alternately, 2 rounds; Mali GPU active cycles per frame, thermal status 0 throughout):
+
+| Phone | A, HG g 0.8 | A, isotropic | B, HG g 0.8 | B, isotropic | B vs A |
+|---|---|---|---|---|---|
+| 11T (Mali-G77) | 16.56 / 16.62 M | 16.57 / 16.63 M | 17.06 / 17.06 M | 17.07 / 17.06 M | +2.8% |
+| 15C (Mali-G52) | 51.98 / 51.34 M | 52.33 / 51.42 M | 53.89 / 54.08 M | 53.85 / 54.01 M | +4.4% |
+
+- **Rebakes don't favor A.** Both options bake the falloff and lamp into the table, so changing them rebakes in A too.
+  A rebakes every slice (the settings are feature-wide); B rebakes only the edited profile's slice.
+- **Cost of the profiles work itself, measured with A:**
+  - 11T: unchanged, 16.6 M before and after.
+  - 15C: the table path went from 48.7-49.2 M (before profiles) to 51.3-52.3 M, about +6%. Isotropic through the table
+    now costs what the closed form did (52.2 M).
+  - Suspects, not yet separated: the extra flat varying (`TEXCOORD10`), the 2D array fetch, and the 16 B light record.
+    The G52 is the more bandwidth- and varying-sensitive of the two.
+
+#### Decision: A, with the falloff and lamp as material values (user, 2026-12-02)
+
+A stays (profiles own the phase, curve or raw table); per-profile falloff and lamp ("B-lite") may follow. While the
+table draws, the falloff and lamp keywords are off as well as the phase keyword: the table holds the window, and the
+two terms it doesn't hold come from the material's `_FulumaPointLightModel` (`PointLightChordTable.ShaderModel`),
+select-free: scale = range x + y (range / 4pi or 1), padded h^2 = max(h^2 + z range^2, w range^2) (the source disc
+added, or the point lamp's minimum). The lookup variants no longer multiply by the falloff and lamp keywords.
+
+| Lookup table variant (outside pass) | fragment | vertex |
+|---|---|---|
+| A, keywords | 86 | 78 |
+| material values, uniform selects (first try) | 90 | 80 |
+| material values, select-free | 88 | 78 |
+
+**Keywords back (user, 2026-12-02, after "Cost isolation" below):** the select-free material values cost 1.8% GPU time
+on the 11T against constants, so the lookup variants use the falloff and lamp keywords again (`_FulumaPointLightModel`
+and `PointLightChordTable.ShaderModel` are gone); the phase keyword stays off with the table. Fragment -2 DXBC
+instructions per lookup variant (table 91 -> 89, one box 127 -> 125, general 238 -> 236); the lookup variants are x4
+again in the schema, and Automatic stripping keeps only the feature's falloff and lamp.
+
+#### Varyings packed (user's request, 2026-12-02)
+
+Flat values share rows only with flat values, interpolated with interpolated. The point shader's spare components:
+the one-box variant keeps its role (keep +1, subtract -1) in box 0's flat term's w instead of a references row; the
+table's slice rides with it (sign × (slice + 1)), in the general variant's references row (z), in box 0's flat w for
+pair / union / exclude, and without clip boxes in the radiance row's w, where 1 / range^2 was (now an `rcp` per
+pixel). The clip box code is shared with spot lights through name hooks (`FULUMA_CLIP_REFERENCES`,
+`FULUMA_CLIP_BOX0_FLAT`, `FULUMA_CLIP_SINGLE_SUBTRACT` in `ClipBoxVaryings.hlsl`); every spot program compiled
+byte-identical (296, all targets).
+
+Varying rows (TEXCOORD, plus `SV_Position`) and DXBC instructions, outside pass, before → after:
+
+| Variant | rows | fragment | vertex |
+|---|---|---|---|
+| default, HG, Fast, falloff, lamp, pair, union, exclude, general | unchanged | unchanged | unchanged |
+| one box (any phase) | 6 → 5 | 141 → 139 | 111 → 112 |
+| lookup table | 4 → 3 (4 again since, "Cost isolation") | 88 → 89 | 78 → 75 |
+| lookup table + one box | 7 → 5 | 126 → 124 | 116 → 119 |
+| lookup table + pair / union / exclude | 8 → 7 | unchanged | unchanged |
+| lookup table + general | 11 → 10 | 235 | 205 → 204 |
+
+### Two-sided table (RG16F, 2026-12-02)
+
+**The bug (user's screenshot):** inside a light with the Forward Haze profile (g 0.7), looking away from the lamp:
+concentric rings, a ragged black spot in the middle. Every such ray covers only phi in (0, 90 degrees), the back-scatter
+half, where g 0.7 sends almost nothing toward the camera, while Q accumulated from -90 degrees already holds the whole
+forward lobe there: the glow is a small difference of two large 16-bit values. Rings = rays at one h (one table row);
+black = differences at or below 0 (exact discard).
+
+Python model of the bake and the fetch (scratch `inside_rings.py`, `anchor_compare.py`; bilinear at texel centres, 8-bit
+GPU weights tried: no effect). Error of a pixel's glow along an image row, camera inside looking away (mean / max):
+
+| g | Camera (of range) | float64 table | R16F from -90 (was) | R16F from phi = 0 | RG16F two-sided |
+|---|---|---|---|---|---|
+| 0 | 0.6 | 0.59 / 6.9% | 3.3 / 30% | 1.7 / 12% | 0.59 / 7.0% |
+| 0.7 | 0.3 | 0.02 / 0.18% | 22 / 496%, 16 pixels <= 0 | 0.4 / 3.4% | 0.03 / 0.22% |
+| 0.7 | 0.6 | 0.60 / 6.9% | 55 / 1440%, 56 pixels <= 0 | 2.3 / 36% | 0.60 / 6.9% |
+| 0.95 | 0.6 | 0.60 / 6.9% | 71 / 1130% | 2.1 / 16% | 0.60 / 7.0% |
+
+Looking toward the lamp all agree with float64. The 6.9% left in float64 is a few pixels on the axis: chords shorter
+than one column near 89 degrees (the angle axis's resolution there).
+
+**Options weighed (user's pick: RG16F):**
+- RG16F, two-sided: R from -90 degrees, G from +90; the shader subtracts in the channel with the smaller values
+  (`FulumaPointChordDifference`: `qFar.x < qNear.y ? qFar.x - qNear.x : qNear.y - qFar.y`). Matches the float64 table.
+- R16F anchored at phi = 0: free, but up to 36% off at the dim centre.
+- R32F: linear filtering isn't core in GLES 3 / WebGL 2 (`OES_texture_float_linear`), optional per format on Vulkan, and
+  missing on older Apple GPUs; a manual bilinear (4 fetches per lookup) path would be needed there. Same 4 B per texel
+  as RG16F. R32_UInt: never filterable, manual bilinear everywhere.
+- RG16F as hi + lo halves of one value: GPUs that filter 16-bit formats at 16-bit precision round the filtered result
+  again; the two-sided table doesn't depend on filter precision (its subtracted values are small themselves).
+- Sampling cost: R16F and RG16F are both <= 32 bits per texel, full-rate bilinear on practically every GPU (64-bit
+  formats are often half rate); the sample instruction returns 4 components either way (registers only). The difference
+  is cache footprint and bytes per miss: to measure on the phones.
+
+**Bakes:** CPU: the row's cumulative values in double, G = total - R before rounding. Compute: each thread also sums
+the later threads' totals (`after`), G = its own segments past the column + after (no large subtraction). Raster: the
+cumulative pass splits the row's segment sum at the texel. Raw tables keep the documented single R channel; the resample
+(GPU pass and CPU) derives G = the row's last value - R in float (as precise as the user's texture; LightProfile.md says
+to use R32F).
+
+**Cost:** fragment +3 DXBC instructions per lookup variant (outside pass: table 89 -> 92, one box 124 -> 127, pair 145 ->
+148, exclude 147 -> 150, general 235 -> 238); fetch count unchanged.
+
+**Memory (measured, `PointLightChordTableBenchmarks.Benchmark_Memory`, D3D12; Profiler.GetRuntimeMemorySizeLong):**
+
+| Baking | Table, 128 x 256 per slice | Curves (256 floats per slice) | Transient per slice bake |
+|---|---|---|---|
+| CPU | 128 KB on the GPU (no CPU copy since the slices are copied in on the GPU, below; 256 KB before: readable, CPU + GPU copies) | ~10 KB for 1 slice (1 KB of data, readable, the rest object overhead), +1 KB per slice | CPU: values 128 KB + shared nodes 143 KB + 2 KB per worker; the upload's one-slice staging array (128 KB CPU + 128 KB GPU, destroyed after the copy) |
+| Raster | 129 KB (RenderTexture, GPU) | same | GPU: R32F segments 128 KB |
+| Compute | 129 KB (RenderTexture, GPU) | same | 1 KB group shared memory |
+
+Scales with rows^2: 64 rows = a quarter, 512 rows (the maximum) = 16x (2 MB per slice on the GPU, 4 MB with the CPU
+bake). Slices = 1 + the feature's profiles. R16F was half of every table figure. Nothing is allocated with the table
+off (the default).
+
+**Tests:** `Render_LookupTable_InsideLookingAway_MatchesBruteForce` (camera inside, looking away; g 0.7 for every
+baking type, g 0.95, isotropic: worst pixel 0.34-0.42%; deeper inside and off axis 3.96%, the column limit above);
+`PointLightChordTableTests` checks R + G = the row's total per texel; the GPU bake tests compare both channels. 6000.7
+suite: 959 tests, 911 pass, 48 skipped.
+
+**On device (2026-12-02, `Builds/Profiling/rg_matrix.sh`):** the current build (RG16F two-sided table, packed varyings,
+select-free light model) against `Fuluma_lutA.apk` (R16F, before all three), installed alternately; lut_matrix's scene
+(1024 point lights, 300 occluders, full resolution, no MSAA), table baked by compute. Mali GPU active cycles per frame,
+mean of 4 runs (R16F) and 3 runs (current); thermal status 0 throughout. The three changes aren't separated.
+
+| Phone | LUT, HG g 0.8 | LUT, isotropic | Closed form isotropic (control) |
+|---|---|---|---|
+| 11T (Mali-G77) | 16.62 -> 17.46 M (+5.1%) | 16.61 -> 17.44 M (+5.0%) | 18.50 -> 18.52 M (+0.1%) |
+| 15C (Mali-G52) | 52.23 -> 53.45 M (+2.3%) | 52.12 -> 53.38 M (+2.4%) | 51.87 -> 52.09 M (+0.4%) |
+
+On the 11T the table stays 6% below the closed form (isotropic); on the 15C it is now 2.5% above it, and far below
+the Henyey-Greenstein quadrature (112.5 M Accurate, 86.2 M Fast, section "On device"). A first attempt lost its
+round 2: Google Play Protect's review popup blocked the install of the new build and the script ran the old one under
+the new label (the script now checks every install).
+
+**Cost isolation (user's request, 2026-12-02, `Builds/Profiling/exp_matrix.sh`):** four players, each undoing one change
+of the current build with temporary shader / C# switches (removed again), lookup table baked on the CPU in all of them
+(same table; the CPU bake measured the same as compute), Henyey-Greenstein g 0.8, same scene. Mali GPU active cycles per
+frame, 3 runs each, thermal status 0; the 11T's runs agree within 0.3%, the 15C's within about 1%.
+
+| Build (undoes) | 11T (Mali-G77) | 15C (Mali-G52) | Control (closed form) 11T / 15C |
+|---|---|---|---|
+| Current | 17.45 M | 53.21 M | 18.52 / 51.79 M |
+| E1: the two-sided difference (single channel on the RG16F table) | 16.97 M, -2.8% | 52.98 M, -0.4% | +0.1% / -0.3% |
+| E2: the two-sided difference and RG16F (R16F table) | 16.98 M, -2.7% | 52.49 M, -1.4% | 0.0% / -0.5% |
+| E3: the slice in the radiance row (own row again, 1 / range^2 passed) | 16.94 M, -2.9% | 52.67 M, -1.0% | -0.1% / +0.1% |
+| E4: the select-free light model (constants, as the keyword variant) | 17.14 M, -1.8% | 52.60 M, -1.2% | -0.1% / +0.1% |
+
+- **RG16F's footprint costs nothing measurable on the G77** (E2 = E1); on the G52 about 1% (E2 vs E1, inside its noise).
+- **The two-sided difference** (compare + select, 3 instructions) costs 2.8% on the G77, little on the G52: the price of
+  correctness.
+- **Packing the slice into the radiance row** costs 2.9% on the G77: the per-pixel `rcp` costs more than the varying row
+  it saves (the unclipped lookup variant has 4 rows, far from GLES's 15).
+- **The select-free light model** costs 1.8% / 1.2% against constants (what the falloff and lamp keywords compiled to).
+- The four don't add up exactly to the +5.0% against the old R16F build, which also differed in other ways (keywords).
+- **Unpacked again (user's pick):** the unclipped lookup variant keeps its slice in a row of its own (`TEXCOORD3`, free
+  there: only the clip box variants use it) and gets 1 / range^2 passed again; 4 rows instead of 3, fragment 92 -> 91
+  DXBC instructions. The other packings stay (no per-pixel cost; the one-box variant got 2 instructions cheaper).
+
+**CPU bake without the CPU copy (user's request, 2026-12-02):** the CPU bake's table array dropped its CPU copy
+(`Apply(false, makeNoLongerReadable: true)` at creation); each baked slice is written into a one-slice staging
+`Texture2DArray`, uploaded, and `Graphics.CopyTexture`d into its slice, then the staging array is destroyed. Array to
+array needs only `CopyTextureSupport.Basic` (a Texture2D into an array slice would need `DifferentTypes`); without it
+(`PointLightChordTableHolder.CopiesSlicesOnGpu` false: some GLES 3.0 devices) the table stays readable and slices are
+written in place as before. Test `CpuBake_UploadsEverySliceExactly_WithoutACpuCopyWhereTheGpuCopies` (3 slices read
+back bit-exact; D3D12 reports Basic, Copy3D, DifferentTypes, TextureToRT, RTToTexture).
+
+### OpenGL ES 3 and WebGL 2 (2026-12-02)
+
+**OpenGL ES 3.2 on both phones** (`Fuluma_lut_gles.apk`, `Builds/Profiling/gles_matrix.sh`; the lookup player with every
+GPU buffer type kept): Fuluma resolved to constant buffers on both (3-row records with the profile index), no shader
+errors, the table's picture matches the closed form's (screenshots). Compute isn't available (no kernel on GLES): the
+requested compute bake falls back to raster. Mali GPU active cycles per frame, same scene as lut_matrix, 2 runs each,
+thermal status 0:
+
+| Phone | Closed form isotropic | Closed form HG 0.8 (Accurate) | Table, raster bake | Table, CPU bake |
+|---|---|---|---|---|
+| 11T (Mali-G77) | 15.94 M | 32.14 M | 16.64 M | 16.61 M |
+| 15C (Mali-G52) | 58.34 M | 119.24 M | 59.61 M | 59.26 M |
+
+**WebGL 2** (`Builds/Profiling/WebGL_lut`, `FulumaProfilingBuild.BuildWebGlLutPlayer`: uncompressed, every GPU buffer
+type kept; the stress test reads its switches from the page URL's query in WebGL players, e.g.
+`index.html?-fulumaPointLut&-fulumaPhase=HenyeyGreenstein&-fulumaAnisotropy=0.8`; served with the worktree's
+`.claude/launch.json` entry `fuluma-webgl-lut`, port 8097). Chromium (desktop): the table draws, the requested compute
+bake falls back to raster (no compute on WebGL), the CPU bake works too; the table (raster and CPU) and the closed form
+with phase samples give the same picture (user's screenshots, 1024 point lights, 394 drawn). Frame times sit at the
+browser's 60 fps cap, so no cost comparison. **Occluders off** (`-fulumaOccluders=0`): URP's own `Simple Lit` (the
+occluders' material) fails to compile for WebGL 2 on Unity 6000.7.0b4 (`'readonly' : Illegal use of reserved word`, a
+storage-buffer qualifier) and the SRP Batcher then crashes drawing it ("memory access out of bounds" in
+`ScriptableBatchRenderer::ApplyShaderPass`): a Unity beta issue, not Fuluma's.
 
 ### Not done / open
 
-- Steps 2-4 of section 7 (`LightProfile`, spot tables, composite LUT).
-- Per-light profile index (the reserved half), RGB tables, custom curves.
-- The point-lamp resolution limit above; GLES / WebGL 2 and Metal were compiled, not run.
+- Steps 3-4 of section 7 (spot tables, composite LUT).
+- RGB tables; a tool baking raw tables into project textures.
+- The 15C's +6% from the profiles work: re-measure now that the slice varying is packed.
+- The point-lamp resolution limit above; Metal was compiled, not run.
 - A stress-test point light switch (see the profiling note).

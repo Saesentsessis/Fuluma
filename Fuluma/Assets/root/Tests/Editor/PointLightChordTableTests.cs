@@ -20,29 +20,41 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		private const int Rays = 1500;
 
 		[Test]
-		public void Create_MakesAnR16FTableOfTheDocumentedSize()
+		public void Create_MakesAnRG16FTableOfTheDocumentedSize()
 		{
 			var table = PointLightChordTable.Create(ChordTableReference.Model(0.6f));
 			try
 			{
-				Assert.AreEqual(TextureFormat.RHalf, table.format);
+				Assert.AreEqual(TextureFormat.RGHalf, table.format);
 				Assert.AreEqual(PointLightChordTable.Columns, table.width);
 				Assert.AreEqual(PointLightChordTable.Rows, table.height);
 				Assert.AreEqual(FilterMode.Bilinear, table.filterMode);
 				Assert.AreEqual(TextureWrapMode.Clamp, table.wrapMode);
 
-				// Q starts at 0 on the left (-90 degrees) and grows to the chord's whole integral on the right.
-				var data = table.GetPixelData<half>(0);
+				// R starts at 0 on the left (-90 degrees) and grows to the chord's whole integral on the right; G mirrors it
+				// (0 on the right), and the two add up to the row's total.
+				var data = table.GetPixelData<half2>(0);
 				// Plain comparisons per texel; the message is formatted only on a failure.
 				for (var row = 0; row < table.height; row++)
 				{
-					if ((float)data[row * table.width] != 0f)
-						Assert.Fail($"Row {row} doesn't start at 0: {(float)data[row * table.width]}.");
+					var first = (float2)data[row * table.width];
+					var last = (float2)data[row * table.width + table.width - 1];
+					if (first.x != 0f || last.y != 0f)
+						Assert.Fail($"Row {row} doesn't start (R) and end (G) at 0: {first.x}, {last.y}.");
 
-					for (var column = 1; column < table.width; column++)
+					var total = last.x;
+					for (var column = 0; column < table.width; column++)
 					{
-						if ((float)data[row * table.width + column] < (float)data[row * table.width + column - 1])
-							Assert.Fail($"Texel ({row}, {column}) is below its left neighbour.");
+						var texel = (float2)data[row * table.width + column];
+						if (column > 0)
+						{
+							var left = (float2)data[row * table.width + column - 1];
+							if (texel.x < left.x || texel.y > left.y)
+								Assert.Fail($"Texel ({row}, {column}): R below or G above its left neighbour.");
+						}
+
+						if (math.abs(texel.x + texel.y - total) > 2e-3f * total + 1e-7f)
+							Assert.Fail($"Texel ({row}, {column}): R + G = {texel.x + texel.y}, the row's total is {total}.");
 					}
 				}
 			}
@@ -59,8 +71,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var table = PointLightChordTable.Create(ChordTableReference.Model(0f));
 			try
 			{
-				var data = table.GetPixelData<half>(0);
-				var total = (double)(float)data[table.width - 1];
+				var data = table.GetPixelData<half2>(0);
+				var total = (double)(float)data[table.width - 1].x;
 				var reference = ChordTableReference.Integral(0.0, -math.PI_DBL * 0.5, math.PI_DBL * 0.5, 0.0, false, false);
 				Assert.AreEqual(reference, total, reference * 2e-3);
 			}
@@ -82,7 +94,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var table = PointLightChordTable.Create(ChordTableReference.Model(anisotropy, unityFalloff, pointLamp));
 			try
 			{
-				var data = table.GetPixelData<half>(0);
+				var data = table.GetPixelData<half2>(0);
 				var random = new Unity.Mathematics.Random(1);
 
 				// The random chords first (same sequence as before), then every reference integral in one batch.
@@ -106,7 +118,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				{
 					var (h, phi0, phi1) = (chords[i].x, chords[i].y, chords[i].z);
 					var truth = references[i];
-					var lookup = ChordTableReference.Lookup(data, h, phi1) - ChordTableReference.Lookup(data, h, phi0);
+					var lookup = ChordTableReference.Chord(data, h, phi0, phi1);
 					var paddedH = math.sqrt(ChordTableReference.PaddedH2(h, pointLamp));
 					errors[i] = math.abs(lookup - truth) / paddedH;
 					truths[i] = truth / paddedH;
@@ -147,12 +159,14 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var table = PointLightChordTable.Create(ChordTableReference.Model(0.3f));
 			try
 			{
-				var before = table.GetPixelData<half>(0).ToArray();
+				static float[] Values(Texture2D texture) => texture.GetPixelData<half2>(0).ToArray().SelectMany(v => new[] { (float)v.x, (float)v.y }).ToArray();
+
+				var before = Values(table);
 				PointLightChordTable.Bake(table, ChordTableReference.Model(0.3f));
-				CollectionAssert.AreEqual(before.Select(v => (float)v), table.GetPixelData<half>(0).ToArray().Select(v => (float)v), "Baking the same model twice.");
+				CollectionAssert.AreEqual(before, Values(table), "Baking the same model twice.");
 
 				PointLightChordTable.Bake(table, ChordTableReference.Model(0.8f));
-				CollectionAssert.AreNotEqual(before.Select(v => (float)v), table.GetPixelData<half>(0).ToArray().Select(v => (float)v));
+				CollectionAssert.AreNotEqual(before, Values(table));
 			}
 			finally
 			{

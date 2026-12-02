@@ -436,7 +436,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Layout<PackedTransformData>(16, ("Position", 0), ("PackedDirection", 12));
 			Layout<PackedSpotLightData>(16, ("PackedColor", 0), ("Range", 4), ("CosOuter", 8), ("AngleScale", 12), ("Intensity", 14));
 			Layout<PackedPointTransformData>(16, ("Position", 0), ("Range", 12));
-			Layout<PackedPointLightData>(8, ("PackedColor", 0), ("Intensity", 4), ("Reserved", 6));
+			Layout<PackedPointLightData>(16, ("PackedColor", 0), ("Intensity", 4), ("Reserved", 6), ("Profile", 8), ("Spare0", 10), ("Spare1", 12));
 			Layout<PackedClipBoxData>(48, ("Row0", 0), ("Row1", 16), ("Row2", 32));
 			Layout<PackedClipBoxReferences>(8, ("Slots01", 0), ("Slots23", 4));
 			Layout<SpotLightCullingData>(32, ("PositionRange", 0), ("DirectionCosOuter", 16));
@@ -444,7 +444,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.AreEqual(PackedTransformData.Size, 16);
 			Assert.AreEqual(PackedSpotLightData.Size, 16);
 			Assert.AreEqual(PackedPointTransformData.Size, 16);
-			Assert.AreEqual(PackedPointLightData.Size, 8);
+			Assert.AreEqual(PackedPointLightData.Size, 16);
 			Assert.AreEqual(PackedClipBoxData.Size, 48);
 			Assert.AreEqual(PackedClipBoxReferences.Size, 8);
 			Assert.AreEqual(SpotLightCullingData.Size, 32);

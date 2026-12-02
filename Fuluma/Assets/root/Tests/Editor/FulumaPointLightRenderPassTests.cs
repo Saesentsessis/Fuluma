@@ -45,7 +45,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			int clipBoxPieceLimit = FulumaSpotLightRenderPass.MinClipBoxPieces, float orthographicSize = 0f,
 			bool forceGeneralClipVariant = false, float range = 4f, float totalTolerance = 0.01f, int msaaSamples = 1,
 			bool lookupTable = false, int lookupRows = PointLightChordTable.Rows,
-			LookupTableBaking lookupBaking = LookupTableBaking.PreferGPUCompute)
+			LookupTableBaking lookupBaking = LookupTableBaking.PreferGPUCompute, LightProfile[] profiles = null,
+			ushort lightProfile = 0, double? expectedAnisotropy = null)
 		{
 			using var scene = new RenderScene(msaaSamples, Size);
 			if (orthographicSize > 0f)
@@ -56,10 +57,12 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			if (bufferType.HasValue)
 				scene.UseGpuBufferType(bufferType.Value, smallConstantWindow);
 
-			var phase = anisotropy > 0f || lookupTable ? ScatteringPhase.HenyeyGreenstein : ScatteringPhase.Isotropic;
+			var phase = anisotropy > 0f ? ScatteringPhase.HenyeyGreenstein : ScatteringPhase.Isotropic;
 			scene.UseScattering(phase, anisotropy, falloff, glare);
 			if (lookupTable)
 				scene.UsePointLightLookupTable(true, lookupRows, lookupBaking);
+			if (profiles != null)
+				scene.UsePointLightProfiles(profiles);
 			if (descriptor != null)
 			{
 				scene.UsePointLightLods(true);
@@ -68,6 +71,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 			var data = RenderScene.DefaultTestPointLight();
 			data.Range = range;
+			data.Profile = lightProfile;
 			var region = default(ClipRegion);
 			if (clipBoxSetup != null)
 			{
@@ -96,7 +100,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				rays.Add(scene.PixelRay(x, y));
 
 			var light = new BruteForceGlow.PointLight(lightPosition, data.Range,
-				phase == ScatteringPhase.HenyeyGreenstein ? scene.Feature.ScatteringAnisotropy : 0.0,
+				expectedAnisotropy ?? (phase == ScatteringPhase.HenyeyGreenstein ? scene.Feature.ScatteringAnisotropy : 0.0),
 				falloff == DistanceFalloff.Unity, glare == LampGlare.Point);
 			var integrals = BruteForceGlow.Point(rays, light, region);
 
@@ -389,6 +393,24 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 		// ---------- Chord lookup table (_FULUMA_LUT) ----------
 
+		// The camera inside a forward-scattering light, looking away from the lamp (behind the camera): every ray covers only
+		// the back-scatter half of the angle axis, where the glow is a small difference of large 16-bit values unless the
+		// table subtracts from its other end (the G channel). Accumulated from -90 degrees alone this was 20-1400% off, with
+		// rings and black pixels (docs/dev/LookupTextures.md, "Two-sided table"). Deeper inside, rays near the axis cover
+		// less than a column near 90 degrees: the table's resolution limit there, in float too.
+		[TestCase(0f, 0f, -1.5f, 0.7f, LookupTableBaking.PreferGPUCompute, 0.03f, TestName = "Render_LookupTable_InsideLookingAway_MatchesBruteForce(g 0.7, compute)")]
+		[TestCase(0f, 0f, -1.5f, 0.7f, LookupTableBaking.GPURaster, 0.03f, TestName = "Render_LookupTable_InsideLookingAway_MatchesBruteForce(g 0.7, raster)")]
+		[TestCase(0f, 0f, -1.5f, 0.7f, LookupTableBaking.CPU, 0.03f, TestName = "Render_LookupTable_InsideLookingAway_MatchesBruteForce(g 0.7, CPU)")]
+		[TestCase(0f, 0f, -1.5f, 0.95f, LookupTableBaking.PreferGPUCompute, 0.03f, TestName = "Render_LookupTable_InsideLookingAway_MatchesBruteForce(g 0.95)")]
+		[TestCase(0f, 0f, -1.5f, 0f, LookupTableBaking.PreferGPUCompute, 0.03f, TestName = "Render_LookupTable_InsideLookingAway_MatchesBruteForce(isotropic)")]
+		[TestCase(0.3f, -0.2f, -2.4f, 0.7f, LookupTableBaking.PreferGPUCompute, 0.1f, TestName = "Render_LookupTable_InsideLookingAway_MatchesBruteForce(g 0.7, deeper, off axis)")]
+		public void Render_LookupTable_InsideLookingAway_MatchesBruteForce(float x, float y, float z, float anisotropy,
+			LookupTableBaking baking, float tolerance)
+		{
+			CompareWithBruteForce(new Vector3(x, y, z), tolerance, anisotropy: anisotropy, lookupTable: true, lookupBaking: baking,
+				totalTolerance: tolerance);
+		}
+
 		// Henyey-Greenstein through the pre-integrated chord table (g 0 included: the table is then the plain window integral),
 		// every LOD drawing with the Accurate variant. Accuracy of the table itself: PointLightChordTableTests.
 		[TestCase(0f, 0f, 7f, 0f, 0.01f, TestName = "Render_LookupTable_MatchesBruteForce(g 0, outside)")]
@@ -447,7 +469,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				});
 
 			Assert.AreEqual(baking, used);
-			Assert.AreEqual(baking == LookupTableBaking.CPU ? "Texture2D" : "RenderTexture", texture);
+			Assert.AreEqual(baking == LookupTableBaking.CPU ? "Texture2DArray" : "RenderTexture", texture);
 		}
 
 		// Switching the baking type, the rows and the model recreates / rebakes the table without a pass rebuild; the draws
@@ -507,18 +529,175 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				lookupTable: true, totalTolerance: 0.03f);
 		}
 
-		// Isotropic scattering ignores the setting: the closed form draws, without the keyword.
+		// Isotropic scattering draws through the table too (slice 0 baked with g 0), with the phase keyword off: the table
+		// replaces that variant.
 		[Test]
-		public void Render_LookupTable_IsIgnoredWithIsotropicScattering()
+		public void Render_LookupTable_DrawsIsotropicScattering()
 		{
-			using var scene = new RenderScene(1, Size);
-			scene.SetCamera(Vector3.zero, Vector3.forward);
-			scene.UsePointLightLookupTable(true);
-			scene.AddPointLight(new Vector3(0f, 0f, 7f), RenderScene.DefaultTestPointLight());
+			var lookup = false;
+			var phaseKeyword = true;
+			CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.01f, lookupTable: true, afterLitRender: pass =>
+			{
+				lookup = pass.UsesLookupTable;
+				phaseKeyword = pass.StaticMaterial(LightQuality.Accurate, 0).IsKeywordEnabled("_FULUMA_PHASE_HG");
+			});
 
-			var lookup = true;
-			scene.RenderLightContribution(() => lookup = scene.Feature.PointLightRenderPass.UsesLookupTable);
-			Assert.IsFalse(lookup);
+			Assert.IsTrue(lookup);
+			Assert.IsFalse(phaseKeyword, "The table replaces the phase keyword.");
+		}
+
+		// ---------- Light profiles (slices of the table array) ----------
+
+		private static LightProfile Profile(LightProfileSource source, float anisotropy, Texture2D rawTable = null)
+		{
+			var profile = ScriptableObject.CreateInstance<LightProfile>();
+			profile.Source = source;
+			profile.Anisotropy = anisotropy;
+			profile.RawTable = rawTable;
+
+			// The Curve case reproduces the range-scaled window exactly, so the brute force applies unchanged.
+			var curve = new AnimationCurve();
+			for (var i = 0; i <= 64; i++)
+			{
+				var x = i / 64f;
+				curve.AddKey(new Keyframe(x, (1f - x * x) * (1f - x * x)));
+			}
+
+			for (var i = 0; i < curve.length; i++)
+				curve.SmoothTangents(i, 0f);
+
+			profile.RadialProfile = curve;
+			return profile;
+		}
+
+		// A light whose profile is Henyey-Greenstein g 0.8 under an isotropic feature: per light phase, in every baking type.
+		[TestCase(LookupTableBaking.PreferGPUCompute)]
+		[TestCase(LookupTableBaking.GPURaster)]
+		[TestCase(LookupTableBaking.CPU)]
+		public void Render_LookupTable_LightProfile_MatchesBruteForce(LookupTableBaking baking)
+		{
+			var profile = Profile(LightProfileSource.Model, 0.8f);
+			try
+			{
+				var slices = 0;
+				CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.03f, lookupTable: true, lookupBaking: baking,
+					profiles: new[] { profile }, lightProfile: 1, expectedAnisotropy: 0.8, totalTolerance: 0.03f,
+					afterLitRender: pass => slices = pass.ChordTable != null ? TextureSlices(pass.ChordTable) : 0);
+				Assert.AreEqual(2, slices, "Slice 0 (the feature) and the profile's.");
+			}
+			finally
+			{
+				Object.DestroyImmediate(profile);
+			}
+		}
+
+		private static int TextureSlices(Texture texture) => texture switch
+		{
+			Texture2DArray array => array.depth,
+			RenderTexture render => render.volumeDepth,
+			_ => 1
+		};
+
+		// A profile index past the list draws with slice 0 (the feature's model, isotropic here).
+		[Test]
+		public void Render_LookupTable_ProfilePastTheList_UsesSliceZero()
+		{
+			var profile = Profile(LightProfileSource.Model, 0.8f);
+			try
+			{
+				CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.01f, lookupTable: true, profiles: new[] { profile },
+					lightProfile: 7, expectedAnisotropy: 0.0);
+			}
+			finally
+			{
+				Object.DestroyImmediate(profile);
+			}
+		}
+
+		// A Curve profile whose curve is the range-scaled window draws what the model draws.
+		[TestCase(LookupTableBaking.PreferGPUCompute)]
+		[TestCase(LookupTableBaking.GPURaster)]
+		[TestCase(LookupTableBaking.CPU)]
+		public void Render_LookupTable_CurveProfile_MatchesBruteForce(LookupTableBaking baking)
+		{
+			var profile = Profile(LightProfileSource.Curve, 0.6f);
+			try
+			{
+				CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.03f, lookupTable: true, lookupBaking: baking,
+					profiles: new[] { profile }, lightProfile: 1, expectedAnisotropy: 0.6, totalTolerance: 0.03f);
+			}
+			finally
+			{
+				Object.DestroyImmediate(profile);
+			}
+		}
+
+		// A Raw Table profile holding a baked table (here a CPU bake of g 0.6 at another size: resampled) draws that table.
+		[TestCase(LookupTableBaking.PreferGPUCompute)]
+		[TestCase(LookupTableBaking.GPURaster)]
+		[TestCase(LookupTableBaking.CPU)]
+		public void Render_LookupTable_RawTableProfile_MatchesBruteForce(LookupTableBaking baking)
+		{
+			var raw = PointLightChordTable.Create(ChordTableReference.Model(0.6f), 256);
+			var profile = Profile(LightProfileSource.RawTable, 0f, raw);
+			try
+			{
+				CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.03f, lookupTable: true, lookupBaking: baking,
+					profiles: new[] { profile }, lightProfile: 1, expectedAnisotropy: 0.6, totalTolerance: 0.03f);
+			}
+			finally
+			{
+				Object.DestroyImmediate(profile);
+				Object.DestroyImmediate(raw);
+			}
+		}
+
+		// Editing a profile rebakes its slice by the next frame: the picture follows the new anisotropy.
+		[TestCase(LookupTableBaking.PreferGPUCompute)]
+		[TestCase(LookupTableBaking.GPURaster)]
+		[TestCase(LookupTableBaking.CPU)]
+		public void Render_LookupTable_EditedProfile_Rebakes(LookupTableBaking baking)
+		{
+			var profile = Profile(LightProfileSource.Model, 0.3f);
+			try
+			{
+				using var scene = new RenderScene(1, Size);
+				scene.SetCamera(Vector3.zero, Vector3.forward);
+				scene.UsePointLightLookupTable(true, PointLightChordTable.Rows, baking);
+				scene.UsePointLightProfiles(profile);
+				var data = RenderScene.DefaultTestPointLight();
+				data.Profile = 1;
+				scene.AddPointLight(new Vector3(0.5f, -0.3f, 1.5f), data);
+
+				var before = Total(scene.RenderLightContribution());
+				profile.Anisotropy = 0.9f;
+				var after = Total(scene.RenderLightContribution());
+				profile.Anisotropy = 0.3f;
+				var back = Total(scene.RenderLightContribution());
+
+				Assert.Greater(math.abs(after - before), before * 0.05, "g 0.9 changes the picture.");
+				Assert.AreEqual(before, back, before * 1e-4, "Back to g 0.3: the same picture.");
+			}
+			finally
+			{
+				Object.DestroyImmediate(profile);
+			}
+		}
+
+		// Profiles through constant buffers (OpenGL ES 3): the profile index travels in the 3-row records.
+		[Test]
+		public void Render_LookupTable_ConstantBuffers_LightProfile_MatchesBruteForce()
+		{
+			var profile = Profile(LightProfileSource.Model, 0.8f);
+			try
+			{
+				CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.03f, bufferType: GpuBufferType.Constant, lookupTable: true,
+					profiles: new[] { profile }, lightProfile: 1, expectedAnisotropy: 0.8, totalTolerance: 0.03f);
+			}
+			finally
+			{
+				Object.DestroyImmediate(profile);
+			}
 		}
 
 		// Clip pieces are two fetches each: one class per integration path (loops over two and three pieces, the general walk).
@@ -583,7 +762,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				smallConstantWindow: smallWindow);
 		}
 
-		// More lights than one 16 KB window holds (512 records of 2 rows), static and dynamic, at every LOD: the draws split
+		// More lights than one 16 KB window holds (341 records of 3 rows), static and dynamic, at every LOD: the draws split
 		// into windows and give the picture structured buffers give.
 		[TestCase(false, TestName = "Render_ConstantBuffers_ManyLights_MatchStructuredBuffers(static)")]
 		[TestCase(true, TestName = "Render_ConstantBuffers_ManyLights_MatchStructuredBuffers(dynamic)")]

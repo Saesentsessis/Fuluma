@@ -102,7 +102,7 @@ namespace Saesentsessis.Fuluma.Data
 		}
 
 		/// <summary>
-		/// Packs a point light's color and intensity (rounded to a half). Its range goes into
+		/// Packs a point light's color, intensity (rounded to a half) and profile. Its range goes into
 		/// <see cref="PackedPointTransformData"/>.
 		/// </summary>
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -111,7 +111,8 @@ namespace Saesentsessis.Fuluma.Data
 			return new PackedPointLightData
 			{
 				PackedColor = Utils.ColorUtils.ToPackedRGBA(data.Color),
-				Intensity = PackIntensity(data.Intensity)
+				Intensity = PackIntensity(data.Intensity),
+				Profile = data.Profile
 			};
 		}
 

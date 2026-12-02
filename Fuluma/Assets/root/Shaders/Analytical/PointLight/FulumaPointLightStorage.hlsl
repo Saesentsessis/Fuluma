@@ -16,8 +16,8 @@
 // ---------------------------------------------------------------------------------------------------------------------
 // Constant buffers: the drawn lights' records, gathered in draw order (PointLightCuller), bound per draw as a window of
 // FULUMA_CONSTANT_WINDOW_ROWS rows at an aligned offset; _FulumaVisibleOffset is the draw's first record row inside it.
-// Two rows per light, read as bits: the transform (position, range), then the light data (color, halves) with the clip
-// box references in zw. Clip boxes: the camera's table of the boxes its visible lights use (3 rows each), references
+// Three rows per light, read as bits: the transform (position, range), the light data (color, halves, profile, spare),
+// then the clip box references in xy. Clip boxes: the camera's table of the boxes its visible lights use (3 rows each), references
 // rewritten to table indices. Layout: Runtime/Rendering/Culling/PointLightRecords.cs.
 
 #if defined(_FULUMA_CONSTANT_BUFFERS_LARGE)
@@ -26,7 +26,7 @@
 #define FULUMA_CONSTANT_WINDOW_ROWS 1024    // 16 KB, every device
 #endif
 
-#define FULUMA_POINT_RECORD_ROWS 2
+#define FULUMA_POINT_RECORD_ROWS 3
 
 CBUFFER_START(FulumaPointLightRecords)
     float4 _FulumaPointLightRecords[FULUMA_CONSTANT_WINDOW_ROWS];
@@ -79,7 +79,9 @@ void FulumaLoadDrawPointLight(uint instanceID, out FulumaPackedPointTransformDat
     transform.range = transformRow.w;
     data.packedColor = dataRow.x;
     data.packedHalves = dataRow.y;
-    clipBoxReferences = dataRow.zw;
+    data.packedProfile = dataRow.z;
+    data.spare = dataRow.w;
+    clipBoxReferences = asuint(_FulumaPointLightRecords[row + 2].xy);
 #else
     uint lightIndex = _FulumaVisiblePointLights[_FulumaVisibleOffset + instanceID];
     transform = _FulumaPointTransforms[lightIndex];

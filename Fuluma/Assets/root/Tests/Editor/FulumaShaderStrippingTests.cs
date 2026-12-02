@@ -72,7 +72,10 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			}
 
 			Assert.Greater(urpKeywords.Count, 50, "URP's keyword list was found.");
+#if UNITY_6000_6_OR_NEWER
+			// URP has the depth input attachment keywords from Unity 6000.6 (as the API that binds the attachment).
 			Assert.IsTrue(urpKeywords.Contains("_DEPTH_AS_INPUT_ATTACHMENT"), "The list holds the keyword that collided.");
+#endif
 
 			var shader = Shader.Find(schema.ShaderName);
 			Assert.IsNotNull(shader, schema.ShaderName);

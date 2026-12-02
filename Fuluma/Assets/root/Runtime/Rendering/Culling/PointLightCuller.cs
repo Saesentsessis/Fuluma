@@ -545,14 +545,15 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		}
 
 		/// <summary>
-		/// The packed light data (8 B each) as raw bits, or a stand-in when the pool has none.
+		/// The packed light data (16 B each) as raw bits, or a stand-in when the pool has none.
 		/// </summary>
-		private NativeArray<uint2> Lights(NativeArray<PackedPointLightData> source)
+		private NativeArray<uint4> Lights(NativeArray<PackedPointLightData> source)
 		{
 			if (source.IsCreated)
-				return source.Reinterpret<uint2>(UnsafeUtility.SizeOf<PackedPointLightData>());
+				return source.Reinterpret<uint4>(UnsafeUtility.SizeOf<PackedPointLightData>());
 
-			return NoPairs();
+			// The same 16 B stand-in as Transforms: a pool without lights has no records to gather.
+			return Transforms(default);
 		}
 
 		/// <summary>

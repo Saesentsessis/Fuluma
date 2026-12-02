@@ -6,15 +6,20 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 	/// </summary>
 	/// <remarks>
 	/// Records follow the culler's compact draw layout, one light after the other, <see cref="Rows"/> each: the transform
-	/// (position, range), then the light data (color, halves) with the clip box references in its last 8 B. Every light
-	/// has the same stride, clipped or not, so a light's first row is twice its compact index.
+	/// (position, range), the light data (16 B: color, halves, profile, spare), then the clip box references (xy; zw
+	/// spare). Every light has the same stride, clipped or not, so a light's first row is three times its compact index.
 	/// </remarks>
 	internal static class PointLightRecords
 	{
 		/// <summary>
-		/// Rows per light: transform; light data and clip box references.
+		/// Rows per light: transform; light data; clip box references.
 		/// </summary>
-		public const int Rows = 2;
+		public const int Rows = 3;
+
+		/// <summary>
+		/// A record's row holding the clip box references (in xy), from its first row.
+		/// </summary>
+		public const int ReferencesRow = 2;
 
 		/// <summary>
 		/// Rows per clip box in the table: the world-to-box matrix's three rows.

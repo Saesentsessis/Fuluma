@@ -284,10 +284,17 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var lods = PointLightProxyMeshBuilder.CreateLods((PointLightProxyArrayDescriptor)null);
 			var material = new Material(shader) { shaderKeywords = keywords };
 			material.SetFloat("_Intensity", 1f);
-			if (table != null)
+			// The shader samples a table array: one slice holding the given table.
+			Texture2DArray tableArray = null;
+			if (table is Texture2D table2D)
 			{
-				material.SetTexture("_FulumaPointChordTable", table);
-				material.SetVector("_FulumaPointChordScale", PointLightChordTable.ShaderScale(table.height));
+				tableArray = PointLightChordTable.CreateTextureArray(table2D.height, 1);
+				tableArray.SetPixelData(table2D.GetPixelData<Unity.Mathematics.half2>(0), 0, 0);
+				tableArray.Apply(false, false);
+				material.SetTexture("_FulumaPointChordTable", tableArray);
+				material.SetVector("_FulumaPointChordScale", PointLightChordTable.ShaderScale(table2D.height));
+				material.SetFloat("_FulumaPointChordSlices", 1f);
+
 			}
 			material.SetVector("_FulumaPhase", new Vector4(1f - anisotropy * anisotropy, 1f + anisotropy * anisotropy, 2f * anisotropy, 0f));
 
@@ -340,6 +347,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				target.Release();
 				Object.DestroyImmediate(target);
 				Object.DestroyImmediate(readback);
+				Object.DestroyImmediate(tableArray);
 				Object.DestroyImmediate(material);
 				Object.DestroyImmediate(lods.Mesh);
 			}

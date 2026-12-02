@@ -16,10 +16,11 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 {
 	/// <summary>
 	/// Records the GPU bakes of the point light chord table (<see cref="PointLightChordTable"/>) into the frame's command
-	/// buffers, straight into the render texture the light shader samples: a compute shader (one thread group per row, a
-	/// prefix sum over the columns), or two draws of a full-screen triangle (column segments into a float target, then
-	/// their row sums) for devices without compute. <see cref="PointLightChordTableHolder"/> picks the path; the point
-	/// light pass records it before its draws (render graph passes, or the Compatibility path's camera setup). Costs in
+	/// buffers, one slice of the table array at a time, straight into the render texture the light shader samples: a
+	/// compute shader (one thread group per row, a prefix sum over the columns), or two draws of a full-screen triangle
+	/// (column segments into a float target, then their row sums) for devices without compute; a Raw Table profile's texture
+	/// is resampled into its slice by a third draw. <see cref="PointLightChordTableHolder"/> picks the path; the point light
+	/// pass records it before its draws (render graph passes, or the Compatibility path's camera setup). Costs in
 	/// docs/dev/LookupTextures.md.
 	/// </summary>
 #if UNITY_6000_5_OR_NEWER
@@ -52,11 +53,14 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		private const string KernelName = "Bake";
 		private const int SegmentsPass = 0;
 		private const int CumulativePass = 1;
+		private const int ResamplePass = 2;
 
 		private static readonly int ModelId = Shader.PropertyToID("_FulumaBakeModel");
 		private static readonly int SizeId = Shader.PropertyToID("_FulumaBakeSize");
 		private static readonly int OutputId = Shader.PropertyToID("_FulumaBakeOutput");
 		private static readonly int SegmentsId = Shader.PropertyToID("_FulumaBakeSegments");
+		private static readonly int CurvesId = Shader.PropertyToID("_FulumaBakeCurves");
+		private static readonly int RawId = Shader.PropertyToID("_FulumaBakeRaw");
 
 		/// <summary>
 		/// Whether <paramref name="shader"/>'s kernel runs on this device's API: it exists only on the APIs its
@@ -67,14 +71,16 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			=> shader != null && shader.HasKernel(KernelName) && shader.IsSupported(shader.FindKernel(KernelName));
 
 		/// <summary>
-		/// A created table-sized render texture (R16F, bilinear, clamped) the bakes write. <paramref name="randomWrite"/> for
-		/// the compute path; without it the texture is a render target for the triangle path.
+		/// A created table array (RG16F, bilinear, clamped; <paramref name="slices"/> slices of the table's size) the bakes
+		/// write. <paramref name="randomWrite"/> for the compute path; the triangle path renders into it.
 		/// </summary>
-		public static RenderTexture CreateTable(int rows, bool randomWrite)
+		public static RenderTexture CreateTable(int rows, int slices, bool randomWrite)
 		{
 			rows = PointLightChordTable.ClampRows(rows);
-			var descriptor = new RenderTextureDescriptor(PointLightChordTable.ColumnsFor(rows), rows, GraphicsFormat.R16_SFloat, 0, 1)
+			var descriptor = new RenderTextureDescriptor(PointLightChordTable.ColumnsFor(rows), rows, GraphicsFormat.R16G16_SFloat, 0, 1)
 			{
+				dimension = TextureDimension.Tex2DArray,
+				volumeDepth = Mathf.Max(1, slices),
 				enableRandomWrite = randomWrite,
 				sRGB = false
 			};
@@ -92,47 +98,65 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		}
 
 		/// <summary>
-		/// Records the compute bake of <paramref name="table"/> (<see cref="CreateTable"/> with random write) into a plain
-		/// command buffer (Compatibility path, tests).
+		/// Records the compute bake of slice <paramref name="slice"/> of <paramref name="table"/> (from
+		/// <see cref="CreateTable"/> with random write) into a plain command buffer (Compatibility path, tests).
+		/// <paramref name="curves"/>: the holder's radial profiles (<see cref="PointLightChordTableHolder.Curves"/>).
 		/// </summary>
-		public static void BakeCompute(CommandBuffer commands, ComputeShader shader, RenderTexture table, in PointLightChordModel model)
+		public static void BakeCompute(CommandBuffer commands, ComputeShader shader, RenderTexture table, int slice,
+			in PointLightChordModel model, Texture curves, bool useCurve)
 		{
 			var kernel = shader.FindKernel(KernelName);
-			commands.SetComputeVectorParam(shader, ModelId, ModelVector(model));
-			commands.SetComputeVectorParam(shader, SizeId, SizeVector(table.height));
+			commands.SetComputeVectorParam(shader, ModelId, ModelVector(model, useCurve));
+			commands.SetComputeVectorParam(shader, SizeId, SizeVector(table.height, slice));
 			commands.SetComputeTextureParam(shader, kernel, OutputId, table);
+			commands.SetComputeTextureParam(shader, kernel, CurvesId, curves);
 			commands.DispatchCompute(shader, kernel, table.height, 1, 1);
 		}
 
 		/// <summary>
 		/// Records both draws of the triangle path into a plain command buffer (Compatibility path, tests):
-		/// <paramref name="segments"/> (<see cref="SegmentsFormat"/>, the table's size), then <paramref name="table"/>
-		/// (<see cref="CreateTable"/>). Leaves <paramref name="table"/> bound as the render target.
+		/// <paramref name="segments"/> (<see cref="SegmentsFormat"/>, the table's size), then slice <paramref name="slice"/>
+		/// of <paramref name="table"/>. Leaves the slice bound as the render target.
 		/// </summary>
 		public static void BakeTriangle(CommandBuffer commands, Material material, MaterialPropertyBlock properties,
-			RenderTargetIdentifier segments, RenderTexture table, in PointLightChordModel model)
+			RenderTargetIdentifier segments, RenderTexture table, int slice, in PointLightChordModel model, Texture curves,
+			bool useCurve)
 		{
-			SetDrawProperties(properties, table.height, model);
+			SetDrawProperties(properties, table.height, slice, model, curves, useCurve);
 
 			commands.SetRenderTarget(segments);
 			commands.DrawProcedural(Matrix4x4.identity, material, SegmentsPass, MeshTopology.Triangles, 3, 1, properties);
 
 			commands.SetGlobalTexture(SegmentsId, segments);
-			commands.SetRenderTarget(table);
+			commands.SetRenderTarget(table, 0, CubemapFace.Unknown, slice);
 			commands.DrawProcedural(Matrix4x4.identity, material, CumulativePass, MeshTopology.Triangles, 3, 1, properties);
+		}
+
+		/// <summary>
+		/// Records the resampling of a Raw Table profile's <paramref name="raw"/> texture into slice <paramref name="slice"/>
+		/// of <paramref name="table"/> (any baking type that renders), into a plain command buffer.
+		/// </summary>
+		public static void Resample(CommandBuffer commands, Material material, MaterialPropertyBlock properties, RenderTexture table,
+			int slice, Texture raw)
+		{
+			SetResampleProperties(properties, table.height, slice, raw);
+			commands.SetRenderTarget(table, 0, CubemapFace.Unknown, slice);
+			commands.DrawProcedural(Matrix4x4.identity, material, ResamplePass, MeshTopology.Triangles, 3, 1, properties);
 		}
 
 #if FULUMA_RENDER_GRAPH
 		/// <summary>
-		/// The compute bake inside a render graph compute pass that declared <paramref name="table"/> written.
+		/// The compute bake of one slice inside a render graph compute pass that declared <paramref name="table"/> written
+		/// and <paramref name="curves"/> read.
 		/// </summary>
-		public static void BakeCompute(ComputeCommandBuffer commands, ComputeShader shader, TextureHandle table, int rows,
-			in PointLightChordModel model)
+		public static void BakeCompute(ComputeCommandBuffer commands, ComputeShader shader, TextureHandle table, TextureHandle curves,
+			int rows, int slice, in PointLightChordModel model, bool useCurve)
 		{
 			var kernel = shader.FindKernel(KernelName);
-			commands.SetComputeVectorParam(shader, ModelId, ModelVector(model));
-			commands.SetComputeVectorParam(shader, SizeId, SizeVector(rows));
+			commands.SetComputeVectorParam(shader, ModelId, ModelVector(model, useCurve));
+			commands.SetComputeVectorParam(shader, SizeId, SizeVector(rows, slice));
 			commands.SetComputeTextureParam(shader, kernel, OutputId, table);
+			commands.SetComputeTextureParam(shader, kernel, CurvesId, curves);
 			commands.DispatchCompute(shader, kernel, rows, 1, 1);
 		}
 
@@ -140,34 +164,52 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		/// The triangle path's first draw, inside a render graph raster pass whose attachment is the segments target.
 		/// </summary>
 		public static void DrawSegments(RasterCommandBuffer commands, Material material, MaterialPropertyBlock properties, int rows,
-			in PointLightChordModel model)
+			int slice, in PointLightChordModel model, Texture curves, bool useCurve)
 		{
-			SetDrawProperties(properties, rows, model);
+			SetDrawProperties(properties, rows, slice, model, curves, useCurve);
 			commands.DrawProcedural(Matrix4x4.identity, material, SegmentsPass, MeshTopology.Triangles, 3, 1, properties);
 		}
 
 		/// <summary>
-		/// The triangle path's second draw, inside a render graph raster pass whose attachment is the table and that reads
-		/// <paramref name="segments"/>.
+		/// The triangle path's second draw, inside a render graph raster pass whose attachment is the table's slice and that
+		/// reads <paramref name="segments"/>.
 		/// </summary>
 		public static void DrawCumulative(RasterCommandBuffer commands, Material material, MaterialPropertyBlock properties,
-			Texture segments, int rows, in PointLightChordModel model)
+			Texture segments, int rows, int slice, in PointLightChordModel model, Texture curves, bool useCurve)
 		{
-			SetDrawProperties(properties, rows, model);
+			SetDrawProperties(properties, rows, slice, model, curves, useCurve);
 			properties.SetTexture(SegmentsId, segments);
 			commands.DrawProcedural(Matrix4x4.identity, material, CumulativePass, MeshTopology.Triangles, 3, 1, properties);
 		}
+
+		/// <summary>
+		/// A Raw Table profile's resampling, inside a render graph raster pass whose attachment is the table's slice.
+		/// </summary>
+		public static void DrawResample(RasterCommandBuffer commands, Material material, MaterialPropertyBlock properties, int rows,
+			int slice, Texture raw)
+		{
+			SetResampleProperties(properties, rows, slice, raw);
+			commands.DrawProcedural(Matrix4x4.identity, material, ResamplePass, MeshTopology.Triangles, 3, 1, properties);
+		}
 #endif
 
-		private static void SetDrawProperties(MaterialPropertyBlock properties, int rows, in PointLightChordModel model)
+		private static void SetDrawProperties(MaterialPropertyBlock properties, int rows, int slice, in PointLightChordModel model,
+			Texture curves, bool useCurve)
 		{
-			properties.SetVector(ModelId, ModelVector(model));
-			properties.SetVector(SizeId, SizeVector(rows));
+			properties.SetVector(ModelId, ModelVector(model, useCurve));
+			properties.SetVector(SizeId, SizeVector(rows, slice));
+			properties.SetTexture(CurvesId, curves);
 		}
 
-		private static Vector4 ModelVector(in PointLightChordModel model)
-			=> new(model.Anisotropy, model.UnityFalloff ? 1f : 0f, model.PointLamp ? 1f : 0f, 0f);
+		private static void SetResampleProperties(MaterialPropertyBlock properties, int rows, int slice, Texture raw)
+		{
+			properties.SetVector(SizeId, SizeVector(rows, slice));
+			properties.SetTexture(RawId, raw);
+		}
 
-		private static Vector4 SizeVector(int rows) => new(rows, PointLightChordTable.ColumnsFor(rows), 0f, 0f);
+		private static Vector4 ModelVector(in PointLightChordModel model, bool useCurve)
+			=> new(model.Anisotropy, model.UnityFalloff ? 1f : 0f, model.PointLamp ? 1f : 0f, useCurve ? 1f : 0f);
+
+		private static Vector4 SizeVector(int rows, int slice) => new(rows, PointLightChordTable.ColumnsFor(rows), slice, 0f);
 	}
 }

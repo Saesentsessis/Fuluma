@@ -10,6 +10,27 @@ struct Attributes
     uint instanceID : SV_InstanceID;
 };
 
+// Where the small flat values go, so they add no varying row (GLES 3 devices may have 15; every row is read per
+// pixel). Flat values share rows only with flat ones, interpolated with interpolated ones:
+// - the one-box variant's role rides in box 0's flat term (w: +1 keep, -1 subtract; with the table, times slice + 1),
+//   so it keeps no references row;
+// - the table's slice (the light's profile) joins the general variant's references row (z) or box 0's flat term (w) in
+//   the pair, union and exclude variants; without clip boxes it has a row of its own (4 rows, far below the limit):
+//   in place of 1 / range^2 in the radiance row it cost 2.9% GPU time on a Mali-G77 (the per-pixel rcp), more than the
+//   row saved (docs/dev/LookupTextures.md, "Cost isolation").
+#if defined(_FULUMA_CLIP_BOX_SINGLE)
+#define FULUMA_POINT_ROLE_IN_BOX0
+#endif
+#if defined(FULUMA_POINT_LUT)
+#if defined(_FULUMA_CLIP_BOXES)
+#define FULUMA_POINT_SLICE_IN_REFERENCES
+#elif defined(FULUMA_CLIP_BOX_VARYINGS)
+#define FULUMA_POINT_SLICE_IN_BOX0
+#else
+#define FULUMA_POINT_SLICE_OWN_ROW
+#endif
+#endif
+
 // The light is decoded once per vertex and handed to the fragment stage as flat varyings, like the spot light's.
 struct Varyings
 {
@@ -18,13 +39,25 @@ struct Varyings
     nointerpolation float4 lightToCameraRange : TEXCOORD1;  // xyz: camera position minus light position, w: range
     nointerpolation float4 radianceInverseRange2 : TEXCOORD2;   // xyz: radiance times the light's scale
                                                                 // (FulumaPointLightScale), w: 1 / range^2
-#if defined(_FULUMA_CLIP_BOX_SINGLE) || defined(_FULUMA_CLIP_BOXES)
-    nointerpolation uint2 clipBoxReferences : TEXCOORD3;    // the light's packed clip box references
+#if defined(FULUMA_POINT_SLICE_OWN_ROW)
+    nointerpolation float chordSlice : TEXCOORD3;           // the table's slice (the light's profile), without clip boxes
+#endif
+#if defined(_FULUMA_CLIP_BOXES)
+    // The light's packed clip box references (xy), and the table's slice (z, FULUMA_POINT_SLICE_IN_REFERENCES).
+#if defined(FULUMA_POINT_SLICE_IN_REFERENCES)
+    nointerpolation uint3 clipBoxReferencesSlice : TEXCOORD3;
+#else
+    nointerpolation uint2 clipBoxReferences : TEXCOORD3;
+#endif
 #endif
 #if defined(FULUMA_CLIP_BOX_VARYINGS)
     // Per box, its ray in box space (FulumaClipBoxVaryings): a flat and an interpolated term. Pair variants: box 0 is
-    // the keep box (keep + subtract), box 1 the other.
+    // the keep box (keep + subtract), box 1 the other. Box 0's flat w: the one-box role or the slice (see above).
+#if defined(FULUMA_POINT_ROLE_IN_BOX0) || defined(FULUMA_POINT_SLICE_IN_BOX0)
+    nointerpolation float4 clipBox0FlatW : TEXCOORD4;
+#else
     nointerpolation float3 clipBox0Flat : TEXCOORD4;
+#endif
     float3 clipBox0Ray : TEXCOORD5;
 #endif
 #if defined(FULUMA_CLIP_BOX_PAIR_VARYINGS)
@@ -42,8 +75,35 @@ struct Varyings
 #endif
 };
 
+// The clip box fields packed above, by name (ClipBoxVaryings.hlsl).
+#if defined(FULUMA_POINT_SLICE_IN_REFERENCES)
+#define FULUMA_CLIP_REFERENCES(varyings) (varyings).clipBoxReferencesSlice.xy
+#endif
+#if defined(FULUMA_POINT_ROLE_IN_BOX0) || defined(FULUMA_POINT_SLICE_IN_BOX0)
+#define FULUMA_CLIP_BOX0_FLAT(varyings) (varyings).clipBox0FlatW.xyz
+#endif
+#if defined(FULUMA_POINT_ROLE_IN_BOX0)
+#define FULUMA_CLIP_SINGLE_SUBTRACT(varyings) ((varyings).clipBox0FlatW.w < 0.0)
+#endif
+
 // The clip box varyings and the region they give (needs Varyings above).
 #include "../ShaderLibrary/ClipBoxVaryings.hlsl"
+
+// The table slice of the light's profile, from wherever the vertex stage packed it.
+float FulumaPointChordSliceOf(Varyings input)
+{
+#if defined(FULUMA_POINT_SLICE_IN_REFERENCES)
+    return (float)input.clipBoxReferencesSlice.z;
+#elif defined(FULUMA_POINT_ROLE_IN_BOX0)
+    return abs(input.clipBox0FlatW.w) - 1.0;
+#elif defined(FULUMA_POINT_SLICE_IN_BOX0)
+    return input.clipBox0FlatW.w;
+#elif defined(FULUMA_POINT_SLICE_OWN_ROW)
+    return input.chordSlice;
+#else
+    return 0.0;
+#endif
+}
 
 Varyings FulumaPointLightVertex(Attributes input)
 {
@@ -63,8 +123,29 @@ Varyings FulumaPointLightVertex(Attributes input)
     output.positionCS = TransformWorldToHClip(positionWS);
     output.viewVectorWS = positionWS - cameraPosition;
     output.lightToCameraRange = float4(cameraPosition - light.position, light.range);
+#if defined(FULUMA_POINT_LUT)
+    // A profile past the feature's list draws with slice 0 (PointLightData.Profile).
+    uint slice = light.profile < (uint)_FulumaPointChordSlices ? light.profile : 0u;
+#else
+    uint slice = 0u;
+#endif
     output.radianceInverseRange2 = float4(light.radiance * FulumaPointLightScale(light.range),
         rcp(light.range * light.range));
+#if defined(FULUMA_POINT_SLICE_OWN_ROW)
+    output.chordSlice = (float)slice;
+#endif
+
+    // The rows the clip box function fills in part get their other values first: it takes the whole (initialized) output.
+#if defined(FULUMA_POINT_SLICE_IN_REFERENCES)
+    output.clipBoxReferencesSlice = uint3(0u, 0u, slice);
+#endif
+#if defined(FULUMA_POINT_ROLE_IN_BOX0)
+    // Keep +1, subtract -1 (no box reads as keep: unlimited), times slice + 1 so the slice rides along.
+    output.clipBox0FlatW = float4(0.0, 0.0, 0.0,
+        (FulumaClipIsSubtract(clipBoxReferences.x & 0xFFFFu) ? -1.0 : 1.0) * (float)(slice + 1u));
+#elif defined(FULUMA_POINT_SLICE_IN_BOX0)
+    output.clipBox0FlatW = float4(0.0, 0.0, 0.0, (float)slice);
+#endif
     FulumaSetClipBoxVaryings(output, clipBoxReferences, cameraPosition);
     return output;
 }
@@ -120,16 +201,20 @@ float FulumaPointLightScatteringInRegion(FulumaPointRay ray, float range2, float
 // away.
 half4 FulumaPointLightGlow(Varyings input)
 {
+#if defined(FULUMA_POINT_LUT)
+    s_FulumaPointChordSlice = FulumaPointChordSliceOf(input);
+#endif
+
     float inverseViewLength = rsqrt(dot(input.viewVectorWS, input.viewVectorWS));
     float3 rayToLight, rayDirection;
     FulumaGetPointViewRay(input, inverseViewLength, rayToLight, rayDirection);
 
     float range = input.lightToCameraRange.w;
-    float inverseRange2 = input.radianceInverseRange2.w;
     FulumaPointRay ray = FulumaMakePointRay(rayToLight, rayDirection);
 
     // The chord through the sphere, from the ray's origin on (a camera inside the light starts there).
     float range2 = range * range;
+    float inverseRange2 = input.radianceInverseRange2.w;
     if (ray.h2 >= range2)
         return half4(0.0, 0.0, 0.0, 0.0);
 
@@ -141,7 +226,7 @@ half4 FulumaPointLightGlow(Varyings input)
     // Lookup table: the near end doesn't depend on the scene, so its fetch is issued now and overlaps the depth read below;
     // the far end follows once the depth is known, and the difference and the 1 / H scale come last.
     FulumaPointConstants constants = FulumaMakePointConstants(ray, range2, inverseRange2);
-    float tableNear = FulumaSamplePointChordTable(ray, constants, near);
+    float2 tableNear = FulumaSamplePointChordTable(ray, constants, near);
 #endif
 
     // Stop at the first opaque surface; a sphere behind the camera or behind the scene leaves here.
@@ -163,7 +248,7 @@ half4 FulumaPointLightGlow(Varyings input)
 
     float scattering = FulumaPointLightScatteringInRegion(ray, range2, inverseRange2, region, near, far);
 #elif defined(FULUMA_POINT_LUT)
-    float scattering = (FulumaSamplePointChordTable(ray, constants, far) - tableNear) * constants.inverseH;
+    float scattering = FulumaPointChordDifference(tableNear, FulumaSamplePointChordTable(ray, constants, far)) * constants.inverseH;
 #else
     float scattering = FulumaPointLightScattering(ray, range2, inverseRange2, near, far);
 #endif

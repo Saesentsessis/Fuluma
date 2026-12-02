@@ -75,7 +75,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 				// The jobs alone (shared nodes, then the rows), parallel and on one thread (jobs run inline without workers), and
 				// the upload alone.
-				var data = new NativeArray<half>(PointLightChordTable.Rows * PointLightChordTable.Columns, Allocator.Persistent);
+				var data = new NativeArray<half2>(PointLightChordTable.Rows * PointLightChordTable.Columns, Allocator.Persistent);
 				try
 				{
 					var model = ChordTableReference.Model(0.6f);
@@ -175,6 +175,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			GpuRequirement.IgnoreWithoutGraphicsDevice();
 
 			var (compute, material) = PointLightChordTableGpuBakeTests.LoadBakeShaders();
+			var curves = PointLightChordTableGpuBakeTests.CreateCurves(1);
 			var properties = new MaterialPropertyBlock();
 			try
 			{
@@ -185,11 +186,11 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 					if (GpuCapabilities.Current.SupportsComputeShaders && PointLightChordTableGpuBaker.KernelSupported(compute))
 					{
 						MeasureGpuBake("compute", rows, true,
-							(commands, target, segments) => PointLightChordTableGpuBaker.BakeCompute(commands, compute, target, ChordTableReference.Model(0.8f)));
+							(commands, target, segments) => PointLightChordTableGpuBaker.BakeCompute(commands, compute, target, 0, ChordTableReference.Model(0.8f), curves, false));
 					}
 
 					MeasureGpuBake("triangle", rows, false,
-						(commands, target, segments) => PointLightChordTableGpuBaker.BakeTriangle(commands, material, properties, segments, target, ChordTableReference.Model(0.8f)));
+						(commands, target, segments) => PointLightChordTableGpuBaker.BakeTriangle(commands, material, properties, segments, target, 0, ChordTableReference.Model(0.8f), curves, false));
 
 					// The CPU job at the same size, for comparison.
 					var texture = PointLightChordTable.Create(ChordTableReference.Model(0.8f), rows);
@@ -201,6 +202,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			finally
 			{
 				Object.DestroyImmediate(material);
+				Object.DestroyImmediate(curves);
 			}
 		}
 
@@ -210,7 +212,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		/// </summary>
 		private static void MeasureGpuBake(string name, int rows, bool randomWrite, Action<CommandBuffer, RenderTexture, RenderTexture> record)
 		{
-			var target = PointLightChordTableGpuBaker.CreateTable(rows, randomWrite);
+			var target = PointLightChordTableGpuBaker.CreateTable(rows, 1, randomWrite);
 			var segments = PointLightChordTableGpuBakeTests.CreateSegments(target);
 			try
 			{
@@ -263,6 +265,59 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				Object.DestroyImmediate(target);
 				Object.DestroyImmediate(segments);
 			}
+		}
+		/// <summary>
+		/// What the chord table holds per baking type, size and slice count: the table and the curve texture as Unity counts
+		/// them (Profiler.GetRuntimeMemorySizeLong; a readable texture counts its CPU copy too), and the transient memory of
+		/// a bake, from the formats.
+		/// </summary>
+		[Test]
+		public void Benchmark_Memory()
+		{
+			RequireBenchmark();
+
+			var (compute, material) = PointLightChordTableGpuBakeTests.LoadBakeShaders();
+			try
+			{
+				TestContext.WriteLine($"BENCHMARK chord table memory ({SystemInfo.graphicsDeviceType})");
+				foreach (var baking in new[] { LookupTableBaking.CPU, LookupTableBaking.GPURaster, LookupTableBaking.PreferGPUCompute })
+				foreach (var rows in new[] { 64, PointLightChordTable.Rows, PointLightChordTable.MaxRows })
+				foreach (var sliceCount in new[] { 1, 5 })
+				{
+					var slices = new PointLightChordSlice[sliceCount];
+					for (var i = 0; i < sliceCount; i++)
+						slices[i] = new PointLightChordSlice(ChordTableReference.Model(0.1f * i), null);
+
+					using var holder = new PointLightChordTableHolder(compute, material.shader);
+					holder.Update(rows, slices, baking);
+					holder.BeforeCamera();
+
+					var table = holder.Table;
+					var readable = table is Texture2DArray array && array.isReadable;
+					var columns = PointLightChordTable.ColumnsFor(rows);
+					var perSlice = (long)rows * columns * 4;
+					TestContext.WriteLine($"  {holder.Baking}, {rows} x {columns}, {sliceCount} slices: table {table.GetType().Name} "
+					                      + $"{table.graphicsFormat}{(readable ? " readable" : "")} {Kb(UnityEngine.Profiling.Profiler.GetRuntimeMemorySizeLong(table))} "
+					                      + $"(format: {Kb(perSlice * sliceCount)}), curves {Kb(UnityEngine.Profiling.Profiler.GetRuntimeMemorySizeLong(holder.Curves))} "
+					                      + $"(format: {Kb((long)LightProfile.CurveSamples * sliceCount * 4)}); per slice bake, transient: "
+					                      + BakeTransient(holder.Baking, rows, columns));
+				}
+			}
+			finally
+			{
+				Object.DestroyImmediate(material);
+			}
+
+			static string Kb(long bytes) => $"{bytes / 1024.0:0.#} KB";
+
+			// CPU: the values (half2) and the shared nodes (tangents + weights, double4); per worker one row of doubles.
+			// Raster: the R32F segments target. Compute: 256 floats of group shared memory.
+			static string BakeTransient(LookupTableBaking baking, int rows, int columns) => baking switch
+			{
+				LookupTableBaking.CPU => $"values {Kb((long)rows * columns * 4)} + nodes {Kb(2L * (columns - 1) * PointLightChordTableNodesJob.VectorsPerSegment * 32)} + {Kb(columns * 8L)} per worker",
+				LookupTableBaking.GPURaster => $"segments {Kb((long)rows * columns * 4)} (GPU)",
+				_ => "1 KB group shared memory (GPU)"
+			};
 		}
 	}
 }

@@ -119,6 +119,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private static readonly int PhaseId = Shader.PropertyToID("_FulumaPhase");
 		private static readonly int ChordTableId = Shader.PropertyToID("_FulumaPointChordTable");
 		private static readonly int ChordScaleId = Shader.PropertyToID("_FulumaPointChordScale");
+		private static readonly int ChordSlicesId = Shader.PropertyToID("_FulumaPointChordSlices");
 		private static readonly int VisibleLightsId = Shader.PropertyToID("_FulumaVisiblePointLights");
 		private static readonly int VisibleOffsetId = Shader.PropertyToID("_FulumaVisibleOffset");
 		private static readonly int LowResDepthId = Shader.PropertyToID("_FulumaLowResDepth");
@@ -401,9 +402,10 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private bool _phaseHenyeyGreenstein;
 
 		/// <summary>
-		/// The chord lookup table (<see cref="PointLightChordTable"/>, keyword <c>_FULUMA_LUT</c>): requested by the feature,
-		/// and in use only with Henyey-Greenstein scattering. With it every LOD draws with the Accurate variant (Fast's
-		/// samples don't exist in it).
+		/// The chord lookup table (<see cref="PointLightChordTable"/>, keyword <c>_FULUMA_LUT</c>): an array, one slice per
+		/// light profile (slice 0: the feature's Scattering settings, isotropic too). In use whenever requested; it replaces
+		/// the closed form and the phase keyword, and every LOD draws with the Accurate variant (Fast's samples don't exist
+		/// in it).
 		/// </summary>
 		private bool _lookupRequested;
 		private bool _lookupActive;
@@ -415,6 +417,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// The scattering settings the table is baked for (set with them, used only while the table is).
 		/// </summary>
 		private PointLightChordModel _lookupModel;
+
+		/// <summary>
+		/// The feature's light profiles (slices 1 and up), and the slice descriptions handed to the holder (reused).
+		/// </summary>
+		private LightProfile[] _lookupProfiles = System.Array.Empty<LightProfile>();
+		private PointLightChordSlice[] _lookupSlices = System.Array.Empty<PointLightChordSlice>();
 
 		private PointLightCuller _culler;
 
@@ -715,28 +723,34 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			// Fast differs from Accurate only with Henyey-Greenstein (see _drawQualities).
 			_phaseHenyeyGreenstein = phase == ScatteringPhase.HenyeyGreenstein;
-			_lookupModel = new PointLightChordModel(anisotropy, falloff, glare);
+			// Slice 0: the feature's own model (isotropic: g 0).
+			_lookupModel = new PointLightChordModel(_phaseHenyeyGreenstein ? anisotropy : 0f, falloff, glare);
 			ApplyLookup();
 
 			_holderVersion++;
 		}
 
 		/// <summary>
-		/// Draws Henyey-Greenstein scattering through the chord lookup table (<see cref="PointLightChordTable"/>) instead of
-		/// the closed form and quadrature; isotropic scattering ignores it. The table is baked for the current scattering
-		/// settings and rebaked when they change (no pass rebuild). Applies immediately.
+		/// Draws the point lights through the chord lookup table (<see cref="PointLightChordTable"/>) instead of the closed
+		/// form and quadrature, isotropic or not: an array with one slice per light profile, slice 0 baked from the
+		/// scattering settings, slice n from <paramref name="profiles"/>[n - 1] (a light's
+		/// <see cref="Data.PointLightData.Profile"/>). Slices rebake when their settings or profiles change (no pass rebuild).
+		/// Applies immediately.
 		/// </summary>
 		/// <param name="enabled">Whether to use the table.</param>
 		/// <param name="rows">The table's rows (clamped to <see cref="PointLightChordTable.MinRows"/> to
 		/// <see cref="PointLightChordTable.MaxRows"/>); it is always twice as wide. Changing it recreates the texture.</param>
 		/// <param name="baking">How the table is baked; a type the device can't do falls back (see
 		/// <see cref="LookupTableBaking"/>, <see cref="LookupBaking"/>). Changing it recreates the texture.</param>
+		/// <param name="profiles">The feature's light profiles (null: none); empty entries bake slice 0's model. Changing the
+		/// count recreates the texture.</param>
 		public void SetLookupTable(bool enabled, int rows = PointLightChordTable.Rows,
-			LookupTableBaking baking = LookupTableBaking.PreferGPUCompute)
+			LookupTableBaking baking = LookupTableBaking.PreferGPUCompute, LightProfile[] profiles = null)
 		{
 			_lookupRequested = enabled;
 			_lookupRows = PointLightChordTable.ClampRows(rows);
 			_lookupBaking = baking;
+			_lookupProfiles = profiles ?? System.Array.Empty<LightProfile>();
 			ApplyLookup();
 			_holderVersion++;
 		}
@@ -872,6 +886,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private void FinishPreparingCamera(int msaaSamples, Camera camera, Camera culledCamera, Matrix4x4 view,
 			Matrix4x4 projection, Vector3 position)
 		{
+			RefreshLookupTable();
+
 			SetDepthKeywords(msaaSamples);
 			_clipBoxesActive = _clipBoxesEnabled && _mirror.ClipBoxes.Active;
 			EnsureCullingStarted(camera, culledCamera, view, projection, position);
@@ -881,6 +897,21 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			// OnCameraSetup).
 			if (_lookupActive)
 				_chordTable.BeforeCamera();
+		}
+
+		/// <summary>
+		/// Re-describes the table's slices before a camera uses them: profiles edited since (their versions) rebake their
+		/// slices; a recreated table goes to the holders before the copies sync from them. Called when preparing a camera,
+		/// and before that by the Compatibility path's bake (OnCameraSetup runs before any pass prepares the camera).
+		/// </summary>
+		private void RefreshLookupTable()
+		{
+			if (_lookupActive == false || UpdateLookupTable() == false)
+				return;
+
+			ApplyLookup(_material);
+			ApplyLookup(_lowResolutionMaterial);
+			_holderVersion++;
 		}
 
 		/// <summary>
@@ -1262,15 +1293,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		private void ApplyLookup()
 		{
-			_lookupActive = _lookupRequested && _phaseHenyeyGreenstein && _material != null;
-
+			_lookupActive = _lookupRequested && _material != null;
 			if (_lookupActive)
-			{
-				// Creates, recreates (size or baking type changed) or rebakes (model changed); nothing when all is as it was. The
-				// bake itself is deferred to the next camera that draws (BeforeCamera, and the GPU bake passes).
-				_chordTable ??= new PointLightChordTableHolder(_lookupCompute, _lookupRasterShader);
-				_chordTable.Update(_lookupRows, _lookupModel, _lookupBaking);
-			}
+				UpdateLookupTable();
 
 			ApplyLookup(_material);
 			ApplyLookup(_lowResolutionMaterial);
@@ -1279,15 +1304,48 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				UpdateDrawQualities();
 		}
 
+		/// <summary>
+		/// Describes every slice (slice 0: the feature's model; then one per profile, its anisotropy with the feature's
+		/// falloff and lamp) and hands them to the holder, which recreates, rebakes changed slices (deferred to the next
+		/// camera that draws: BeforeCamera and the GPU bake passes) or does nothing.
+		/// </summary>
+		/// <returns>Whether the table is a new texture.</returns>
+		private bool UpdateLookupTable()
+		{
+			var count = 1 + _lookupProfiles.Length;
+			if (_lookupSlices.Length != count)
+				_lookupSlices = new PointLightChordSlice[count];
+
+			_lookupSlices[0] = new PointLightChordSlice(_lookupModel, null);
+			for (var i = 0; i < _lookupProfiles.Length; i++)
+			{
+				var profile = _lookupProfiles[i];
+				var model = profile != null ? new PointLightChordModel(profile.Anisotropy, _lookupModel.Falloff, _lookupModel.Glare) : _lookupModel;
+				_lookupSlices[i + 1] = new PointLightChordSlice(model, profile);
+			}
+
+			_chordTable ??= new PointLightChordTableHolder(_lookupCompute, _lookupRasterShader);
+			return _chordTable.Update(_lookupRows, _lookupSlices, _lookupBaking);
+		}
+
 		private void ApplyLookup(Material material)
 		{
 			if (material == null)
 				return;
 
+			// The table holds the phase, isotropic included: the phase keyword is off while it draws. The falloff's scale and the
+			// lamp's padding stay keywords (constants in the shader: material values cost 1.8% GPU time on a Mali-G77,
+			// docs/dev/LookupTextures.md, "Cost isolation").
 			material.SetKeyword(_lookupKeyword, _lookupActive);
+			material.SetKeyword(_phaseHenyeyGreensteinKeyword, _phaseHenyeyGreenstein && _lookupActive == false);
+			material.SetKeyword(_falloffUnityKeyword, _lookupModel.UnityFalloff);
+			material.SetKeyword(_pointLampKeyword, _lookupModel.PointLamp);
 			material.SetTexture(ChordTableId, _lookupActive ? _chordTable.Table : null);
-			if (_lookupActive)
-				material.SetVector(ChordScaleId, PointLightChordTable.ShaderScale(_chordTable.Rows));
+			if (_lookupActive == false)
+				return;
+
+			material.SetVector(ChordScaleId, PointLightChordTable.ShaderScale(_chordTable.Rows));
+			material.SetFloat(ChordSlicesId, _chordTable.SliceCount);
 		}
 
 		/// <summary>

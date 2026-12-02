@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using Saesentsessis.Fuluma.Profiling;
+using Saesentsessis.Fuluma.Utils;
 using Saesentsessis.Rendering.Capabilities;
 using Unity.Collections;
 using Unity.Jobs;
@@ -11,40 +13,67 @@ using UnityEngine.Rendering;
 namespace Saesentsessis.Fuluma.Rendering.Lookup
 {
 	/// <summary>
-	/// Owns the chord table of one point light pass and keeps it baked for the requested size and light model, by the
-	/// requested <see cref="LookupTableBaking"/> or the first fallback the device allows (<see cref="Baking"/>). Nothing is
-	/// baked when a setting changes; the bake is deferred:
+	/// Owns the chord table array of one point light pass, one slice per light profile (<see cref="PointLightChordSlice"/>:
+	/// slice 0 is the feature's own Scattering settings), and keeps each slice baked for its description, by the requested
+	/// <see cref="LookupTableBaking"/> or the first fallback the device allows (<see cref="Baking"/>). Nothing is baked when
+	/// a setting changes; the bake is deferred, slice by slice:
 	/// <list type="bullet">
-	/// <item>CPU: the jobs are scheduled at once and run on the worker threads; the first camera that draws completes them
-	/// and uploads (<see cref="BeforeCamera"/>), so the main thread waits only for what's left.</item>
-	/// <item>GPU: <see cref="GpuBakePending"/> asks the pass to record the bake into the frame before its draws (render
-	/// graph compute or raster passes, or the Compatibility path's camera setup), then <see cref="MarkGpuBaked"/>.</item>
+	/// <item>CPU: a changed slice's jobs are scheduled at once and run on the worker threads; the first camera that draws
+	/// completes them and uploads (<see cref="BeforeCamera"/>): through a one-slice staging array copied into place on the
+	/// GPU, so the table keeps no CPU copy (<see cref="CopiesSlicesOnGpu"/>; otherwise into the readable array itself). A
+	/// Raw Table slice is resampled from its texture on the main thread right away (the texture must be readable; else the
+	/// slice bakes its model, with a warning).</item>
+	/// <item>GPU: <see cref="IsGpuBakePending"/> asks the pass to record a slice's bake into the frame before its draws
+	/// (render graph passes, or the Compatibility path's camera setup), then <see cref="MarkGpuBaked"/>.</item>
 	/// </list>
-	/// A render texture can lose its content (device loss, the Editor releasing it): <see cref="BeforeCamera"/> recreates it
-	/// and bakes again, as HDRP does for its pre-integrated lookup textures.
+	/// A change of size, baking type or slice count recreates the array (every slice rebakes); a changed slice rebakes alone.
+	/// A render texture that loses its content (device loss, the Editor releasing it) is recreated and rebaked by
+	/// <see cref="BeforeCamera"/>, as HDRP does for its pre-integrated lookup textures.
 	/// </summary>
 	internal sealed class PointLightChordTableHolder : IDisposable
 	{
+		private const string UnreadableRawTableMessage =
+			"Light profile '{0}': its raw table texture isn't readable, so the CPU lookup table bake can't use it; its slice uses the light model instead. Enable Read/Write in the texture's import settings, or use a GPU baking type.";
+
+		// Unity 2022.3 names the format usages FormatUsage; Unity 6 GraphicsFormatUsage.
+#if UNITY_6000_0_OR_NEWER
+		private const GraphicsFormatUsage LoadStoreUsage = GraphicsFormatUsage.LoadStore;
+		private const GraphicsFormatUsage RenderUsage = GraphicsFormatUsage.Render;
+#else
+		private const FormatUsage LoadStoreUsage = FormatUsage.LoadStore;
+		private const FormatUsage RenderUsage = FormatUsage.Render;
+#endif
+
 		private readonly ComputeShader _compute;
 		private readonly bool _kernelSupported;
 		private readonly Material _rasterMaterial;
 		private readonly MaterialPropertyBlock _properties = new();
 
 		/// <summary>
-		/// <see cref="Texture2D"/> for the CPU bake, <see cref="RenderTexture"/> for the GPU ones.
+		/// <see cref="Texture2DArray"/> for the CPU bake (not readable where <see cref="CopiesSlicesOnGpu"/>), an array
+		/// <see cref="RenderTexture"/> for the GPU ones.
 		/// </summary>
 		private Texture _table;
 		private RTHandle _handle;
-		private int _rows;
-		private LookupTableBaking _baking;
-		private PointLightChordModel _model;
-		private bool _gpuBakePending;
 
 		/// <summary>
-		/// The CPU bake in flight: its jobs and the values they write, uploaded by <see cref="BeforeCamera"/>.
+		/// Curve profiles' radial profiles, one row per slice (<see cref="LightProfile.CurveSamples"/> wide), read by every
+		/// bake type.
 		/// </summary>
-		private JobHandle _cpuBake;
-		private NativeArray<half> _cpuValues;
+		private Texture2D _curves;
+		private RTHandle _curvesHandle;
+
+		private int _rows;
+		private LookupTableBaking _baking;
+		private PointLightChordSlice[] _slices = Array.Empty<PointLightChordSlice>();
+		private bool[] _gpuPending = Array.Empty<bool>();
+
+		/// <summary>
+		/// CPU bakes in flight: the slice, its values, the jobs writing them.
+		/// </summary>
+		private readonly List<(int slice, NativeArray<half2> values, JobHandle bake)> _cpuBakes = new();
+
+		private readonly HashSet<LightProfile> _warnedUnreadable = new();
 
 		/// <param name="compute">The compute bake (<see cref="PointLightChordTableGpuBaker.ComputeShaderName"/>); null: no
 		/// compute path.</param>
@@ -59,8 +88,15 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		}
 
 		/// <summary>
-		/// The table the light shader samples, or null before the first <see cref="Update"/>. Its content may still be on
-		/// the way (see the class remarks).
+		/// Whether the CPU bake uploads a slice into a staging array and copies it into the table on the GPU
+		/// (<c>Graphics.CopyTexture</c> between two texture arrays: basic copy support), so the table needs no CPU copy;
+		/// without it (some OpenGL ES 3.0 devices) the table stays readable and slices are written into it.
+		/// </summary>
+		public static bool CopiesSlicesOnGpu => (SystemInfo.copyTextureSupport & CopyTextureSupport.Basic) != 0;
+
+		/// <summary>
+		/// The table array the light shader samples, or null before the first <see cref="Update"/>. Its content may still be
+		/// on the way (see the class remarks).
 		/// </summary>
 		public Texture Table => _table;
 
@@ -68,6 +104,16 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		/// <see cref="Table"/> as a render graph can import it (GPU bakes only, else null).
 		/// </summary>
 		public RTHandle Handle => _table is RenderTexture texture ? _handle ??= RTHandles.Alloc(texture) : null;
+
+		/// <summary>
+		/// The radial profiles' texture, one row per slice, as the GPU bakes read it.
+		/// </summary>
+		public Texture2D Curves => _curves;
+
+		/// <summary>
+		/// <see cref="Curves"/> as a render graph can import it.
+		/// </summary>
+		public RTHandle CurvesHandle => _curves != null ? _curvesHandle ??= RTHandles.Alloc(_curves) : null;
 
 		/// <summary>
 		/// What bakes the table (never a type the device can't do): <see cref="LookupTableBaking.PreferGPUCompute"/> means
@@ -81,14 +127,9 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		public int Rows => _rows;
 
 		/// <summary>
-		/// The light model the table is (or is being) baked for.
+		/// Slices in the array: 1 + the feature's profiles.
 		/// </summary>
-		public PointLightChordModel Model => _model;
-
-		/// <summary>
-		/// Whether a GPU bake must be recorded before the next draws that read <see cref="Table"/>.
-		/// </summary>
-		public bool GpuBakePending => _gpuBakePending;
+		public int SliceCount => _slices.Length;
 
 		public ComputeShader Compute => _compute;
 
@@ -100,10 +141,25 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		public MaterialPropertyBlock Properties => _properties;
 
 		/// <summary>
+		/// Whether any slice's GPU bake must be recorded before the next draws that read <see cref="Table"/>.
+		/// </summary>
+		public bool GpuBakePending => Array.IndexOf(_gpuPending, true) >= 0;
+
+		/// <summary>
+		/// Whether slice <paramref name="slice"/>'s GPU bake must be recorded.
+		/// </summary>
+		public bool IsGpuBakePending(int slice) => _gpuPending[slice];
+
+		/// <summary>
+		/// The description slice <paramref name="slice"/> is baked from.
+		/// </summary>
+		public PointLightChordSlice Slice(int slice) => _slices[slice];
+
+		/// <summary>
 		/// The baking type that runs for <paramref name="requested"/> on a device with <paramref name="capabilities"/>
 		/// (<see cref="GpuCapabilities.Current"/> for this one), for a table of <paramref name="rows"/> rows: compute needs
-		/// compute shaders, its kernel on this API and R16F random writes (as URP's own compute passes check), raster needs
-		/// renderable R16F and R32F.
+		/// compute shaders, its kernel on this API and RG16F random writes (as URP's own compute passes check), raster needs
+		/// renderable RG16F and R32F.
 		/// </summary>
 		public LookupTableBaking Resolve(LookupTableBaking requested, int rows, in GpuCapabilities capabilities)
 		{
@@ -112,112 +168,261 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 
 			if (requested == LookupTableBaking.PreferGPUCompute && capabilities.SupportsComputeShaders && _kernelSupported
 			    && PointLightChordTable.ColumnsFor(rows) <= PointLightChordTableGpuBaker.MaxComputeColumns
-			    && SystemInfo.IsFormatSupported(GraphicsFormat.R16_SFloat, GraphicsFormatUsage.LoadStore))
+			    && SystemInfo.IsFormatSupported(GraphicsFormat.R16G16_SFloat, LoadStoreUsage))
 				return LookupTableBaking.PreferGPUCompute;
 
-			if (_rasterMaterial != null && SystemInfo.IsFormatSupported(GraphicsFormat.R16_SFloat, GraphicsFormatUsage.Render)
-			    && SystemInfo.IsFormatSupported(PointLightChordTableGpuBaker.SegmentsFormat, GraphicsFormatUsage.Render))
+			if (_rasterMaterial != null && SystemInfo.IsFormatSupported(GraphicsFormat.R16G16_SFloat, RenderUsage)
+			    && SystemInfo.IsFormatSupported(PointLightChordTableGpuBaker.SegmentsFormat, RenderUsage))
 				return LookupTableBaking.GPURaster;
 
 			return LookupTableBaking.CPU;
 		}
 
 		/// <summary>
-		/// Makes the table match the arguments: recreated when the size or the baking type changed, rebaked (deferred) when
-		/// anything changed, untouched otherwise.
+		/// Makes the table array match the arguments: recreated when the size, the baking type or the slice count changed,
+		/// a slice rebaked (deferred) when its description changed, untouched otherwise.
 		/// </summary>
-		public void Update(int rows, in PointLightChordModel model, LookupTableBaking requested)
+		/// <returns>Whether <see cref="Table"/> is a new texture (materials must take it).</returns>
+		public bool Update(int rows, ReadOnlySpan<PointLightChordSlice> slices, LookupTableBaking requested)
 		{
 			rows = PointLightChordTable.ClampRows(rows);
 			var baking = Resolve(requested, rows, GpuCapabilities.Current);
+			var count = math.max(1, slices.Length);
 
-			var recreate = _table == null || _rows != rows || _baking != baking;
-			if (recreate == false && _model == model)
-				return;
+			var recreate = _table == null || _rows != rows || _baking != baking || _slices.Length != count;
+			if (recreate == false && slices.SequenceEqual(_slices))
+				return false;
 
 			using var profilerScope = FulumaProfiling.PointLookupBake.Auto();
 
-			CancelCpuBake();
 			if (recreate)
 			{
-				DestroyTable();
-				_table = baking == LookupTableBaking.CPU
-					? PointLightChordTable.CreateTexture(rows)
-					: PointLightChordTableGpuBaker.CreateTable(rows, randomWrite: baking == LookupTableBaking.PreferGPUCompute);
-
+				CancelCpuBakes();
+				DestroyTextures();
 				_rows = rows;
 				_baking = baking;
+				_slices = new PointLightChordSlice[count];
+				_gpuPending = new bool[count];
+				_table = baking == LookupTableBaking.CPU
+					? CreateCpuTable(rows, count)
+					: PointLightChordTableGpuBaker.CreateTable(rows, count, randomWrite: baking == LookupTableBaking.PreferGPUCompute);
+				_curves = new Texture2D(LightProfile.CurveSamples, count, TextureFormat.RFloat, false, true)
+				{
+					name = "Fuluma Point Light Profile Curves",
+					hideFlags = HideFlags.HideAndDontSave,
+					filterMode = FilterMode.Point,
+					wrapMode = TextureWrapMode.Clamp
+				};
 			}
 
-			_model = model;
+			var curvesChanged = false;
+			for (var slice = 0; slice < count; slice++)
+			{
+				var description = slice < slices.Length ? slices[slice] : default;
+				if (recreate == false && description.Equals(_slices[slice]))
+					continue;
+
+				_slices[slice] = description;
+				if (description.Source == LightProfileSource.Curve)
+				{
+					WriteCurve(slice, description.Profile);
+					curvesChanged = true;
+				}
+
+				if (baking == LookupTableBaking.CPU)
+					BakeOnCpu(slice);
+				else
+					_gpuPending[slice] = true;
+			}
+
+			if (curvesChanged || recreate)
+				_curves.Apply(false, false);
+
 			if (baking == LookupTableBaking.CPU)
-			{
-				_cpuValues = new NativeArray<half>(_table.width * _table.height, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
-				_cpuBake = PointLightChordTable.ScheduleBake(_table.height, _table.width, model, _cpuValues);
 				JobHandle.ScheduleBatchedJobs();
-				_gpuBakePending = false;
-			}
-			else
-			{
-				_gpuBakePending = true;
-			}
+
+			return recreate;
 		}
 
 		/// <summary>
-		/// Before a camera draws with the table: finishes and uploads a CPU bake in flight, and recreates and rebakes a
+		/// Before a camera draws with the table: finishes and uploads the CPU bakes in flight, and recreates and rebakes a
 		/// render texture that lost its content.
 		/// </summary>
 		public void BeforeCamera()
 		{
-			if (_cpuValues.IsCreated)
+			if (_cpuBakes.Count > 0)
 			{
 				using var profilerScope = FulumaProfiling.PointLookupBake.Auto();
-				_cpuBake.Complete();
-				PointLightChordTable.Upload((Texture2D)_table, _cpuValues);
-				_cpuValues.Dispose();
+				var array = (Texture2DArray)_table;
+
+				// Readable table: written in place. Otherwise each slice through a staging array, uploaded and copied on the GPU.
+				var staging = array.isReadable ? null : PointLightChordTable.CreateTextureArray(_rows, 1);
+				foreach (var (slice, values, bake) in _cpuBakes)
+				{
+					bake.Complete();
+					if (staging == null)
+					{
+						array.SetPixelData(values, 0, slice);
+					}
+					else
+					{
+						staging.SetPixelData(values, 0, 0);
+						staging.Apply(false, false);
+						Graphics.CopyTexture(staging, 0, 0, array, slice, 0);
+					}
+
+					values.Dispose();
+				}
+
+				_cpuBakes.Clear();
+				if (staging == null)
+					array.Apply(false, false);
+				else
+					CoreUtils.Destroy(staging);
 			}
 
 			if (_table is RenderTexture texture && texture.IsCreated() == false)
 			{
 				texture.Create();
-				_gpuBakePending = true;
+				Array.Fill(_gpuPending, true);
 			}
 		}
 
 		/// <summary>
-		/// The GPU bake recorded for <see cref="GpuBakePending"/> has run.
+		/// The GPU bake recorded for slice <paramref name="slice"/> has run.
 		/// </summary>
-		public void MarkGpuBaked() => _gpuBakePending = false;
+		public void MarkGpuBaked(int slice) => _gpuPending[slice] = false;
 
 		public void Dispose()
 		{
-			CancelCpuBake();
-			DestroyTable();
+			CancelCpuBakes();
+			DestroyTextures();
 			CoreUtils.Destroy(_rasterMaterial);
 		}
 
 		/// <summary>
-		/// Drops a CPU bake in flight without waiting for it: its jobs finish on the workers and its memory is freed after
-		/// them (a slider dragged over many frames schedules a bake per change and never waits for the dropped ones).
+		/// The CPU bake's table: without its CPU copy where slices are copied in on the GPU (an upload of its initial,
+		/// unbaked content drops it; every slice is baked before the first draw).
 		/// </summary>
-		private void CancelCpuBake()
+		private static Texture2DArray CreateCpuTable(int rows, int slices)
 		{
-			if (_cpuValues.IsCreated == false)
-				return;
+			var array = PointLightChordTable.CreateTextureArray(rows, slices);
+			if (CopiesSlicesOnGpu)
+				array.Apply(false, makeNoLongerReadable: true);
 
-			_cpuValues.Dispose(_cpuBake);
-			_cpuValues = default;
-			_cpuBake = default;
+			return array;
 		}
 
-		private void DestroyTable()
+		/// <summary>
+		/// Schedules a slice's CPU bake, replacing one in flight; a Raw Table slice is resampled now.
+		/// </summary>
+		private void BakeOnCpu(int slice)
 		{
-			// The handle doesn't own the texture (RTHandles.Alloc without ownership transfer).
+			for (var i = _cpuBakes.Count - 1; i >= 0; i--)
+			{
+				if (_cpuBakes[i].slice != slice)
+					continue;
+
+				// Dropped without waiting: its jobs finish on the workers and free the memory after them.
+				_cpuBakes[i].values.Dispose(_cpuBakes[i].bake);
+				_cpuBakes.RemoveAt(i);
+			}
+
+			var description = _slices[slice];
+			var columns = PointLightChordTable.ColumnsFor(_rows);
+			var values = new NativeArray<half2>(_rows * columns, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+
+			if (description.Source == LightProfileSource.RawTable)
+			{
+				var raw = description.Profile.RawTable;
+				if (raw.isReadable)
+				{
+					ResampleOnCpu(raw, values, _rows, columns);
+					_cpuBakes.Add((slice, values, default));
+					return;
+				}
+
+				if (_warnedUnreadable.Add(description.Profile))
+					Debug.LogWarning(StringUtils.PrependFulumaPrefix(string.Format(UnreadableRawTableMessage, description.Profile.name)),
+						description.Profile);
+			}
+
+			NativeArray<float> curve = default;
+			if (description.Source == LightProfileSource.Curve)
+			{
+				curve = new NativeArray<float>(LightProfile.CurveSamples, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+				NativeArray<float>.Copy(_curves.GetPixelData<float>(0), slice * LightProfile.CurveSamples, curve, 0, LightProfile.CurveSamples);
+			}
+
+			var bake = PointLightChordTable.ScheduleBake(_rows, columns, description.Model, values, curve);
+			if (curve.IsCreated)
+				bake = curve.Dispose(bake);
+
+			_cpuBakes.Add((slice, values, bake));
+		}
+
+		/// <summary>
+		/// A raw table resampled bilinearly into the table's size, texel centers to texel centers (the GPU's Resample pass),
+		/// from its red channel (accumulated from -90 degrees); the second channel is the row's last value minus it. Not
+		/// <c>GetPixelBilinear</c>: its coarse weights were 2% off where the table is steep.
+		/// </summary>
+		private static void ResampleOnCpu(Texture2D raw, NativeArray<half2> values, int rows, int columns)
+		{
+			var pixels = raw.GetPixels();
+			var width = raw.width;
+			var height = raw.height;
+
+			for (var row = 0; row < rows; row++)
+			{
+				var y = (float)row / (rows - 1) * (height - 1);
+				var y0 = math.min((int)y, math.max(height - 2, 0));
+				var y1 = math.min(y0 + 1, height - 1);
+				var ty = y - y0;
+				var total = math.lerp(pixels[y0 * width + width - 1].r, pixels[y1 * width + width - 1].r, ty);
+
+				for (var column = 0; column < columns; column++)
+				{
+					var x = (float)column / (columns - 1) * (width - 1);
+					var x0 = math.min((int)x, math.max(width - 2, 0));
+					var x1 = math.min(x0 + 1, width - 1);
+					var tx = x - x0;
+
+					var bottom = math.lerp(pixels[y0 * width + x0].r, pixels[y0 * width + x1].r, tx);
+					var top = math.lerp(pixels[y1 * width + x0].r, pixels[y1 * width + x1].r, tx);
+					var fromStart = math.lerp(bottom, top, ty);
+					values[row * columns + column] = new half2(new half(fromStart), new half(total - fromStart));
+				}
+			}
+		}
+
+		private void WriteCurve(int slice, LightProfile profile)
+		{
+			Span<float> samples = stackalloc float[LightProfile.CurveSamples];
+			profile.SampleRadialProfile(samples);
+			var pixels = _curves.GetPixelData<float>(0);
+			for (var i = 0; i < samples.Length; i++)
+				pixels[slice * LightProfile.CurveSamples + i] = samples[i];
+		}
+
+		private void CancelCpuBakes()
+		{
+			foreach (var (_, values, bake) in _cpuBakes)
+				values.Dispose(bake);
+
+			_cpuBakes.Clear();
+		}
+
+		private void DestroyTextures()
+		{
+			// The handles don't own their textures (RTHandles.Alloc without ownership transfer).
 			_handle?.Release();
 			_handle = null;
+			_curvesHandle?.Release();
+			_curvesHandle = null;
 			CoreUtils.Destroy(_table);
 			_table = null;
-			_gpuBakePending = false;
+			CoreUtils.Destroy(_curves);
+			_curves = null;
 		}
 	}
 }

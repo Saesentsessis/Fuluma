@@ -8,7 +8,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 {
 	/// <summary>
 	/// Constant-buffer path: builds the camera's clip box table from the boxes its gathered point lights reference, in draw
-	/// order, and rewrites their references (the last 8 B of each record's data row, <see cref="PointLightRecords"/>) to
+	/// order, and rewrites their references (xy of each record's references row, <see cref="PointLightRecords"/>) to
 	/// table indices. A light whose boxes don't all fit the table is skipped: its range becomes 0 (the proxy collapses to a
 	/// point and draws nothing), so no light ever glows without its boxes.
 	/// </summary>
@@ -65,17 +65,17 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			for (var light = 0; light < LightCount; light++)
 			{
 				var row = PointLightRecords.Row(light);
-				var data = Records[row + 1];
-				if (data.z == uint.MaxValue && data.w == uint.MaxValue)
+				var data = Records[row + PointLightRecords.ReferencesRow];
+				if (data.x == uint.MaxValue && data.y == uint.MaxValue)
 					continue;
 
 				var fits = true;
-				data.z = Remap16(data.z, storeBoxCount, ref used, ref needed, ref fits);
-				data.w = Remap16(data.w, storeBoxCount, ref used, ref needed, ref fits);
+				data.x = Remap16(data.x, storeBoxCount, ref used, ref needed, ref fits);
+				data.y = Remap16(data.y, storeBoxCount, ref used, ref needed, ref fits);
 
 				if (fits)
 				{
-					Records[row + 1] = data;
+					Records[row + PointLightRecords.ReferencesRow] = data;
 					continue;
 				}
 
@@ -83,7 +83,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 				var transform = Records[row];
 				transform.w = 0u;
 				Records[row] = transform;
-				Records[row + 1] = new uint4(data.x, data.y, uint.MaxValue, uint.MaxValue);
+				Records[row + PointLightRecords.ReferencesRow] = new uint4(uint.MaxValue, uint.MaxValue, 0u, 0u);
 				skipped++;
 			}
 

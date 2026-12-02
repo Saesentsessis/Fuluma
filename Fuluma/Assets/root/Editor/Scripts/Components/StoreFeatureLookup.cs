@@ -61,6 +61,38 @@ namespace Saesentsessis.Fuluma.Editor.Components
 		}
 
 		/// <summary>
+		/// Fills <paramref name="features"/> with the active features drawing the store a component names by
+		/// <paramref name="overrideStore"/> (null: the default store), each once, in quality level order.
+		/// </summary>
+		public static void FindFeatures(LightStore overrideStore, List<FulumaRenderFeature> features)
+		{
+			features.Clear();
+
+			for (var level = 0; level < QualitySettings.count; level++)
+			{
+				var asset = QualitySettings.GetRenderPipelineAssetAt(level);
+				if (asset == null)
+					asset = GraphicsSettings.defaultRenderPipeline;
+
+				if (asset is not UniversalRenderPipelineAsset universal)
+					continue;
+
+				foreach (var renderer in UrpRendererDataList.Of(universal))
+				{
+					if (renderer == null)
+						continue;
+
+					foreach (var feature in renderer.rendererFeatures)
+					{
+						if (feature is FulumaRenderFeature fuluma && fuluma.isActive && fuluma.OverrideStore == overrideStore
+						    && features.Contains(fuluma) == false)
+							features.Add(fuluma);
+					}
+				}
+			}
+		}
+
+		/// <summary>
 		/// Whether any renderer of <paramref name="asset"/> has an active feature drawing the store; collects the renderer
 		/// names on the first visit of each asset.
 		/// </summary>

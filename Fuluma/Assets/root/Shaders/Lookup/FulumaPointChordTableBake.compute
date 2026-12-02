@@ -1,8 +1,9 @@
 // Bakes the point light chord table on the GPU: one thread group per row. Each of the group's 256 threads integrates its
-// consecutive columns' segments (Simpson, 32 intervals), then an inclusive prefix sum over the threads' totals gives the
-// cumulative Q. Up to 1024 columns (4 per thread).
+// consecutive columns' segments (Simpson, 32 intervals); after one barrier each thread adds the totals of the threads
+// before it, which gives the cumulative Q from -90 degrees (R), and the totals after it, which gives Q from +90 degrees (G;
+// summed, not the row's total minus R, so small values keep their digits). Up to 1024 columns (4 per thread).
 //
-// The output is an R16F texture written through RWTexture2D<float>. Only APIs that store into a typed UAV whatever its
+// The output is an RG16F texture written through RWTexture2D<float2>. Only APIs that store into a typed UAV whatever its
 // declared component type get the kernel (as URP's own half-float compute writes, VolumetricLightingFiltering.compute):
 // OpenGL ES / OpenGL Core need a matching image format qualifier (float is declared r32f there) and WebGPU an explicit
 // storage format, so they have no kernel and PointLightChordTableHolder falls back to the full-screen triangle
@@ -15,7 +16,8 @@
 #define FULUMA_BAKE_GROUP 256
 #define FULUMA_BAKE_MAX_PER_THREAD 4
 
-RWTexture2D<float> _FulumaBakeOutput;
+// The table array; this dispatch writes slice _FulumaBakeSize.z.
+RWTexture2DArray<float2> _FulumaBakeOutput;
 
 groupshared float sums[FULUMA_BAKE_GROUP];
 
@@ -25,16 +27,17 @@ void Bake(uint3 group : SV_GroupID, uint index : SV_GroupIndex)
     uint row = group.x;
     uint columns = (uint)_FulumaBakeSize.y;
     uint perThread = (columns + FULUMA_BAKE_GROUP - 1) / FULUMA_BAKE_GROUP;
+    uint first = index * perThread;
 
     // This thread's columns, cumulative within the thread.
     float local[FULUMA_BAKE_MAX_PER_THREAD];
     float total = 0.0;
 
-    [unroll]
-    for (uint k = 0; k < FULUMA_BAKE_MAX_PER_THREAD; k++)
+    [loop]
+    for (uint k = 0; k < perThread; k++)
     {
-        uint column = index * perThread + k;
-        if (k < perThread && column > 0 && column < columns)
+        uint column = first + k;
+        if (column > 0 && column < columns)
             total += FulumaBakeSegment(row, column);
 
         local[k] = total;
@@ -43,22 +46,29 @@ void Bake(uint3 group : SV_GroupID, uint index : SV_GroupIndex)
     sums[index] = total;
     GroupMemoryBarrierWithGroupSync();
 
-    // Hillis-Steele inclusive scan of the totals.
-    for (uint offset = 1; offset < FULUMA_BAKE_GROUP; offset <<= 1)
+    // The totals of the threads before and after this one: plain sums over shared memory after a single barrier. A
+    // Hillis-Steele scan (a barrier pair per step, 8 steps) hung the Mali-G77's Vulkan driver (1.1.177, Xiaomi 11T) for
+    // good; this costs 256 shared reads per thread, nothing next to the segment integrals.
+    float before = 0.0;
+    float after = 0.0;
+    [loop]
+    for (uint t = 0; t < FULUMA_BAKE_GROUP; t++)
     {
-        float neighbor = index >= offset ? sums[index - offset] : 0.0;
-        GroupMemoryBarrierWithGroupSync();
-        sums[index] += neighbor;
-        GroupMemoryBarrierWithGroupSync();
+        float value = sums[t];
+        before += t < index ? value : 0.0;
+        after += t > index ? value : 0.0;
     }
 
-    float before = sums[index] - total;
-
-    [unroll]
-    for (uint j = 0; j < FULUMA_BAKE_MAX_PER_THREAD; j++)
+    [loop]
+    for (uint j = 0; j < perThread; j++)
     {
-        uint column = index * perThread + j;
-        if (j < perThread && column < columns)
-            _FulumaBakeOutput[uint2(column, row)] = before + local[j];
+        uint column = first + j;
+        if (column < columns)
+        {
+            // From +90 degrees: this thread's segments past the column (its total minus its cumulative: a few segments),
+            // then the later threads'.
+            float fromEnd = (total - local[j]) + after;
+            _FulumaBakeOutput[uint3(column, row, (uint)_FulumaBakeSize.z)] = float2(before + local[j], fromEnd);
+        }
     }
 }

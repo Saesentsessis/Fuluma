@@ -50,9 +50,22 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 				: h * h + PointLightChordTable.SourceRadius * PointLightChordTable.SourceRadius;
 
 		/// <summary>
-		/// Bilinear lookup in a table's R16F data, as the GPU does it (texel centers, clamped).
+		/// A chord's integral from a table's RG16F data as the shader takes it (FulumaPointChordDifference): two lookups,
+		/// the difference in the channel with the smaller values at the chord.
 		/// </summary>
-		public static double Lookup(NativeArray<half> data, double h, double phi, int rows = PointLightChordTable.Rows,
+		public static double Chord(NativeArray<half2> data, double h, double phi0, double phi1, int rows = PointLightChordTable.Rows,
+			int columns = PointLightChordTable.Columns)
+		{
+			var near = Lookup(data, h, phi0, rows, columns);
+			var far = Lookup(data, h, phi1, rows, columns);
+			return far.x < near.y ? far.x - near.x : near.y - far.y;
+		}
+
+		/// <summary>
+		/// Bilinear lookup in a table's RG16F data, as the GPU does it (texel centers, clamped): x accumulated from -90
+		/// degrees, y from +90.
+		/// </summary>
+		public static double2 Lookup(NativeArray<half2> data, double h, double phi, int rows = PointLightChordTable.Rows,
 			int columns = PointLightChordTable.Columns)
 		{
 			var row = math.sqrt(h) * (rows - 1);
@@ -63,7 +76,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			var tr = row - r0;
 			var tc = column - c0;
 
-			double At(int r, int c) => (float)data[r * columns + c];
+			double2 At(int r, int c) => (float2)data[r * columns + c];
 			return At(r0, c0) * (1 - tr) * (1 - tc) + At(r0 + 1, c0) * tr * (1 - tc) + At(r0, c0 + 1) * (1 - tr) * tc + At(r0 + 1, c0 + 1) * tr * tc;
 		}
 

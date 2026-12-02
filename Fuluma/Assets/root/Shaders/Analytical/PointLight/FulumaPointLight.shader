@@ -23,8 +23,10 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
         [Enum(UnityEngine.Rendering.CompareFunction)] _FulumaOutsideZTest("Outside Pass Depth Test", Float) = 4
         _FulumaClipPieceLimit("Clip Box Piece Limit", Float) = 3
         _FulumaPhase("Phase Constants", Vector) = (1, 1, 0, 0)
-        // The chord table of _FULUMA_LUT (PointLightChordTable.cs); declared so material copies carry it.
-        [NoScaleOffset] _FulumaPointChordTable("Chord Table", 2D) = "black" {}
+        // The chord table array of _FULUMA_LUT and its slice count (PointLightChordTableHolder.cs); declared so material
+        // copies carry them.
+        [NoScaleOffset] _FulumaPointChordTable("Chord Table", 2DArray) = "" {}
+        _FulumaPointChordSlices("Chord Table Slices", Float) = 1
         _FulumaPointChordScale("Chord Table Addressing", Vector) = (1, 0, 1, 0)
     }
 
@@ -79,7 +81,8 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
             // with Henyey-Greenstein (isotropic Fast LODs draw with the Accurate variant).
             #pragma multi_compile_local _ _FULUMA_ONE_SAMPLE
 
-            // Chord lookup table instead of the closed form and quadrature (Henyey-Greenstein only; feature setting).
+            // Chord lookup table array (one slice per light profile, isotropic too) instead of the closed form and quadrature;
+            // the pass turns _FULUMA_PHASE_HG off with it (feature setting).
             #pragma multi_compile_local _ _FULUMA_LUT
 
             // Lights limited by clip boxes, one variant per clip class (feature setting; only while the store uses boxes).
@@ -120,7 +123,8 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
 
             #pragma multi_compile_local _ _FULUMA_ONE_SAMPLE
 
-            // Chord lookup table instead of the closed form and quadrature (Henyey-Greenstein only; feature setting).
+            // Chord lookup table array (one slice per light profile, isotropic too) instead of the closed form and quadrature;
+            // the pass turns _FULUMA_PHASE_HG off with it (feature setting).
             #pragma multi_compile_local _ _FULUMA_LUT
 
             // Lights limited by clip boxes, one variant per clip class (feature setting; only while the store uses boxes).

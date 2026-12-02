@@ -16,7 +16,10 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 	/// downsampled light buffer.
 	/// </summary>
 	/// <remarks>
-	/// Add it to a Universal Renderer. Some property setters recreate the feature's pass; each property says which.
+	/// Add it to a Universal Renderer. Some property setters recreate the feature's passes; each property says which. The
+	/// rebuild is deferred to the start of the next frame's rendering (right before the lights are uploaded, before any
+	/// camera), so several such changes in a row rebuild once; anything that needs the passes before that (a camera, the
+	/// pass accessors, <see cref="ActiveGpuBufferType"/>) rebuilds them first. Values are corrected at once.
 	/// </remarks>
 	public class FulumaRenderFeature : ScriptableRendererFeature
 	{
@@ -152,14 +155,17 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		[Tooltip("Hidden/Fuluma/Analytical/PointLight by default (filled in by the Editor when empty, so builds include it).")]
 		[SerializeField] private Shader pointLightShader;
 
-		[Tooltip("Prototype: draws Henyey-Greenstein point lights through a pre-integrated chord lookup table (two texture fetches per light and ray, for every anisotropy) instead of the closed form plus a few phase samples. Accurate at high anisotropy where the samples fail; ignored with isotropic scattering. The table is baked from the Scattering settings.")]
+		[Tooltip("Prototype: draws point lights through a pre-integrated chord lookup table (two texture fetches per light and ray, whatever the phase) instead of the closed form plus a few phase samples. Accurate at high anisotropy where the samples fail, and per-light profiles. Slice 0 is baked from the Scattering settings.")]
 		[SerializeField] private bool pointLightLookupTable;
 
-		[Tooltip("Rows of the lookup table; it is always twice as wide. More rows are more accurate; the table costs rows x rows x 4 bytes and a rebake whenever the scattering settings change.")]
+		[Tooltip("Rows of the lookup table; it is always twice as wide. More rows are more accurate; the table costs rows x rows x 8 bytes per slice and a rebake whenever the scattering settings change.")]
 		[SerializeField, Range(PointLightChordTable.MinRows, PointLightChordTable.MaxRows)] private int pointLightLookupRows = PointLightChordTable.Rows;
 
 		[Tooltip("How the lookup table is baked: compute shader, a full-screen triangle (devices without compute shaders), or a CPU job. Each falls back to the next one when the device can't do it.")]
 		[SerializeField] private LookupTableBaking pointLightLookupBaking = LookupTableBaking.PreferGPUCompute;
+
+		[Tooltip("Light profiles for the lookup table: a point light's Profile 1 uses the first entry, 2 the second, and so on; 0 uses the Scattering settings above. Each profile is one slice of the table (rows x rows x 8 bytes).")]
+		[SerializeField] private LightProfile[] pointLightProfiles = System.Array.Empty<LightProfile>();
 
 		[Tooltip("FulumaPointChordTableBake, the lookup table's compute bake (filled in by the Editor when empty, so builds include it).")]
 		[SerializeField] private ComputeShader pointLightLookupComputeShader;
@@ -242,6 +248,13 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		[System.NonSerialized] private bool _rendererDataRetried;
 
 		/// <summary>
+		/// A setter changed what the passes are built from: <see cref="Create"/> runs at the start of the next frame's
+		/// rendering (<see cref="GpuUploadEvents.BeforeUpload"/>, or <see cref="RenderPipelineManager.beginContextRendering"/>
+		/// when no light is uploaded) or when the passes are needed first.
+		/// </summary>
+		[System.NonSerialized] private bool _recreatePending;
+
+		/// <summary>
 		/// The optional rendering features in use. Setting it applies only what changed: <see cref="FidelityFeatures.SceneDepth"/>
 		/// <see cref="FidelityFeatures.SpotLightLods"/> and <see cref="FidelityFeatures.PointLightLods"/> recreate the passes,
 		/// the others apply immediately.
@@ -262,7 +275,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				// Both shape the pass; a new pass applies every other feature as well.
 				if ((changed & (FidelityFeatures.SceneDepth | FidelityFeatures.SpotLightLods | FidelityFeatures.PointLightLods)) != 0)
 				{
-					Create();
+					RequestRecreate();
 					return;
 				}
 
@@ -422,7 +435,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					return;
 
 				spotLightShader = value;
-				Create();
+				RequestRecreate();
 			}
 		}
 
@@ -449,7 +462,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					return;
 
 				pointLightShader = value;
-				Create();
+				RequestRecreate();
 			}
 		}
 
@@ -475,14 +488,14 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					return;
 
 				pointLightDescriptor = value;
-				Create();
+				RequestRecreate();
 			}
 		}
 
 		/// <summary>
-		/// Draws Henyey-Greenstein point lights through the pre-integrated chord lookup table
-		/// (<c>_FULUMA_LUT</c>, docs/dev/LookupTextures.md) instead of the closed form and the phase samples; isotropic
-		/// scattering ignores it. Applies immediately (the table is rebaked when the scattering settings change).
+		/// Draws the point lights through the pre-integrated chord lookup table (<c>_FULUMA_LUT</c>,
+		/// docs/dev/LookupTextures.md) instead of the closed form and the phase samples, whatever the phase, with per-light
+		/// profiles (<see cref="PointLightProfiles"/>). Applies immediately (slices rebake when their settings change).
 		/// </summary>
 		public bool UsePointLightLookupTable
 		{
@@ -523,6 +536,21 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
+		/// Light profiles of the point light lookup table: <see cref="Data.PointLightData.Profile"/> n uses entry n - 1; 0 uses
+		/// the Scattering settings. Applies immediately (a changed count recreates the table; changed profiles rebake their
+		/// slices). The array is the feature's own: change it through this setter.
+		/// </summary>
+		public LightProfile[] PointLightProfiles
+		{
+			get => pointLightProfiles;
+			set
+			{
+				pointLightProfiles = value ?? System.Array.Empty<LightProfile>();
+				ApplyScattering();
+			}
+		}
+
+		/// <summary>
 		/// The point light lookup table's compute bake (<see cref="LookupTableBaking.PreferGPUCompute"/>); null: that bake
 		/// falls back. Changing it recreates the passes.
 		/// </summary>
@@ -535,7 +563,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					return;
 
 				pointLightLookupComputeShader = value;
-				Create();
+				RequestRecreate();
 			}
 		}
 
@@ -552,7 +580,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					return;
 
 				pointLightLookupRasterShader = value;
-				Create();
+				RequestRecreate();
 			}
 		}
 
@@ -591,7 +619,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				if (wasDownsampled && LightBufferScaling.IsDownsampled(value) && _lightBufferPass != null)
 					_lightBufferPass.Scale = value;
 				else
-					Create();
+					RequestRecreate();
 			}
 		}
 
@@ -632,7 +660,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					return;
 
 				lightBufferUpsample = value;
-				Create();
+				RequestRecreate();
 			}
 		}
 
@@ -648,7 +676,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					return;
 
 				lightBufferLights = value;
-				Create();
+				RequestRecreate();
 			}
 		}
 
@@ -666,7 +694,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					return;
 
 				largeLightScreenSize = value;
-				Create();
+				RequestRecreate();
 			}
 		}
 
@@ -682,7 +710,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					return;
 
 				spotLightDescriptor = value;
-				Create();
+				RequestRecreate();
 			}
 		}
 
@@ -744,7 +772,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					return;
 
 				overrideStore = value;
-				Create();
+				RequestRecreate();
 			}
 		}
 
@@ -783,7 +811,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					return;
 
 				gpuBufferType = value;
-				Create();
+				RequestRecreate();
 			}
 		}
 
@@ -792,9 +820,15 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// <see cref="Create"/> for every light type; None when no light pass could be created (they log why).
 		/// </summary>
 		public GpuBufferStorage ActiveGpuBufferType
-			=> (_spotLightRenderPass?.IsCreated ?? false) || (_pointLightRenderPass?.IsCreated ?? false)
-				? _bufferStorage
-				: GpuBufferStorage.None;
+		{
+			get
+			{
+				ApplyPendingRecreate();
+				return (_spotLightRenderPass?.IsCreated ?? false) || (_pointLightRenderPass?.IsCreated ?? false)
+					? _bufferStorage
+					: GpuBufferStorage.None;
+			}
+		}
 
 		/// <summary>
 		/// Shader of the downsampled light buffer; null means the default (<c>Hidden/Fuluma/LightBuffer</c>). Changing it
@@ -809,7 +843,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					return;
 
 				lightBufferShader = value;
-				Create();
+				RequestRecreate();
 			}
 		}
 
@@ -831,7 +865,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					return;
 				
 				cullingBackend = value;
-				Create();
+				RequestRecreate();
 			}
 		}
 
@@ -871,14 +905,46 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			}
 		}
 
-		internal FulumaSpotLightRenderPass SpotLightRenderPass => _spotLightRenderPass;
+		/// <summary>
+		/// The spot light pass (tests and tools), rebuilt first if a setter asked for it.
+		/// </summary>
+		internal FulumaSpotLightRenderPass SpotLightRenderPass
+		{
+			get
+			{
+				ApplyPendingRecreate();
+				return _spotLightRenderPass;
+			}
+		}
 
-		internal FulumaPointLightRenderPass PointLightRenderPass => _pointLightRenderPass;
+		/// <summary>
+		/// The point light pass (tests and tools), rebuilt first if a setter asked for it.
+		/// </summary>
+		internal FulumaPointLightRenderPass PointLightRenderPass
+		{
+			get
+			{
+				ApplyPendingRecreate();
+				return _pointLightRenderPass;
+			}
+		}
 
 		/// <summary>
 		/// The downsampled light buffer's pass; null at full resolution (tests).
 		/// </summary>
-		internal FulumaLightBufferPass LightBufferPass => _lightBufferPass;
+		internal FulumaLightBufferPass LightBufferPass
+		{
+			get
+			{
+				ApplyPendingRecreate();
+				return _lightBufferPass;
+			}
+		}
+
+		/// <summary>
+		/// Whether a setter's rebuild is still waiting for the next frame (tests).
+		/// </summary>
+		internal bool RecreatePending => _recreatePending;
 
 		/// <summary>
 		/// (Re)creates the spot light, point light and light buffer passes from the current settings. URP calls it when the
@@ -888,6 +954,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		public override void Create()
 		{
+			// Any rebuild satisfies a setter's pending one.
+			StopWaitingForRecreate();
+
 #if UNITY_EDITOR && !UNITY_6000_0_OR_NEWER
 			if (s_scriptsLoaded == false)
 			{
@@ -935,6 +1004,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		public override void OnCameraPreCull(ScriptableRenderer renderer, in CameraData cameraData)
 		{
+			// A setter called between the frame's start and this camera.
+			ApplyPendingRecreate();
+
 			// Start culling before URP's own culling and the graph recording, so it overlaps them.
 			ref readonly var camera = ref cameraData.camera;
 			
@@ -954,6 +1026,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		public override void AddRenderPasses(ScriptableRenderer renderer, ref RenderingData renderingData)
 		{
+			ApplyPendingRecreate();
 			var spot = _spotLightRenderPass != null && _spotLightRenderPass.IsCreated;
 			var point = _pointLightRenderPass != null && _pointLightRenderPass.IsCreated;
 			if ((spot == false && point == false) || DrawsFor(renderingData.cameraData.camera) == false)
@@ -995,6 +1068,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		protected override void Dispose(bool disposing)
 		{
 			base.Dispose(disposing);
+			StopWaitingForRecreate();
 
 			if (_spotLightRenderPass != null)
 			{
@@ -1020,13 +1094,66 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		private bool IsUsing(FidelityFeatures feature) => (fidelityFeatures & feature) != 0;
 
+		/// <summary>
+		/// Asks for one <see cref="Create"/> at the start of the next frame's rendering instead of rebuilding the passes now:
+		/// a script changing several settings in a row pays for one rebuild, not one per setting. The values are corrected
+		/// now, as <see cref="Create"/> would.
+		/// </summary>
+		/// <remarks>
+		/// The rebuild runs right before the store's GPU mirror uploads (<see cref="GpuUploadEvents.BeforeUpload"/>): a new
+		/// pass may acquire a new mirror (another store, other capacities), which must upload in that frame or the frame
+		/// draws nothing. Without any mirror there is no upload event; <see cref="RenderPipelineManager.beginContextRendering"/>
+		/// covers that.
+		/// </remarks>
+		private void RequestRecreate()
+		{
+			SanitizeSettings();
+			if (_recreatePending)
+				return;
+
+			_recreatePending = true;
+			GpuUploadEvents.BeforeUpload += ApplyPendingRecreate;
+			RenderPipelineManager.beginContextRendering += OnBeginContextRendering;
+		}
+
+		/// <summary>
+		/// Runs the rebuild a setter asked for, now (before something uses the passes).
+		/// </summary>
+		private void ApplyPendingRecreate()
+		{
+			if (_recreatePending == false)
+				return;
+
+			// Destroyed without Dispose (an asset deleted in the Editor): only drop the subscriptions.
+			if (this == null)
+			{
+				StopWaitingForRecreate();
+				return;
+			}
+
+			Create();
+		}
+
+		private void StopWaitingForRecreate()
+		{
+			if (_recreatePending == false)
+				return;
+
+			_recreatePending = false;
+			GpuUploadEvents.BeforeUpload -= ApplyPendingRecreate;
+			RenderPipelineManager.beginContextRendering -= OnBeginContextRendering;
+		}
+
+		private void OnBeginContextRendering(ScriptableRenderContext context, System.Collections.Generic.List<Camera> cameras)
+			=> ApplyPendingRecreate();
+
 		private void SetFidelityFeature(FidelityFeatures feature, bool enabled)
 			=> FidelityFeatures = enabled ? fidelityFeatures | feature : fidelityFeatures & ~feature;
 
 		private void ApplyScattering()
 		{
 			_spotLightRenderPass?.SetScattering(scatteringPhase, scatteringAnisotropy, distanceFalloff, lampGlare);
-			_pointLightRenderPass?.SetLookupTable(pointLightLookupTable, pointLightLookupRows, pointLightLookupBaking);
+			_pointLightRenderPass?.SetLookupTable(pointLightLookupTable, pointLightLookupRows, pointLightLookupBaking, pointLightProfiles);
 			_pointLightRenderPass?.SetScattering(scatteringPhase, scatteringAnisotropy, distanceFalloff, lampGlare);
 		}
 
@@ -1207,6 +1334,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			spotLightBufferSize = math.max(1, spotLightBufferSize);
 			pointLightBufferSize = math.max(1, pointLightBufferSize);
 			pointLightLookupRows = PointLightChordTable.ClampRows(pointLightLookupRows);
+			pointLightProfiles ??= System.Array.Empty<LightProfile>();
 			clipBoxPieceLimit = math.clamp(clipBoxPieceLimit, FulumaSpotLightRenderPass.MinClipBoxPieces, FulumaSpotLightRenderPass.MaxClipBoxPieces);
 			clipBoxBufferSize = math.max(1, clipBoxBufferSize);
 			lightBufferScale = LightBufferScaling.Clamp(lightBufferScale);

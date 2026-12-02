@@ -23,7 +23,10 @@ public static class FulumaProfilingBuild
 	private const string AndroidPlayerPath = "Builds/Profiling/Fuluma.apk";
 	private const string AndroidApplicationId = "com.saesentsessis.fuluma.profiling";
 	private const string AndroidGlesPlayerPath = "Builds/Profiling/Fuluma_gles.apk";
+	private const string AndroidLutGlesPlayerPath = "Builds/Profiling/Fuluma_lut_gles.apk";
+	private const string WebGlLutPlayerPath = "Builds/Profiling/WebGL_lut";
 	private const string AndroidVulkanPlayerPath = "Builds/Profiling/Fuluma_vulkan.apk";
+	private const string AndroidLutPlayerPath = "Builds/Profiling/Fuluma_lut.apk";
 	private const string FulumaSettingsTypeName = "Saesentsessis.Fuluma.Editor.Build.FulumaProjectSettings, Saesentsessis.Fuluma.Editor";
 	private const string FulumaKeywordsTypeName = "Saesentsessis.Fuluma.Editor.Build.FulumaShaderKeywords, Saesentsessis.Fuluma.Editor";
 
@@ -46,6 +49,29 @@ public static class FulumaProfilingBuild
 	};
 
 	private static bool _matrixVariants;
+
+	/// <summary>
+	/// The point light lookup table build (<see cref="BuildAndroidLutPlayer"/>): spot light variants pinned to one value
+	/// per group (depth sources and near fade kept), point light variants without clip boxes, with range-scaled falloff,
+	/// no glare and structured buffers, but every depth source, near fade, phase, quality and lookup table value.
+	/// </summary>
+	private static bool _pointLutVariants;
+
+	/// <summary>
+	/// With <see cref="_pointLutVariants"/>: keep every GPU buffer type (OpenGL ES may draw through constant buffers).
+	/// </summary>
+	private static bool _pointLutEveryBufferType;
+
+	private static readonly (string group, int keep)[] PointLutSpotVariants =
+	{
+		("clipClass", 0), ("wideConePrecision", 0), ("scatteringPhase", 0), ("distanceFalloff", 0), ("lampGlare", 0),
+		("gpuBufferType", 0), ("spotLightQuality", 0)
+	};
+
+	private static readonly (string group, int keep)[] PointLutPointVariants =
+	{
+		("clipClass", 0), ("distanceFalloff", 0), ("lampGlare", 0), ("gpuBufferType", 0)
+	};
 
 	/// <summary>
 	/// Adds a <see cref="FlyCamera"/> to the scene's main camera if it has none, and saves the scene.
@@ -153,6 +179,74 @@ public static class FulumaProfilingBuild
 	[MenuItem("Tools/Fuluma/Profiling/Build Android Player (Vulkan)")]
 	public static bool BuildAndroidVulkanPlayer() => BuildAndroidPlayerWithApi(GraphicsDeviceType.Vulkan, AndroidVulkanPlayerPath);
 
+	/// <summary>
+	/// The point light lookup table showcase: Vulkan only, the variants of <see cref="_pointLutVariants"/>, at
+	/// <c>Builds/Profiling/Fuluma_lut.apk</c> (same application id as the other profiling players).
+	/// </summary>
+	[MenuItem("Tools/Fuluma/Profiling/Build Android Player (Point Lookup Table)")]
+	public static bool BuildAndroidLutPlayer()
+	{
+		_pointLutVariants = true;
+		try
+		{
+			return BuildAndroidPlayerWithApi(GraphicsDeviceType.Vulkan, AndroidLutPlayerPath);
+		}
+		finally
+		{
+			_pointLutVariants = false;
+		}
+	}
+
+	/// <summary>
+	/// <see cref="BuildAndroidLutPlayer"/> on OpenGL ES 3, keeping every GPU buffer type, at
+	/// <c>Builds/Profiling/Fuluma_lut_gles.apk</c> (same application id).
+	/// </summary>
+	[MenuItem("Tools/Fuluma/Profiling/Build Android Player (Point Lookup Table, OpenGL ES 3)")]
+	public static bool BuildAndroidLutGlesPlayer()
+	{
+		_pointLutVariants = true;
+		_pointLutEveryBufferType = true;
+		try
+		{
+			return BuildAndroidPlayerWithApi(GraphicsDeviceType.OpenGLES3, AndroidLutGlesPlayerPath);
+		}
+		finally
+		{
+			_pointLutVariants = false;
+			_pointLutEveryBufferType = false;
+		}
+	}
+
+	/// <summary>
+	/// The point light lookup table showcase as a WebGL 2 player at <c>Builds/Profiling/WebGL_lut</c>: every GPU buffer type
+	/// kept (WebGL 2 draws through constant buffers), uncompressed so any static file server can serve it. The stress
+	/// test reads its switches from the page URL's query there. The project's graphics APIs and compression are restored.
+	/// </summary>
+	[MenuItem("Tools/Fuluma/Profiling/Build WebGL 2 Player (Point Lookup Table)")]
+	public static bool BuildWebGlLutPlayer()
+	{
+		var useDefaultApis = PlayerSettings.GetUseDefaultGraphicsAPIs(BuildTarget.WebGL);
+		var apis = PlayerSettings.GetGraphicsAPIs(BuildTarget.WebGL);
+		var compression = PlayerSettings.WebGL.compressionFormat;
+		_pointLutVariants = true;
+		_pointLutEveryBufferType = true;
+		try
+		{
+			PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.WebGL, false);
+			PlayerSettings.SetGraphicsAPIs(BuildTarget.WebGL, new[] { GraphicsDeviceType.OpenGLES3 });
+			PlayerSettings.WebGL.compressionFormat = WebGLCompressionFormat.Disabled;
+			return Build(WebGlLutPlayerPath, BuildTarget.WebGL, BuildTargetGroup.WebGL);
+		}
+		finally
+		{
+			_pointLutVariants = false;
+			_pointLutEveryBufferType = false;
+			PlayerSettings.WebGL.compressionFormat = compression;
+			PlayerSettings.SetGraphicsAPIs(BuildTarget.WebGL, apis);
+			PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.WebGL, useDefaultApis);
+		}
+	}
+
 	private static bool BuildAndroidPlayerWithApi(GraphicsDeviceType api, string path)
 	{
 		var android = NamedBuildTarget.Android;
@@ -193,15 +287,29 @@ public static class FulumaProfilingBuild
 		// development tool reaches them by reflection and never saves them.
 		var stripping = GetFulumaStrippingSettings();
 		var mode = stripping.Mode;
-		var schema = (ShaderKeywordSchema)Type.GetType(FulumaKeywordsTypeName, true)!
-			.GetField("SpotLight", BindingFlags.Public | BindingFlags.Static)!.GetValue(null);
+		var schema = Schema("SpotLight");
+		var pointSchema = Schema("PointLight");
 		var changed = new System.Collections.Generic.List<(int group, int value)>();
+		var pointChanged = new System.Collections.Generic.List<(int group, int value)>();
 		BuildReport report;
 		try
 		{
 			stripping.Mode = StrippingMode.Custom;
 			if (_matrixVariants)
-				DenyAllBut(stripping, schema, changed);
+				DenyAllBut(stripping, schema, MatrixVariants, changed);
+
+			if (_pointLutVariants)
+			{
+				static (string group, int keep)[] Kept((string group, int keep)[] variants)
+					=> _pointLutEveryBufferType ? System.Array.FindAll(variants, v => v.group != "gpuBufferType") : variants;
+
+				DenyAllBut(stripping, schema, Kept(PointLutSpotVariants), changed);
+				DenyAllBut(stripping, pointSchema, Kept(PointLutPointVariants), pointChanged);
+
+				// Players only include referenced shaders: the renderer asset may predate the point light shader and the
+				// lookup table's bake shaders, which the feature fills in only when the Editor creates it.
+				AssignPointLightShaders();
+			}
 
 			report = BuildPipeline.BuildPlayer(options);
 		}
@@ -209,6 +317,9 @@ public static class FulumaProfilingBuild
 		{
 			foreach (var (deniedGroup, deniedValue) in changed)
 				stripping.SetDenied(schema, deniedGroup, deniedValue, false);
+
+			foreach (var (deniedGroup, deniedValue) in pointChanged)
+				stripping.SetDenied(pointSchema, deniedGroup, deniedValue, false);
 
 			stripping.Mode = mode;
 		}
@@ -232,6 +343,12 @@ public static class FulumaProfilingBuild
 
 	public static void BuildAndroidVulkanFromCommandLine() => RunFromCommandLine(BuildAndroidVulkanPlayer);
 
+	public static void BuildAndroidLutFromCommandLine() => RunFromCommandLine(BuildAndroidLutPlayer);
+
+	public static void BuildAndroidLutGlesFromCommandLine() => RunFromCommandLine(BuildAndroidLutGlesPlayer);
+
+	public static void BuildWebGlLutFromCommandLine() => RunFromCommandLine(BuildWebGlLutPlayer);
+
 	public static void BuildFromCommandLine() => RunFromCommandLine(BuildPlayer);
 
 	private static void RunFromCommandLine(Func<bool> build)
@@ -251,13 +368,57 @@ public static class FulumaProfilingBuild
 	}
 
 	/// <summary>
-	/// Denies every value of <see cref="MatrixVariants"/>' groups but the kept one, recording what it changed so the
+	/// Every Fuluma feature on a renderer asset gets the point light shader and the lookup table's two bake shaders where
+	/// it has none, saved so the build references them (the dev renderer asset is restored from git afterwards).
+	/// </summary>
+	private static void AssignPointLightShaders()
+	{
+		var pointShader = Shader.Find("Hidden/Fuluma/Analytical/PointLight");
+		var rasterShader = Shader.Find("Hidden/Fuluma/PointChordTableBake");
+		ComputeShader computeShader = null;
+		foreach (var guid in AssetDatabase.FindAssets("FulumaPointChordTableBake t:ComputeShader"))
+			computeShader = AssetDatabase.LoadAssetAtPath<ComputeShader>(AssetDatabase.GUIDToAssetPath(guid));
+
+		if (pointShader == null || rasterShader == null || computeShader == null)
+			throw new InvalidOperationException("A point light or lookup table bake shader is missing.");
+
+		foreach (var guid in AssetDatabase.FindAssets("t:UniversalRendererData"))
+		{
+			var renderer = AssetDatabase.LoadAssetAtPath<UnityEngine.Rendering.Universal.UniversalRendererData>(AssetDatabase.GUIDToAssetPath(guid));
+			if (renderer == null)
+				continue;
+
+			foreach (var feature in renderer.rendererFeatures)
+			{
+				if (feature is not Saesentsessis.Fuluma.Rendering.URP.FulumaRenderFeature fuluma)
+					continue;
+
+				if (fuluma.PointLightShader == null)
+					fuluma.PointLightShader = pointShader;
+				if (fuluma.PointLightLookupRasterShader == null)
+					fuluma.PointLightLookupRasterShader = rasterShader;
+				if (fuluma.PointLightLookupComputeShader == null)
+					fuluma.PointLightLookupComputeShader = computeShader;
+
+				EditorUtility.SetDirty(fuluma);
+				Debug.Log($"[Fuluma] {renderer.name}: point shader {fuluma.PointLightShader.name}, bake shaders {fuluma.PointLightLookupRasterShader.name} / {fuluma.PointLightLookupComputeShader.name}.");
+			}
+		}
+
+		AssetDatabase.SaveAssets();
+	}
+
+	private static ShaderKeywordSchema Schema(string name) => (ShaderKeywordSchema)Type.GetType(FulumaKeywordsTypeName, true)!
+		.GetField(name, BindingFlags.Public | BindingFlags.Static)!.GetValue(null);
+
+	/// <summary>
+	/// Denies every value of <paramref name="variants"/>' groups but the kept one, recording what it changed so the
 	/// caller can undo it (the settings are the project's, never saved by this tool).
 	/// </summary>
-	private static void DenyAllBut(ShaderStrippingSettings stripping, ShaderKeywordSchema schema,
+	private static void DenyAllBut(ShaderStrippingSettings stripping, ShaderKeywordSchema schema, (string group, int keep)[] variants,
 		System.Collections.Generic.List<(int group, int value)> changed)
 	{
-		foreach (var (groupId, keep) in MatrixVariants)
+		foreach (var (groupId, keep) in variants)
 		{
 			var group = schema.IndexOf(groupId);
 			if (group < 0)
@@ -273,7 +434,7 @@ public static class FulumaProfilingBuild
 			}
 		}
 
-		Debug.Log($"[Fuluma] Profiling build keeps only the matrix variants ({changed.Count} values denied).");
+		Debug.Log($"[Fuluma] Profiling build keeps only the listed {schema.Id} variants ({changed.Count} values denied so far).");
 	}
 
 	private static ShaderStrippingSettings GetFulumaStrippingSettings()

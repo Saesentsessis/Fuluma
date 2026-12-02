@@ -5,6 +5,29 @@
 // before the include: the light pass's Varyings with the clip box fields the variant uses (clipBoxReferences;
 // clipBox0Flat/Ray and clipBox1Flat/Ray; clipBoxFlatA-C and clipBoxRayA-C, see ClipBoxVariants.hlsl) and viewVectorWS
 // (world position minus camera position), and FulumaLoadClipBox (the light type's storage).
+//
+// A light pass that packs these fields with its own values (flat with flat, interpolated with interpolated) names them
+// before the include; the defaults are the fields above:
+// - FULUMA_CLIP_REFERENCES(varyings): the references (uint2), in the one-box and general variants;
+// - FULUMA_CLIP_BOX0_FLAT(varyings): box 0's flat term (float3);
+// - FULUMA_CLIP_SINGLE_SUBTRACT(varyings): the one-box variant's role (bool, true for a subtract box). A pass defining
+//   it keeps no references row in that variant and writes the role itself.
+
+#ifndef FULUMA_CLIP_REFERENCES
+#define FULUMA_CLIP_REFERENCES(varyings) (varyings).clipBoxReferences
+#endif
+
+#ifndef FULUMA_CLIP_BOX0_FLAT
+#define FULUMA_CLIP_BOX0_FLAT(varyings) (varyings).clipBox0Flat
+#endif
+
+#if defined(_FULUMA_CLIP_BOXES) || (defined(_FULUMA_CLIP_BOX_SINGLE) && !defined(FULUMA_CLIP_SINGLE_SUBTRACT))
+#define FULUMA_CLIP_REFERENCES_VARYING
+#endif
+
+#ifndef FULUMA_CLIP_SINGLE_SUBTRACT
+#define FULUMA_CLIP_SINGLE_SUBTRACT(varyings) FulumaClipIsSubtract(FULUMA_CLIP_REFERENCES(varyings).x & 0xFFFFu)
+#endif
 
 #if defined(FULUMA_CLIPPING)
 // One box's view ray in box space, as two terms that reach every pixel exactly. The map to box space is affine and t is
@@ -76,12 +99,18 @@ void FulumaUnpackClipBoxTerms(float4 a, float4 b, float4 c, out float3 term0, ou
 #endif
 
 #if defined(FULUMA_CLIPPING)
+// Whether a reference (one 16-bit slot) is a subtract box; no reference is not.
+bool FulumaClipIsSubtract(uint reference)
+{
+    return reference != FULUMA_CLIP_BOX_NONE && (reference & FULUMA_CLIP_BOX_SUBTRACT) != 0;
+}
+
 // The vertex stage's clip box varyings of a light with these references: the references themselves (one-box and
 // general variants), and each box's two terms (FulumaClipBoxVaryings); output.viewVectorWS must be set.
 void FulumaSetClipBoxVaryings(inout Varyings output, uint2 clipBoxReferences, float3 cameraPosition)
 {
-#if defined(_FULUMA_CLIP_BOX_SINGLE) || defined(_FULUMA_CLIP_BOXES)
-    output.clipBoxReferences = clipBoxReferences;
+#if defined(FULUMA_CLIP_REFERENCES_VARYING)
+    FULUMA_CLIP_REFERENCES(output) = clipBoxReferences;
 #endif
 #if defined(FULUMA_CLIP_BOX_PACKED_VARYINGS)
     {
@@ -109,7 +138,7 @@ void FulumaSetClipBoxVaryings(inout Varyings output, uint2 clipBoxReferences, fl
 #endif
     FulumaClipBoxVaryings(secondBox, cameraPosition, output.viewVectorWS, output.clipBox1Flat, output.clipBox1Ray);
 #endif
-    FulumaClipBoxVaryings(firstBox, cameraPosition, output.viewVectorWS, output.clipBox0Flat, output.clipBox0Ray);
+    FulumaClipBoxVaryings(firstBox, cameraPosition, output.viewVectorWS, FULUMA_CLIP_BOX0_FLAT(output), output.clipBox0Ray);
 #endif
 }
 
@@ -137,12 +166,11 @@ bool FulumaClipToRegion(Varyings input, float inverseViewLength, float near, flo
 
 #if defined(FULUMA_CLIP_BOX_VARYINGS)
     // One or two boxes, from the vertex stage (no loads, no matrix math).
-    float2 box0 = FulumaClipBoxIntervalFromVaryings(input.clipBox0Flat, input.clipBox0Ray, inverseViewLength);
+    float2 box0 = FulumaClipBoxIntervalFromVaryings(FULUMA_CLIP_BOX0_FLAT(input), input.clipBox0Ray, inverseViewLength);
 
 #if defined(_FULUMA_CLIP_BOX_SINGLE)
     // The box's interval (keep) or the ray around it (subtract).
-    uint reference = input.clipBoxReferences.x & 0xFFFFu;
-    bool subtract = reference != FULUMA_CLIP_BOX_NONE && (reference & FULUMA_CLIP_BOX_SUBTRACT) != 0;
+    bool subtract = FULUMA_CLIP_SINGLE_SUBTRACT(input);
     return FulumaClipSingleBoxPieces(box0, subtract, near, far, region.firstPiece, region.secondPiece);
 #elif defined(_FULUMA_CLIP_BOX_PAIR)
     // The room (box 0) minus the cut-out (box 1). Where a whole warp misses the room, the cut-out's slab is skipped.
@@ -170,7 +198,7 @@ bool FulumaClipToRegion(Varyings input, float inverseViewLength, float near, flo
     float2 slot1 = FulumaClipBoxIntervalFromVaryings(flat1, ray1, inverseViewLength);
     float2 slot2 = FulumaClipBoxIntervalFromVaryings(flat2, ray2, inverseViewLength);
     float2 slot3 = FulumaClipBoxIntervalFromVaryings(flat3, ray3, inverseViewLength);
-    region.intervals = FulumaClipIntervalsFromSlots(input.clipBoxReferences,
+    region.intervals = FulumaClipIntervalsFromSlots(FULUMA_CLIP_REFERENCES(input),
         float4(slot0.x, slot1.x, slot2.x, slot3.x), float4(slot0.y, slot1.y, slot2.y, slot3.y), near, far);
 
     return FulumaClipAnyInside(region.intervals);

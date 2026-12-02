@@ -31,10 +31,10 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		public int SlotsPerPool;
 
 		[ReadOnly] public NativeArray<uint4> StaticTransforms;
-		[ReadOnly] public NativeArray<uint2> StaticLights;
+		[ReadOnly] public NativeArray<uint4> StaticLights;
 		[ReadOnly] public NativeArray<uint2> StaticReferences;
 		[ReadOnly] public NativeArray<uint4> DynamicTransforms;
-		[ReadOnly] public NativeArray<uint2> DynamicLights;
+		[ReadOnly] public NativeArray<uint4> DynamicLights;
 		[ReadOnly] public NativeArray<uint2> DynamicReferences;
 
 		[NativeDisableParallelForRestriction] public NativeArray<uint4> Records;
@@ -55,7 +55,8 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 
 				var row = PointLightRecords.Row(i);
 				Records[row] = dynamic ? DynamicTransforms[index] : StaticTransforms[index];
-				Records[row + 1] = new uint4(light, packed);
+				Records[row + 1] = light;
+				Records[row + PointLightRecords.ReferencesRow] = new uint4(packed, 0u, 0u);
 			}
 		}
 	}

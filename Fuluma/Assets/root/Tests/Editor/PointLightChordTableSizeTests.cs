@@ -44,7 +44,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				for (var i = 0; i < Rays; i++)
 				{
 					var (h, phi0, phi1) = (chords[i].x, chords[i].y, chords[i].z);
-					var lookup = ChordTableReference.Lookup(data, h, phi1, rows, columns) - ChordTableReference.Lookup(data, h, phi0, rows, columns);
+					var lookup = ChordTableReference.Chord(data, h, phi0, phi1, rows, columns);
 					var paddedH = math.sqrt(ChordTableReference.PaddedH2(h, false));
 					errors[i] = math.abs(lookup - references[i]) / paddedH;
 					truths[i] = references[i] / paddedH;

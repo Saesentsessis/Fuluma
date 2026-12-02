@@ -252,6 +252,109 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		}
 
 		/// <summary>
+		/// Several setters that recreate the passes, one after another, rebuild them once, at the start of the next frame's
+		/// rendering: until then the old passes stay (nothing is built or destroyed per setter), and that frame draws with the
+		/// new settings, leaving one set of passes behind.
+		/// <para>Guards a script that changes ten settings in a row paying for ten complete rebuilds (materials, proxy meshes,
+		/// culling buffers each), and a pending rebuild that never happens.</para>
+		/// </summary>
+		[Test]
+		public void Feature_SeveralRecreatingSetters_RebuildOnce_AtTheNextFrame()
+		{
+			GpuRequirement.IgnoreUnlessFakeLightsDraw();
+			var spotDescriptor = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();
+			var pointDescriptor = ScriptableObject.CreateInstance<PointLightProxyArrayDescriptor>();
+			var scene = new RenderScene(size: Size);
+			var feature = scene.Feature;
+
+			var previousSpotDescriptor = feature.SpotLightDescriptor;
+			var previousPointDescriptor = feature.PointLightDescriptor;
+			var previousSpotLods = feature.UseSpotLightLods;
+			var previousPointLods = feature.UsePointLightLods;
+			var previousLargeSize = feature.LargeLightScreenSize;
+			var previousScale = feature.LightBufferScale;
+
+			try
+			{
+				scene.UseLightBufferScale(0.5f);
+				AddLights(scene, withClipBoxes: true);
+				scene.RenderLightContribution();
+
+				var spotPass = feature.SpotLightRenderPass;
+				var pointPass = feature.PointLightRenderPass;
+				var lightBufferPass = feature.LightBufferPass;
+
+				feature.SpotLightDescriptor = spotDescriptor;
+				feature.PointLightDescriptor = pointDescriptor;
+				feature.UseSpotLightLods = previousSpotLods == false;
+				feature.UsePointLightLods = previousPointLods == false;
+				feature.LargeLightScreenSize = 0.4f;
+
+				Assert.IsTrue(feature.RecreatePending, "The setters wait for the next frame.");
+				Assert.IsTrue(spotPass.IsCreated && pointPass.IsCreated, "The old passes stay until then.");
+
+				var picture = scene.RenderLightContribution();
+				Assert.IsFalse(feature.RecreatePending, "The frame's start rebuilt the passes.");
+				Assert.IsFalse(spotPass.IsCreated || pointPass.IsCreated, "The old passes are disposed.");
+				Assert.AreNotSame(spotPass, feature.SpotLightRenderPass);
+				Assert.AreNotSame(pointPass, feature.PointLightRenderPass);
+				Assert.AreNotSame(lightBufferPass, feature.LightBufferPass);
+				Assert.Greater(PictureComparison.TotalGlow(picture), 1.0, "The frame draws with the new passes.");
+
+				// One set of passes alive: as many objects as a fresh rebuild leaves after drawing a frame (the passes make
+				// material copies when they first draw).
+				var objects = CountPassObjects(feature);
+				feature.Create();
+				scene.RenderLightContribution();
+				Assert.AreEqual(objects, CountPassObjects(feature), "Objects of intermediate rebuilds left behind.");
+			}
+			finally
+			{
+				feature.SpotLightDescriptor = previousSpotDescriptor;
+				feature.PointLightDescriptor = previousPointDescriptor;
+				feature.UseSpotLightLods = previousSpotLods;
+				feature.UsePointLightLods = previousPointLods;
+				feature.LargeLightScreenSize = previousLargeSize;
+				scene.Dispose();
+				feature.LightBufferScale = previousScale;
+				Object.DestroyImmediate(spotDescriptor);
+				Object.DestroyImmediate(pointDescriptor);
+			}
+		}
+
+		/// <summary>
+		/// Reading the passes before the next frame (the pass accessors, <see cref="FulumaRenderFeature.ActiveGpuBufferType"/>)
+		/// runs the pending rebuild at once, so nothing ever sees passes built from the old settings.
+		/// </summary>
+		[Test]
+		public void Feature_PendingRebuild_RunsWhenThePassesAreRead()
+		{
+			GpuRequirement.IgnoreUnlessFakeLightsDraw();
+			var scene = new RenderScene(size: Size);
+			var feature = scene.Feature;
+			var previousSpotLods = feature.UseSpotLightLods;
+
+			try
+			{
+				AddLights(scene, withClipBoxes: false);
+				scene.RenderLightContribution();
+				var spotPass = feature.SpotLightRenderPass;
+
+				feature.UseSpotLightLods = previousSpotLods == false;
+				Assert.IsTrue(feature.RecreatePending);
+				Assert.AreNotEqual(GpuBufferStorage.None, feature.ActiveGpuBufferType);
+				Assert.IsFalse(feature.RecreatePending, "Reading the buffer type rebuilt the passes.");
+				Assert.IsFalse(spotPass.IsCreated, "The old spot pass is disposed.");
+				Assert.IsTrue(feature.SpotLightRenderPass.IsCreated);
+			}
+			finally
+			{
+				feature.UseSpotLightLods = previousSpotLods;
+				scene.Dispose();
+			}
+		}
+
+		/// <summary>
 		/// The feature draws one store: its Override Store, or the default store when that is empty. Changing the override
 		/// from code must switch the passes to the new store at once (lights in the old store are no longer drawn, lights
 		/// in the new one are) without leaving a GPU mirror of the old store behind, and switching back must restore the

@@ -85,6 +85,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cost the same as before.
 - Spot lights with clip boxes compute the view ray's length once per pixel instead of twice (one `rsqrt` less on
   perspective cameras); unclipped spot lights compile to the same code as before.
+- Renderer feature setters that recreate the passes (descriptors, shaders, buffer sizes, Scene Depth, the LOD flags,
+  the light buffer's settings, the store, the GPU buffer type) no longer rebuild them on the spot: the rebuild runs once
+  at the start of the next frame's rendering, so a script changing several such settings in a row pays for one
+  rebuild. Values are corrected at once, and reading state that depends on the passes (`ActiveGpuBufferType`) rebuilds
+  them first.
+- Point lights with one clip box keep the box's role in the box's own varying row: one varying row and two fragment
+  instructions fewer.
 
 ### Fixed
 
@@ -128,6 +135,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Light Buffer Timing Auto in the Editor with WebGL as the build target: URP turns depth priming off for every WebGL
   build target, Editor included, while Fuluma checked the running platform and expected priming, so the buffer was
   drawn from a depth URP never primed. Fuluma now uses URP's rule. WebGL players were not affected.
+
+## [Unreleased] - point light lookup table
+
+### Added
+
+- **Point light lookup table** (prototype; renderer feature, Point Lights: **Point Light Lookup Table**,
+  `FulumaRenderFeature.UsePointLightLookupTable`): point lights draw through a pre-integrated chord table, two texture
+  fetches per light and ray, instead of the closed form plus phase samples. It holds the phase and the falloff's window,
+  so its accuracy doesn't depend on the anisotropy: within 1% of a brute-force integral where the Henyey-Greenstein
+  phase samples are 20% or more off (g 0.8 and above), at about the cost of isotropic scattering. Shader keyword
+  `_FULUMA_LUT`; the phase keyword is off while it draws (the falloff and lamp keywords stay).
+  - The table has two 16-bit channels (RG16F), accumulated from either end of the view ray's angle; the shader
+    subtracts in the one with the smaller values, so dim rays keep their precision (a camera inside a
+    forward-scattering light, looking away from the lamp).
+  - **Point Light Lookup Rows** (8 to 512, default 128): the table is always twice as wide, 8 bytes per row squared
+    and slice (128 KB at 128 rows).
+  - **Point Light Lookup Baking** (`LookupTableBaking`): PreferGPUCompute (default), GPURaster (a full-screen triangle)
+    or CPU (Burst jobs); a type the device can't do falls back to the next one (OpenGL ES and WebGL have no compute
+    bake). Bakes are deferred to the first camera that draws and redo only the slices that changed; a GPU table that
+    loses its content is rebaked. The CPU bake keeps no CPU copy of the table where the device copies textures on the
+    GPU.
+  - The bake shaders (`FulumaPointChordTableBake` compute shader, `Hidden/Fuluma/PointChordTableBake`) are filled in
+    by the Editor, like the light shaders.
+  - Verified on D3D12, Vulkan and OpenGL ES 3.2 (Mali-G77, Mali-G52) and WebGL 2 (Chromium). Henyey-Greenstein g 0.8,
+    1024 point lights, Mali GPU cycles per frame: 17.5 M (table) vs 39.1 M (closed form, Accurate) on a Mali-G77,
+    53.5 M vs 112.5 M on a Mali-G52.
+- **Light profiles** (`LightProfile`, Create > Saesentsessis > Fuluma > Light Profile): how a light's haze scatters
+  and fades, shared by every light type (point lights use them through the lookup table). Sources: Model (an
+  anisotropy), Curve (an anisotropy and a radial profile that replaces the falloff's window) and Raw Table (a texture
+  holding the table itself; format in the manual's Light Profile page). The feature's **Point Light Profiles** list
+  them, one table slice each; a point light picks one with `PointLightData.Profile` (0: the feature's Scattering
+  settings; 1 and up: the list's entries; past the list: 0). Editing a profile rebakes its slice.
+- Fake Point Light's Inspector: a **Profile** field, a searchable list of the profiles of the feature that draws the
+  light's store, each with a preview of its table, the chosen one's preview next to the field and a line saying what
+  the light draws with (or why the profile is unused).
+- Shader stripping group "Point Light Lookup Table" (Project Settings > Fuluma).
+- Profiler marker `Fuluma.PointLights.LookupBake`; samplers "Fuluma Bake PointLight Chord Table" and "Fuluma Bake
+  PointLight Chord Segments" (`FulumaProfiling.PointLookupTableName`, `PointLookupSegmentsName`).
+
+### Changed
+
+- `PointLightData` gains `Profile`. A point light's GPU data is 16 B (color, intensity, a reserved half, the profile and
+  6 spare bytes); through constant buffers (OpenGL ES 3) a visible point light takes three 16 B rows (was two).
 
 ## [0.3.1] - 2026-12-01
 

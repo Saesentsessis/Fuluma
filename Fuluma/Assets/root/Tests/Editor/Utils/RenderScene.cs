@@ -84,6 +84,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		private bool _pointLookupReplaced;
 		private bool _previousPointLookup;
 		private int _previousPointLookupRows;
+		private bool _pointProfilesReplaced;
+		private LightProfile[] _previousPointProfiles;
 		private LookupTableBaking _previousPointLookupBaking;
 		private bool _previousPointLods;
 
@@ -349,6 +351,20 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		}
 
 		/// <summary>
+		/// The feature's point light profiles until <see cref="Dispose"/> (none for every test unless set).
+		/// </summary>
+		public void UsePointLightProfiles(params LightProfile[] profiles)
+		{
+			if (_pointProfilesReplaced == false)
+			{
+				_previousPointProfiles = Feature.PointLightProfiles;
+				_pointProfilesReplaced = true;
+			}
+
+			Feature.PointLightProfiles = profiles;
+		}
+
+		/// <summary>
 		/// The feature's Point Light LODs fidelity setting until <see cref="Dispose"/>.
 		/// </summary>
 		public void UsePointLightLods(bool enabled)
@@ -609,6 +625,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 
 			if (_pointLodsReplaced)
 				Feature.UsePointLightLods = _previousPointLods;
+
+			if (_pointProfilesReplaced)
+				Feature.PointLightProfiles = _previousPointProfiles;
 
 			if (_pointLookupReplaced)
 			{
