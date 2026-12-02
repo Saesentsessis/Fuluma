@@ -89,9 +89,20 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		[TestCase(0.9f, false, false, 0.6f, 1.6f, TestName = "Bake_MatchesTheReference(g 0.9)")]
 		[TestCase(0.6f, true, false, 0.2f, 0.4f, TestName = "Bake_MatchesTheReference(unity falloff)")]
 		[TestCase(0.6f, false, true, 0.2f, 0.4f, TestName = "Bake_MatchesTheReference(point lamp)")]
-		public void Bake_MatchesTheReference(float anisotropy, bool unityFalloff, bool pointLamp, float p99Limit, float maxLimit)
+		[TestCase(0f, false, false, 0.1f, 0.2f, PointLightLookupAccuracy.AccurateChordColumns, TestName = "Bake_MatchesTheReference(asinh columns, isotropic)")]
+		[TestCase(0.8f, false, false, 0.4f, 0.9f, PointLightLookupAccuracy.AccurateChordColumns, TestName = "Bake_MatchesTheReference(asinh columns, g 0.8)")]
+		[TestCase(0.6f, true, false, 0.2f, 0.4f, PointLightLookupAccuracy.AccurateChordColumns, TestName = "Bake_MatchesTheReference(asinh columns, unity falloff)")]
+		[TestCase(0.6f, false, true, 0.2f, 0.4f, PointLightLookupAccuracy.AccurateChordColumns, TestName = "Bake_MatchesTheReference(asinh columns, point lamp)")]
+		[TestCase(0f, false, false, 0.1f, 0.2f, PointLightLookupAccuracy.LogChordColumns, TestName = "Bake_MatchesTheReference(log columns, isotropic)")]
+		[TestCase(0.8f, false, false, 0.4f, 0.9f, PointLightLookupAccuracy.LogChordColumns, TestName = "Bake_MatchesTheReference(log columns, g 0.8)")]
+		[TestCase(0.6f, false, true, 0.2f, 0.4f, PointLightLookupAccuracy.LogChordColumns, TestName = "Bake_MatchesTheReference(log columns, point lamp)")]
+		[TestCase(0f, false, false, 0.1f, 0.2f, PointLightLookupAccuracy.SqrtChordColumns, TestName = "Bake_MatchesTheReference(sqrt columns, isotropic)")]
+		[TestCase(0.8f, false, false, 0.4f, 0.9f, PointLightLookupAccuracy.SqrtChordColumns, TestName = "Bake_MatchesTheReference(sqrt columns, g 0.8)")]
+		[TestCase(0.6f, false, true, 1.0f, 1.0f, PointLightLookupAccuracy.SqrtChordColumns, TestName = "Bake_MatchesTheReference(sqrt columns, point lamp)")]
+		public void Bake_MatchesTheReference(float anisotropy, bool unityFalloff, bool pointLamp, float p99Limit, float maxLimit,
+			PointLightLookupAccuracy layout = PointLightLookupAccuracy.FastAngleColumns)
 		{
-			var table = PointLightChordTable.Create(ChordTableReference.Model(anisotropy, unityFalloff, pointLamp));
+			var table = PointLightChordTable.Create(ChordTableReference.Model(anisotropy, unityFalloff, pointLamp, layout));
 			try
 			{
 				var data = table.GetPixelData<half2>(0);
@@ -118,7 +129,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				{
 					var (h, phi0, phi1) = (chords[i].x, chords[i].y, chords[i].z);
 					var truth = references[i];
-					var lookup = ChordTableReference.Chord(data, h, phi0, phi1);
+					var lookup = ChordTableReference.Chord(data, h, phi0, phi1, pointLamp: pointLamp, layout: layout);
 					var paddedH = math.sqrt(ChordTableReference.PaddedH2(h, pointLamp));
 					errors[i] = math.abs(lookup - truth) / paddedH;
 					truths[i] = truth / paddedH;
@@ -141,6 +152,30 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			finally
 			{
 				Object.DestroyImmediate(table);
+			}
+		}
+
+		/// <summary>
+		/// Each layout job's x-to-u mapping and its inverse agree, and its dphi/dx is the derivative of atan(u): the bake
+		/// integrates through one, the shader and the references look up through the other.
+		/// </summary>
+		[Test]
+		public void Columns_MappingsAreInversesWithTheirDerivative(
+			[Values(PointLightLookupAccuracy.FastAngleColumns, PointLightLookupAccuracy.AccurateChordColumns,
+				PointLightLookupAccuracy.LogChordColumns, PointLightLookupAccuracy.SqrtChordColumns)] PointLightLookupAccuracy layout,
+			[Values(0.0, 0.3, 0.9)] double h)
+		{
+			var span = PointLightChordTable.ColumnSpan(h, false, layout);
+			for (var i = 1; i < 40; i++)
+			{
+				var x = -0.975 + i * 0.05 - 0.0125;
+				var u = PointLightChordTable.ColumnToU(x, span, layout, out var dPhiDx);
+				Assert.AreEqual(x, PointLightChordTable.UToColumn(u, span, layout), 1e-9, $"x {x}, u {u}");
+
+				const double step = 1e-6;
+				var numeric = (math.atan(PointLightChordTable.ColumnToU(x + step, span, layout, out _))
+				               - math.atan(PointLightChordTable.ColumnToU(x - step, span, layout, out _))) / (2.0 * step);
+				Assert.AreEqual(numeric, dPhiDx, 1e-5 * math.max(1.0, math.abs(numeric)), $"dphi/dx at x {x}");
 			}
 		}
 

@@ -95,11 +95,11 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		// the downsample pass and the
 		// camera depth texture in the downsample and depth-aware composite passes (2 x 2 + 1 + 2, in each of the light
 		// buffer's two SubShaders: gathers and loads). The point light shader (every variant reads the chord
-		// table): 5 depth sources x 6 clip classes x 2 falloffs x 2 glares x 3 GPU buffer types, times 2 in the inside pass
-		// (near fade): 720 + 360.
+		// table): 5 depth sources x 6 clip classes x 2 falloffs x 2 glares x 3 GPU buffer types x 2 profile colors x 4 column
+		// layouts, times 2 in the inside pass (near fade): 5760 + 2880.
 		// Keeping one value per group keeps exactly one variant per pass.
 		[TestCase("spotLight", 8640, 2)]
-		[TestCase("pointLight", 1080, 2)]
+		[TestCase("pointLight", 8640, 2)]
 		[TestCase("lightBuffer", 14, 6)]
 		public void Preview_CountsEveryPassWithItsOwnGroups(string schemaId, long variants, long oneValueEach)
 		{

@@ -1,14 +1,13 @@
 {
   "dependencies": {
     "com.saesentsessis.unity-collections-specialized": {
-      "version": "0.3.0",
+      "version": "file:M:/Unity/Projects/Unity-Collections-Specialized/Unity-Collections-Specialized/Assets/root",
       "depth": 0,
-      "source": "registry",
+      "source": "local",
       "dependencies": {
         "com.unity.collections": "2.1.4",
         "com.unity.burst": "1.8.0"
-      },
-      "url": "https://package.openupm.com"
+      }
     },
     "com.saesentsessis.unity-meshgen": {
       "version": "0.3.0",

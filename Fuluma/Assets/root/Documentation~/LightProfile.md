@@ -43,29 +43,64 @@ the list moves no slice.
 > Nothing checks a raw table: a table that isn't cumulative, or has the wrong scale, draws whatever it encodes,
 > including negative or exploding glow.
 
+## Color
+
+**Color Mode** colors the glow on top of the light's own color:
+
+| Mode | Glow color |
+|---|---|
+| **None** | The light's color everywhere. |
+| **Two-Color Gradient** | **Core Color** mixed into **Edge Color** by the **Blend** curve over the distance from the lamp (0 at the lamp, 1 at the range; values clamped to 0..1), times the light's color. |
+
+- The mix is exact along every view ray, not one color per ray: the glow is
+  `core · ∫ weight · phase + (edge − core) · ∫ weight · phase · blend`, and the second integral comes from a second lookup
+  table baked from the profile (its radial weight times the Blend curve).
+- Colors are HDR and picked as the Inspector shows them (sRGB), converted to linear like any color in a linear project.
+- **Cost:** only lights whose profile is colored pay. Culling draws them apart from the others, with their own shader
+  variant (two table fetches per chord end instead of one, and one flat value more per vertex); every other light draws
+  exactly as it would without colored profiles. A colored profile in use takes one slice of the gradient table too, the
+  same size as its lookup table slice, freed like it.
+- **Raw Table** profiles need their **Raw Gradient Table**: the Raw Table's integral with the Blend weight inside it, in
+  the same format (below). Without it the profile draws uncolored.
+
+> [!NOTE]
+> Player builds with Automatic stripping keep the colored variants only when one of the render feature's **Point Light
+> Profiles** is set to Two-Color Gradient. Profiles colored only at runtime need Custom stripping that keeps the
+> **Point Light Profile Color** group.
+
 ## Raw table format
 
-The table holds `Q(h, φ)`: for a view ray passing at distance `h` from the lamp, the integral of the haze's radial
-weight × phase over the ray's airlight angle `φ`, from −90° up to `φ`. The glow of a ray's piece between two angles is
-`Q(h, φ₁) − Q(h, φ₀)`, divided by the padded distance `H` and multiplied by the light's color, intensity and scale.
+The table holds `Q(h, x)`: for a view ray passing at distance `h` from the lamp, the integral of the haze's radial
+weight × phase over the ray's airlight angle `φ`, from where the ray enters the light's sphere up to the point at column
+coordinate `x`. The glow of a ray's piece between two points is `Q(h, x₁) − Q(h, x₀)`, divided by the padded distance
+`H` and multiplied by the light's color, intensity and scale.
 
 | | |
 |---|---|
 | **Value** | the texture's red channel, in a float format (R32F keeps the precision it needs, see below); not sRGB |
 | **Size** | any; resampled bilinearly (texel centers to texel centers) into the feature's table size |
 | **Rows** (bottom to top) | uniform in `√(h / range)`: the first row is a ray through the lamp, the last one grazes the range |
-| **Columns** (left to right) | uniform in `tan(φ / 2)` from −1 to 1, that is `φ` from −90° to +90° |
+| **Columns** (left to right) | uniform in `x` from −1 to 1, in the layout of the render feature's **Point Light Lookup Accuracy** (below) |
 | **Each row** | cumulative: 0 in the first column, growing to the whole chord's integral in the last |
 | **Units** | range units: the light's range is 1, so one table serves every range |
 
-The angle `φ` is measured at the lamp: `tan φ = s / H`, where `s` is the distance along the ray from its point closest
-to the lamp, and `H² = h² + (0.02 × range)²`. With the feature's **Lamp Glare** set to **Point**, `H = max(h, 10⁻⁴ × range)`
-instead.
+The angle `φ` is measured at the lamp: `tan φ = u = s / H`, where `s` is the distance along the ray from its point
+closest to the lamp, and `H² = h² + (0.02 × range)²`. With the feature's **Lamp Glare** set to **Point**,
+`H = max(h, 10⁻⁴ × range)` instead. A column's point on the ray depends on the layout:
+
+| Point Light Lookup Accuracy | Column `x` |
+|---|---|
+| **Fast Angle Columns** | `x = tan(φ / 2)`: `φ` from −90° to +90°, the same for every row |
+| **Accurate Chord Columns** | `u = sinh(x · A) / 4`, with `A = asinh(4 · u_edge)` and `u_edge = √(range² − h²) / H`: every row spans exactly its chord through the sphere (`u_edge`: where the ray leaves it), densest at the ray's closest point to the lamp |
+| **Log Chord Columns** | `u = sign(x) · (e^(abs(x) · L) − 1) / 4`, with `L = ln(1 + 4 · u_edge)`: the same chord, spread like the asinh layout |
+| **Sqrt Chord Columns** | `u = sign(x) · x² · u_edge`: the same chord, more columns toward its ends |
+
+A raw table must be authored for the layout the feature uses: with another one it draws wrong.
 
 > [!NOTE]
 > There is no command yet to save a baked table as a texture to start from; one is planned.
 
-Fuluma stores each table with a second channel, accumulated from +90° instead (the row's last value minus `Q`), and
+Fuluma stores each table with a second channel, accumulated from the chord's end instead (the row's last value minus `Q`), and
 subtracts in whichever channel holds the smaller values at a ray: a small difference of two large 16-bit values would
 lose its digits. A raw table needs only the red channel; the second one is derived when it is resampled, in float. That
 subtraction is only as precise as the texture: in a 16-bit texture, a ray whose glow is a thousandth of its row's total
@@ -74,6 +109,7 @@ keeps about one significant digit, so use **R32F** for profiles that scatter str
 - **The Inspector warns** about textures that make the glow wrong: smaller than 8 × 16 texels, 8 bits per channel or
   block-compressed, normalized formats (they store 0 to 1 only, and the table's values reach about 3), and sRGB
   textures (their values are decoded when read). None of these stops the bake.
-- **CPU baking** reads the raw texture on the CPU, so its import settings need **Read/Write** enabled; otherwise the
-  slice uses the profile's model and a warning is logged.
+- **CPU baking** reads the raw texture on the CPU, so its import settings need **Read/Write** enabled, and its format
+  must be one the CPU bake reads: 32 or 16-bit float, or 8 or 16-bit normalized, with one, two or four channels
+  (R, RG or RGBA). Otherwise the slice uses the profile's model and a warning is logged once.
 - **GPU baking** (compute or raster) resamples it on the GPU and has no such requirement.

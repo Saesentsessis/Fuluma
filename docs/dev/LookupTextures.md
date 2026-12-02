@@ -161,7 +161,7 @@ Point Lights header, default off). A prototype setting, name and place are the u
 | Piece | Where |
 |---|---|
 | Table class (size, axes, `Create` / `Bake`) | `Runtime/Rendering/Lookup/PointLightChordTable.cs` (default 128 rows x 256 columns, rows are a setting and columns = 2 x rows, R16F `RHalf`, bilinear, clamp, no mips) |
-| Bake (Burst `IJobParallelFor` over rows, about 3 ms; double precision, Simpson with 32 intervals per column segment, cumulative from -90 degrees) | `Runtime/Rendering/Lookup/PointLightChordTableBakeJob.cs` |
+| Bake (Burst `IJobParallelFor` over rows, one job per column layout, about 3 ms; double precision, Simpson with 32 intervals per column segment, cumulative from -90 degrees) | `Runtime/Rendering/Lookup/PointLight{Angle,Asinh,Log,Sqrt}ColumnsBakeJob.cs`, shared steps `PointLightChordBake.cs`, `PointLightChordIntegrand.cs` |
 | Shader | `FulumaPointLightScattering.hlsl` (`FULUMA_POINT_LUT`, `FulumaSamplePointChordTable`, `tableRow` in `FulumaPointConstants`), `FulumaPointLightInput.hlsl` (the table texture and `_FulumaPointChordScale`), `FulumaPointLightForwardPass.hlsl` (early near fetch), `FulumaPointLight.shader` (`_FulumaPointChordTable` property, `multi_compile_local _ _FULUMA_LUT`) |
 | Pass | `FulumaPointLightRenderPass.SetLookupTable(bool)`: bakes for the current g / falloff / lamp, keyword + texture on both holders (copies sync), **rebakes on a settings change without a pass rebuild**; every LOD draws Accurate (no Fast variant with the table) |
 | Stripping | keyword group `PointLightLookup` in `FulumaShaderKeywords.PointLight` (Custom total 4320 -> 8640); Automatic keeps the variant only with the setting on and HG |
@@ -527,8 +527,10 @@ What exists:
   - User documentation: `Documentation~/LightProfile.md`, with the raw table format.
 - **Table array.** `PointLightChordTableHolder` keeps one slice per profile (slice 0: the feature's model). A change of
   rows, baking type or slice count recreates the array; a changed slice rebakes alone.
-  - CPU: one job set per slice. A Raw Table slice is resampled on the main thread, so the texture must be readable;
-    otherwise it falls back to the model with a warning.
+  - CPU: one job set per slice. A Raw Table slice is resampled by a Burst job (`PointLightRawTableResampleJob`) straight
+    from the texture's pixel data (no managed pixel array), so the texture must be readable and in a layout the job
+    decodes (R/RG/RGBA in 32 or 16-bit float, 8 or 16-bit UNorm, 8-bit sRGB); otherwise it falls back to the model with
+    a warning (once per texture).
   - Compute: one dispatch per slice into a `RWTexture2DArray`.
   - Raster: two draws per slice, into the slice.
   - Raw tables on the GPU: a third draw, resampling with an inline bilinear sampler.
@@ -811,6 +813,164 @@ dropped).
   R16_UInt can't be created ("not supported for Sample usage"). A material array (3 slice bytes per float, 1032 profiles
   at most) measured the same: 15C 53.9 M vs 53.1-54.3 M (texture), 11T 17.32-17.37 M vs 17.33-17.45 M, so the texture
   won on its missing cap (`Fuluma/Assets/Archive/PointLightProfileRemapArray/`).
+
+### Colored profiles: two-color gradient (user, 2026-12-02)
+
+A free RGB profile needs each channel's integral two-sided: 6 values per texel, more than an RGBA16F texel (and 64-bit
+texels filter at half rate on Mali). A two-color gradient needs only two integrals: with the glow color
+`c(d) = core + (edge - core) * t(d)` (t: the profile's Blend curve, any shape),
+`glow = core * Q + (edge - core) * Q_t`, `Q_t` the chord integral with `t(d)` inside the radial weight. Decisions (user):
+- **Option B, two RG16F arrays:** the chord table stays as it is; a second array (the gradient table) holds `Q_t`, one
+  slice per colored profile in use (`PointLightProfileSlots` in gradient mode, the same lazy slots and strategy), baked
+  as a Curve slice of the composed weight (`LightProfile.SampleGradientWeight`: the profile's radial weight times the
+  clamped Blend curve, 256 samples), so every baking type needs nothing new (`PointLightChordSlice.Gradient`). Colored
+  lights fetch both tables (two 32-bit fetches per end, about one 64-bit fetch on Mali); monochrome lights one.
+- **Split, not a branch** ("we absolutely don't want any excess overhead if that doesn't add up any artistic control"):
+  `PointLightClassJob` orders each region by `key = clipClass * 2 + colored` (an in-place counting sort, 12 classes;
+  it took over the point lights' clip classes from the shared `ClipClassJob`, which stays the spot lights'); the pass
+  draws class by class with materials per key, so monochrome draws use exactly the old variants. The per-profile colored
+  flags are computed from the profile list when culling is scheduled (and copied by the culler), matching what the
+  gradient slots and color texture hold by the time the draws record.
+- **Keyword** `_FULUMA_2COLOR_GRADIENT_PROFILE` (user's name); stripping group Point Light Profile Color, kept in Auto
+  only when a feature's profile list has a colored profile.
+- **Colors in a separate texture** (user's pick, not merged into the remap): RGBA16F, 2 rows per profile index (core +
+  gradient slice in w, -1 none; edge), read in the vertex stage, multiplied by the light's radiance there: the core in
+  the existing radiance row, `edge - core` and the slice in one more flat row (`TEXCOORD10`; 12 of 15 rows at most, the
+  general clip variant). Monochrome profiles hold white, so a light drawn colored a frame early still looks right.
+- **Authoring:** a Color section on every profile, orthogonal to its source (user's pick): Color Mode None / Two-Color
+  Gradient, Core Color, Edge Color (HDR), Blend curve. Raw Table profiles take a second texture, `rawGradientTable`, now
+  (user's pick); without it they draw uncolored.
+- **Accuracy** (`PointLightColorProfileTests`, 48 x 48, every third pixel, per channel): Model and Curve sources, g 0 and
+  0.6, CPU / compute / raster bakes within 0.31% of a per-channel brute force (totals 0.19%); same colors vs the tinted
+  monochrome light 0.11%; Raw Table with its gradient table vs the Model's monochrome glow 0.18%; a keep box around the
+  light bit-identical to unclipped; a mixed scene equals its lights drawn alone (0.05%).
+- Not measured yet: the colored variant's cost on the phones (two fetches per end), and whether monochrome draws are
+  unchanged on device (they compile to the old variants).
+- Later (user): a free-gradient mode (R11G11B10 cumulative color) as a second value of the keyword group.
+
+### Per-row asinh columns: Point Light Lookup Accuracy (user, 2026-12-02)
+
+**Seen** by the user in the Editor: a camera inside a point light looking away from the lamp showed rings around that
+direction (32 rows: wide, 128: finer), since the first table. **Cause** (scratch `inside_away.py`, `column_maps.py`,
+`column_k.py`, `column_k2.py`: the shipped table modelled with texel-center addressing, RG16F, 8-bit bilinear weights,
+against the exact integral): columns uniform in tan(phi / 2) put the outer half of a ray passing near the lamp (H = the
+2% lamp size, so distances 0.5-1 sit within ~1 degree of 90) into 2-3 of 256 columns; from inside, looking away, only
+that part is in front of the camera, and its glow is the difference of two lookups less than a texel apart on a curve
+with a kink at the sphere's edge, a kink that moves across columns from row to row. Camera at 0.5 / 0.8 / 0.95 of the
+range: 26% / 490% / 8000% off at 32 rows, 2.2% / 90% / 2200% at 128.
+
+**Fix:** per-row columns x = asinh(u / k) / asinh(u_b / k), u = s / H, u_b the sphere's edge: every row spans its chord,
+the edge on the last column. k trades the outer part against the closest point, where Henyey-Greenstein's phase turns
+for rays passing near the lamp: k 8 cut looking away to 0.55% (128 rows) but random chords at g 0.6 to 2.7% of the
+brightest ray (9x worse); k 0.25 keeps random chords as accurate as tan(phi / 2) at 64 and 128 rows (g 0.6 max 0.25% vs
+0.29%) and looking away at 0.8 of the range 2.2% (128 rows), 35% (32). C# reference and render tests: inside looking away
+1.8% (0.8 of the range), 0.24% (0.5); `Accuracy_BySize` 128 rows g 0.8 max 0.47% of the brightest ray.
+
+**Cost** (DXBC, 6000.0, FXC; `dxbc_cost.py` longest path): fragment +14-16 instructions in every variant, +4 SFU +11 ALU
+(the row's span: sqrt, log, sqrt, rcp per ray; per chord end log + sqrt replace rsqrt + rcp), vertex unchanged; mobile
+model default 123 -> 150 (+22%), clip variants +5-13%. Significant, so (user's rule) a **feature-wide variant**: setting
+**Point Light Lookup Accuracy** (`PointLightLookupAccuracy { FastAngleColumns, AccurateChordColumns }`, default Fast;
+names and default the user's guidance: cheap first, accurate from every viewpoint second), keyword
+`_FULUMA_ACCURATE_CHORD_COLUMNS`, stripping group Point Light Lookup Accuracy (Auto keeps the feature's value). The
+layout is part of `PointLightChordModel` (`Columns`), so a change rebakes every slice. Both bakes integrate in the
+column coordinate x for both layouts (Simpson, 32 intervals per column: angle u = 2x / (1 - x^2), dphi/dx = 2 / (1 + x^2);
+chord u = k sinh(x A), sinh/cosh by one exp per row and a recurrence): the CPU bake's shared nodes job is gone. Raw
+tables must match the feature's layout. Phone numbers: next section.
+
+### Per-row chord columns without asinh: log and sqrt layouts (user, 2026-12-02)
+
+The user asked for cheaper packings than asinh, as separate keywords for now (and raised drawing the accurate variant
+only for lights around the camera, below). Research (scratch `column_alt.py`, `column_lamp.py`, Python model of the
+shipped addressing): log(1 + |u| / k) has asinh's shape (both ~ u / k near 0, ~ log(2u / k) far out) without its square
+root; sqrt(|u| / u_b) needs one square root per chord end and an rsqrt per ray. Both are now values of
+`PointLightLookupAccuracy` (`LogChordColumns = 2`, `_FULUMA_LOG_CHORD_COLUMNS`; `SqrtChordColumns = 3`,
+`_FULUMA_SQRT_CHORD_COLUMNS`); the stripping group has four values (point schema 8640 variants).
+
+**Bake: one Burst job per layout** (user's request): `PointLight{Angle,Asinh,Log,Sqrt}ColumnsBakeJob` each hold only
+their layout (span, x -> u with dphi/dx, u -> x, and a walk along the row's nodes; asinh and log step exp by a recurrence:
+no transcendental per node); the shared steps live in `PointLightChordBake` (Simpson over a row through a generic
+`IPointLightChordColumnWalk`, the two channels, empty rows) and `PointLightChordIntegrand` (window or Curve profile times
+Henyey-Greenstein). `PointLightChordTable.ColumnSpan/ColumnToU/UToColumn` dispatch to the jobs' mappings (references,
+tests; `Columns_MappingsAreInversesWithTheirDerivative`). The GPU bakes keep one kernel with the layout in
+`_FulumaBakeSize.w`.
+
+**Cost** (DXBC, 6000.0, FXC, `dxbc_cost.py` longest path, fragment; vertex unchanged in every layout):
+
+| Variant | Angle | Asinh | Log | Sqrt |
+|---|---|---|---|---|
+| default: instructions, ALU/SFU, mobile model | 89, 83/10, 123 | 103, 93/13, 145 (+18%) | 93, 86/10, 126 (+2%) | 84, 77/9, 113 (-8%) |
+| low-resolution depth | 82, 118 | 96, 140 (+19%) | 86, 121 (+3%) | 77, 108 (-8%) |
+| one clip box | 125, 201 | 138, 223 (+11%) | 131, 204 (+1%) | 125, 191 (-5%) |
+| general clip boxes | 236, 497 | 248, 519 (+4%) | 241, 500 (+1%) | 235, 487 (-2%) |
+
+Sqrt is cheaper than the angle columns: those need sinPhi / (1 + cosPhi) per chord end (a reciprocal each plus the ray's
+own), sqrt one square root per end and one rsqrt per ray.
+
+**Accuracy** (128 rows; C# reference over 3000 random chords, % of the brightest ray, max; render tests against the brute
+force, worst pixel):
+
+| | Angle | Asinh | Log | Sqrt |
+|---|---|---|---|---|
+| random chords, isotropic | 0.028 | 0.034 | 0.035 | 0.046 |
+| random chords, g 0.8 | 0.464 | 0.473 | 0.474 | 0.479 |
+| random chords, Point lamp glare, g 0.6 | 0.031 | 0.124 | 0.115 | 0.725 |
+| render, camera inside at 0.8 looking away, isotropic | (rings; model 90%) | within 3.5%* | 1.17% | 0.32% |
+| render, same, g 0.8 | | 1.78% | 1.30% | 0.30% |
+| render, camera at 0.5 looking away | | 0.24% | 0.24% | 0.25% |
+| render, outside, g 0 / g 0.8 (CPU bake) | | 0.24 / 0.23% | 0.24 / 0.19% | 0.23 / 0.22% |
+
+(* that run logged a shader warning instead of the case's numbers; it passed its 3.5% tolerance, the model says 2.2%.) Sqrt gives the outer part
+of rays through the lamp the most columns (looking straight away from 0.8: 13.5 columns per side, asinh 4.7, angle 0.6)
+and the peak of a ray passing a Point lamp (no lamp size, H down to 1e-4) the fewest (u in [-1, 1] within x < 0.01).
+Sizes (`PointLightChordTableSizeTests.Accuracy_BySize`, now every layout; random chords: max % of the brightest ray;
+inside looking away, camera at 0.8, 0-85 degrees: max relative error):
+
+| Rows, g | Angle | Asinh | Log | Sqrt |
+|---|---|---|---|---|
+| 32, g 0: random / away | 0.108 / 458% | 0.154 / 34.4% | 0.172 / 34.8% | 0.658 / 7.7% |
+| 32, g 0.8 | 5.14 / 458% | 5.18 / 34.4% | 5.18 / 34.8% | 5.30 / 7.8% |
+| 128, g 0 | 0.029 / 90.5% | 0.033 / 2.1% | 0.033 / 2.2% | 0.049 / 0.51% |
+| 128, g 0.8 | 0.463 / 90.6% | 0.471 / 2.2% | 0.472 / 2.3% | 0.477 / 0.55% |
+
+Sqrt trades random-chord accuracy at few rows (32 rows isotropic: 4-6x the others, still 0.66% of the brightest ray)
+for the far parts of chords.
+
+**On the phones** (`Builds/Profiling/color_matrix.sh`, 2 interleaved rounds, 1024 static point lights, 465 drawn, 300
+occluders, full resolution, no MSAA, point LODs, g 0.8, 128 rows; GPU Mcycles per frame, mean of the rounds):
+
+| Config | Xiaomi 15C (Mali-G52 MC2) | Xiaomi 11T (Mali-G77 MC9) |
+|---|---|---|
+| angle columns, no profile | 54.6 | 17.33 |
+| one profile without color / colored profile only listed | 54.5 / 53.9 | 17.37 / 17.35 |
+| two-color gradient, every light / half the lights | 66.6 (+22%) / 60.7 (+11%) | 20.67 (+19%) / 18.79 (+8%) |
+| asinh columns / + colored | 62.8 (+15%) / 74.4 | 20.63 (+19%) / 24.10 |
+| log columns / + colored | 57.8 (+6%) / 69.7 | 17.93 (+3.5%) / 22.00 |
+| sqrt columns / + colored | 53.9 (-1%) / 64.9 | 16.94 (-2.3%) / 20.63 |
+
+The phones agree with the cost model: sqrt is the cheapest layout, log costs a few percent, asinh 15-19%. **Default
+(user, 2026-12-02): Sqrt Chord Columns** (the feature's field and its sanitize fallback; `RenderScene` pins it, so the
+render tests cover the shipped layout; `Render_EveryLayout_MatchesBruteForce` covers the rest).
+
+**Preview:** `PointLightChordTableGpuBakeTests.Preview_SavesEveryLayoutAndBakePath` (with `FULUMA_TEST_IMAGE_DIR`) saves
+one table (128 rows, g 0.6) per layout and bake path; `docs/dev/Scripts/chord_table_sheet.py <dir>` makes the contact
+sheet (R red, G green, log scale; R / row total per row). Every GPU bake is within one half step of the CPU bake at the
+peak (0.051%).
+
+**Lights around the camera only** (the user's idea): draw the expensive layout only for lights whose volume holds the
+camera (the inside pass). It needs a second table per profile in the other layout (2x table memory and bakes) and a
+keyword declared in the inside pass only (like `_FULUMA_NEAR_FADE`). But the rings need only a visible chord holding
+just the outer part of a ray that passes near the lamp, and an outside camera gets one too where a surface inside the
+light, between the camera and the lamp, cuts the chord (scratch `wall_cut.py`: entry to a surface at 0.2 / 0.5 / 0.8 of
+the range before the lamp, rays within 0.3 of it, worst relative error):
+
+| Rows, g | Angle | Asinh | Log | Sqrt |
+|---|---|---|---|---|
+| 32, g 0 / 0.8 | 491% / 475% | 11.2% / 11.1% | 34.8% / 34.8% | 9.0% / 7.7% |
+| 128, g 0 / 0.8 | 91% / 91% | 0.78% / 0.77% | 2.3% / 2.3% | 0.60% / 0.53% |
+
+So the angle columns would keep rings on geometry inside outside lights; a chord layout for every light avoids both.
+Sqrt is cheaper than the angle columns and the most accurate in both cases; its one weak spot is the peak of rays very
+close to a Point lamp glare (random chords 0.7% of the brightest ray, the others 0.1%).
 
 ### Not done / open
 

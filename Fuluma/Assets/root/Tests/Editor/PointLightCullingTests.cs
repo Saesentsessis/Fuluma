@@ -303,22 +303,22 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				var seen = new int[ClipClassJob.ClassCount];
 				var seenPerPool = new int[2];
 
-				void Check(LightTransformMode pool, RangeInt range, ClipClassCounts clipClasses, string name)
+				void Check(LightTransformMode pool, RangeInt range, PointLightClassCounts counts, string name)
 				{
 					var classes = pool == LightTransformMode.Static ? staticClasses : dynamicClasses;
-					Assert.LessOrEqual(clipClasses.Stored, range.length, name);
+					Assert.AreEqual(range.length, counts.Before(PointLightClassJob.ClassCount), name);
 
 					var indices = _culler.GetIndices(range);
 					for (var i = 0; i < indices.Length; i++)
 					{
-						// The class whose run holds position i (past every stored run: general).
-						var expected = 0;
-						for (var run = clipClasses[0]; expected < ClipClassJob.General && i >= run; run += clipClasses[expected])
-							expected++;
+						// The class whose run holds position i; no colored profiles, so every light is monochrome.
+						var key = 0;
+						while (i >= counts.Before(key + 1))
+							key++;
 
-						Assert.AreEqual(expected, classes[(int)indices[i]],
-							$"{pool} {name}: light {indices[i]} at {i} of {indices.Length} ({clipClasses}).");
-						seen[expected]++;
+						Assert.AreEqual(PointLightClassJob.Key(classes[(int)indices[i]], false), key,
+							$"{pool} {name}: light {indices[i]} at {i} of {indices.Length} ({counts}).");
+						seen[key / PointLightClassJob.ColorCount]++;
 						seenPerPool[(int)pool]++;
 					}
 				}
@@ -354,12 +354,12 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 					Assert.Greater(_culler.InsideDraw(LightTransformMode.Static).length, 0, "Some lights should use the inside pass.");
 				}
 
-				// Without the partition: no classes (every light counts as having several boxes).
+				// Without the partition: every light in the default class (here without boxes, monochrome).
 				_culler.Schedule(_store, camera, _store.StaticPointLightCount, _store.DynamicPointLightCount);
 				_culler.Complete(maxLights);
 				Assert.IsFalse(_culler.PartitionedByClipClass);
-				_culler.OutsideDraw(LightTransformMode.Static, 0, out var none);
-				Assert.AreEqual(0, none.Stored);
+				var unordered = _culler.OutsideDraw(LightTransformMode.Static, 0, out var none);
+				Assert.AreEqual(unordered.length, none[0]);
 			}
 			finally
 			{

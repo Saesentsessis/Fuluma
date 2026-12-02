@@ -46,7 +46,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			bool forceGeneralClipVariant = false, float range = 4f, float totalTolerance = 0.01f, int msaaSamples = 1,
 			int lookupRows = PointLightChordTable.Rows,
 			LookupTableBaking lookupBaking = LookupTableBaking.PreferGPUCompute, LightProfile[] profiles = null,
-			ushort lightProfile = 0, double? expectedAnisotropy = null, bool recreatePasses = false)
+			ushort lightProfile = 0, double? expectedAnisotropy = null, bool recreatePasses = false,
+			PointLightLookupAccuracy accuracy = PointLightLookupAccuracy.SqrtChordColumns)
 		{
 			using var scene = new RenderScene(msaaSamples, Size);
 			if (orthographicSize > 0f)
@@ -60,6 +61,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var phase = anisotropy > 0f ? ScatteringPhase.HenyeyGreenstein : ScatteringPhase.Isotropic;
 			scene.UseScattering(phase, anisotropy, falloff, glare);
 			scene.UsePointLightLookupTable(lookupRows, lookupBaking);
+			scene.UsePointLightLookupAccuracy(accuracy);
 			if (profiles != null)
 				scene.UsePointLightProfiles(profiles);
 			if (recreatePasses)
@@ -150,6 +152,44 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.Less(worst, tolerance, $"Worst pixel {worstPixel}");
 			Assert.Less(totalError, totalTolerance, "Total glow of the compared pixels.");
 			Assert.AreEqual(0, glow.BadPixelCount, "NaN, infinite or negative pixels.");
+		}
+
+		/// <summary>
+		/// A camera inside the light, far from the lamp, looking away from it: only the outer part of each ray is in front of
+		/// the camera, which the table's columns must resolve along rays passing close to the lamp. The angle columns (Fast)
+		/// leave those to two or three texels and draw rings around the direction straight away from the lamp (90% off at
+		/// 128 rows with the camera at 0.8 of the range); the chord columns (Accurate) follow every row's chord.
+		/// </summary>
+		[TestCase(PointLightLookupAccuracy.AccurateChordColumns, 0.8f, 0f, 0.035f)]
+		[TestCase(PointLightLookupAccuracy.AccurateChordColumns, 0.8f, 0.8f, 0.035f)]
+		[TestCase(PointLightLookupAccuracy.AccurateChordColumns, 0.5f, 0f, 0.01f)]
+		[TestCase(PointLightLookupAccuracy.LogChordColumns, 0.8f, 0f, 0.035f)]
+		[TestCase(PointLightLookupAccuracy.LogChordColumns, 0.8f, 0.8f, 0.035f)]
+		[TestCase(PointLightLookupAccuracy.LogChordColumns, 0.5f, 0f, 0.01f)]
+		[TestCase(PointLightLookupAccuracy.SqrtChordColumns, 0.8f, 0f, 0.035f)]
+		[TestCase(PointLightLookupAccuracy.SqrtChordColumns, 0.8f, 0.8f, 0.035f)]
+		[TestCase(PointLightLookupAccuracy.SqrtChordColumns, 0.5f, 0f, 0.01f)]
+		public void Render_ChordColumns_CameraInsideLookingAway_MatchesBruteForce(PointLightLookupAccuracy layout,
+			float cameraFraction, float anisotropy, float tolerance)
+		{
+			const float range = 4f;
+			CompareWithBruteForce(new Vector3(0f, 0f, -cameraFraction * range), tolerance, anisotropy: anisotropy, range: range,
+				totalTolerance: 0.01f, accuracy: layout);
+		}
+
+		/// <summary>
+		/// Every column layout elsewhere: a light in front of the camera, isotropic and forward scattering, each baking type,
+		/// within the default cases' tolerances.
+		/// </summary>
+		[Test]
+		public void Render_EveryLayout_MatchesBruteForce(
+			[Values(PointLightLookupAccuracy.FastAngleColumns, PointLightLookupAccuracy.AccurateChordColumns,
+				PointLightLookupAccuracy.LogChordColumns, PointLightLookupAccuracy.SqrtChordColumns)] PointLightLookupAccuracy layout,
+			[Values(0f, 0.8f)] float anisotropy,
+			[Values(LookupTableBaking.CPU, LookupTableBaking.PreferGPUCompute, LookupTableBaking.GPURaster)] LookupTableBaking baking)
+		{
+			CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), anisotropy > 0f ? 0.03f : 0.01f, anisotropy: anisotropy,
+				lookupBaking: baking, totalTolerance: 0.01f, accuracy: layout);
 		}
 
 		/// <summary>
@@ -397,8 +437,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		}
 
 		// The resolution is one number, rows; the table is twice as wide (also for odd and tiny sizes). The finer, the closer to
-		// the brute force; accuracy by size: docs/dev/LookupTextures.md.
-		[TestCase(16, 0.15f)]
+		// the brute force; accuracy by size: docs/dev/LookupTextures.md. 16 rows with the sqrt columns: 15.4% at a ray passing
+		// near the lamp (the angle columns were inside 15%).
+		[TestCase(16, 0.2f)]
 		[TestCase(50, 0.03f)]
 		[TestCase(64, 0.03f)]
 		[TestCase(256, 0.02f)]
@@ -660,7 +701,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		[TestCase(LookupTableBaking.CPU)]
 		public void Render_LookupTable_RawTableProfile_MatchesBruteForce(LookupTableBaking baking)
 		{
-			var raw = PointLightChordTable.Create(ChordTableReference.Model(0.6f), 256);
+			var raw = PointLightChordTable.Create(ChordTableReference.Model(0.6f, columns: RenderScene.LookupAccuracy), 256);
 			var profile = Profile(LightProfileSource.RawTable, 0f, raw);
 			try
 			{
@@ -672,6 +713,86 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				Object.DestroyImmediate(profile);
 				Object.DestroyImmediate(raw);
 			}
+		}
+
+		// The CPU bake reads a raw table straight from its pixel data (a Burst job, no managed pixel array) in every float
+		// layout it supports: one, two (the table's own RG16F, above) or four channels, 32 or 16-bit.
+		[TestCase(UnityEngine.Experimental.Rendering.GraphicsFormat.R32_SFloat)]
+		[TestCase(UnityEngine.Experimental.Rendering.GraphicsFormat.R16_SFloat)]
+		[TestCase(UnityEngine.Experimental.Rendering.GraphicsFormat.R32G32B32A32_SFloat)]
+		public void Render_LookupTable_RawTableFormats_CpuBake_MatchBruteForce(UnityEngine.Experimental.Rendering.GraphicsFormat format)
+		{
+			var source = PointLightChordTable.Create(ChordTableReference.Model(0.6f, columns: RenderScene.LookupAccuracy), 128);
+			var raw = RawTableIn(source, format);
+			var profile = Profile(LightProfileSource.RawTable, 0f, raw);
+			try
+			{
+				CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.03f, lookupBaking: LookupTableBaking.CPU,
+					profiles: new[] { profile }, lightProfile: 1, expectedAnisotropy: 0.6, totalTolerance: 0.03f);
+			}
+			finally
+			{
+				Object.DestroyImmediate(profile);
+				Object.DestroyImmediate(raw);
+				Object.DestroyImmediate(source);
+			}
+		}
+
+		// A raw table the CPU can't read (a packed 3-byte format here) is reported once, and the slice bakes the profile's
+		// model instead (isotropic here).
+		[Test]
+		public void Render_LookupTable_RawTableUnsupportedFormat_CpuBake_FallsBackToTheModel()
+		{
+			var raw = new Texture2D(16, 8, TextureFormat.RGB24, false, true);
+			var profile = Profile(LightProfileSource.RawTable, 0f, raw);
+			try
+			{
+				LogAssert.Expect(LogType.Warning, new System.Text.RegularExpressions.Regex("can't be read on the CPU"));
+				CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.01f, lookupBaking: LookupTableBaking.CPU,
+					profiles: new[] { profile }, lightProfile: 1, expectedAnisotropy: 0.0, totalTolerance: 0.01f);
+			}
+			finally
+			{
+				Object.DestroyImmediate(profile);
+				Object.DestroyImmediate(raw);
+			}
+		}
+
+		/// <summary>
+		/// <paramref name="source"/>'s red channel (a table from <see cref="PointLightChordTable.Create"/>) in a readable
+		/// texture of <paramref name="format"/> (the other channels zero).
+		/// </summary>
+		private static Texture2D RawTableIn(Texture2D source, UnityEngine.Experimental.Rendering.GraphicsFormat format)
+		{
+			var texels = source.GetPixelData<Unity.Mathematics.half2>(0);
+			var raw = new Texture2D(source.width, source.height, format, UnityEngine.Experimental.Rendering.TextureCreationFlags.None);
+			switch (format)
+			{
+				case UnityEngine.Experimental.Rendering.GraphicsFormat.R32_SFloat:
+				{
+					var data = raw.GetPixelData<float>(0);
+					for (var i = 0; i < texels.Length; i++)
+						data[i] = texels[i].x;
+					break;
+				}
+				case UnityEngine.Experimental.Rendering.GraphicsFormat.R16_SFloat:
+				{
+					var data = raw.GetPixelData<Unity.Mathematics.half>(0);
+					for (var i = 0; i < texels.Length; i++)
+						data[i] = texels[i].x;
+					break;
+				}
+				default:
+				{
+					var data = raw.GetPixelData<float4>(0);
+					for (var i = 0; i < texels.Length; i++)
+						data[i] = new float4(texels[i].x, 0f, 0f, 0f);
+					break;
+				}
+			}
+
+			raw.Apply(false, false);
+			return raw;
 		}
 
 		// Editing a profile rebakes its slice by the next frame: the picture follows the new anisotropy.

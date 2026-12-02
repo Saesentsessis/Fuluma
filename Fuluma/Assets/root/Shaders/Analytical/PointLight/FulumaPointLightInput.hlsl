@@ -51,10 +51,27 @@ uint FulumaPointSliceOfProfile(uint profile)
 }
 
 // The chord table array Q(h, phi), one slice per light profile (PointLightChordTable.cs, PointLightChordTableHolder.cs):
-// rows = sqrt(h / range), columns = tan(phi / 2), any size (addressed through _FulumaPointChordScale). Bilinear and
+// rows = sqrt(h / range), columns by the angle at the lamp or per row along its chord (PointLightChordTable.ColumnToU), any size (addressed through _FulumaPointChordScale). Bilinear and
 // clamped by the texture's own sampler state.
 TEXTURE2D_ARRAY(_FulumaPointChordTable);
 SAMPLER(sampler_FulumaPointChordTable);
+
+#if defined(_FULUMA_2COLOR_GRADIENT_PROFILE)
+// Two-color gradient profiles: the gradient table array (the chord integral with the profile's Blend weight inside it, one
+// slice per colored profile; same layout, sampled with the chord table's sampler) and, per profile index, the core color
+// with the gradient slice (row 0: rgb, a; -1: none) and the edge color (row 1), linear (PointLightChordTableHolder.cs,
+// FulumaPointLightRenderPass.UploadProfileColors).
+TEXTURE2D_ARRAY(_FulumaPointGradientTable);
+Texture2D<float4> _FulumaPointProfileColors;
+
+// A light's core color and gradient slice (w), and its edge color, by profile index (an index past the list reads 0's).
+void FulumaPointProfileColors(uint profile, out float4 coreSlice, out float3 edge)
+{
+    profile = profile < (uint)_FulumaPointProfileCount ? profile : 0u;
+    coreSlice = _FulumaPointProfileColors.Load(int3(profile, 0, 0));
+    edge = _FulumaPointProfileColors.Load(int3(profile, 1, 0)).rgb;
+}
+#endif
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Decoded light

@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using Saesentsessis.Fuluma.Editor.Core;
+using Saesentsessis.Fuluma.Rendering.Lookup;
 using Saesentsessis.Fuluma.Rendering.Proxy;
 using Saesentsessis.Fuluma.Rendering.URP;
 using Saesentsessis.Shaders.Stripping;
@@ -76,7 +77,31 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			pattern = schema.WithValue(pattern, FulumaShaderKeywords.LampGlare, feature.LampGlare == LampGlare.Point ? 1 : 0);
 			pattern = schema.WithValues(pattern, FulumaShaderKeywords.GpuBufferType,
 				KeywordValues(ReachableVariants(feature, context)));
+
+			// The colored variants only when one of the feature's profiles is set to a two-color gradient (a profile colored
+			// only at runtime needs Custom stripping).
+			if (UsesTwoColorGradient(feature) == false)
+				pattern = schema.WithValue(pattern, FulumaShaderKeywords.PointLightProfileColor, 0);
+
+			// One column layout per feature (a runtime change of the setting needs Custom stripping).
+			pattern = schema.WithValue(pattern, FulumaShaderKeywords.PointLightLookupAccuracy,
+				(int)feature.PointLightLookupAccuracy);
+
 			return pattern;
+		}
+
+		/// <summary>
+		/// Whether one of <paramref name="feature"/>'s point light profiles is set to a two-color gradient.
+		/// </summary>
+		internal static bool UsesTwoColorGradient(FulumaRenderFeature feature)
+		{
+			foreach (var profile in feature.PointLightProfiles)
+			{
+				if (profile != null && profile.ColorMode == LightProfileColorMode.TwoColorGradient)
+					return true;
+			}
+
+			return false;
 		}
 
 		/// <summary>

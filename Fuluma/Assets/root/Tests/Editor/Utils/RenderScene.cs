@@ -24,6 +24,12 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 	/// </summary>
 	internal sealed class RenderScene : IDisposable
 	{
+		/// <summary>
+		/// The point light table's column layout every scene starts with (the feature's default); raw tables a test authors
+		/// must use it.
+		/// </summary>
+		public const PointLightLookupAccuracy LookupAccuracy = PointLightLookupAccuracy.SqrtChordColumns;
+
 		public static SpotLightData DefaultTestLight()
 		{
 			var data = SpotLightData.Default;
@@ -86,6 +92,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		private bool _pointProfilesReplaced;
 		private LightProfile[] _previousPointProfiles;
 		private LookupTableBaking _previousPointLookupBaking;
+		private bool _pointLookupAccuracyReplaced;
+		private PointLightLookupAccuracy _previousPointLookupAccuracy;
 		private bool _profileSlotsReplaced;
 		private float _previousReleaseDelay;
 		private LookupTableStrategy _previousStrategy;
@@ -171,6 +179,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 
 			// The default cone intersection, whatever the renderer asset says (tests opt in to the wide-cone variant).
 			UseWideConePrecision(false);
+
+			// The default point light table columns, whatever the renderer asset says (tests opt in to the other layouts).
+			UsePointLightLookupAccuracy(LookupAccuracy);
 
 			_previousIntensity = Feature.LightIntensity;
 			Feature.LightIntensity = 1f;
@@ -337,6 +348,21 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		/// <summary>
 		/// The feature's point light chord lookup table size and baking until <see cref="Dispose"/>.
 		/// </summary>
+		/// <summary>
+		/// The point light lookup table's column layout for this scene (restored on Dispose).
+		/// </summary>
+		public void UsePointLightLookupAccuracy(PointLightLookupAccuracy accuracy)
+		{
+			if (_pointLookupAccuracyReplaced == false)
+			{
+				_previousPointLookupAccuracy = Feature.PointLightLookupAccuracy;
+				_pointLookupAccuracyReplaced = true;
+			}
+
+			if (Feature.PointLightLookupAccuracy != accuracy)
+				Feature.PointLightLookupAccuracy = accuracy;
+		}
+
 		public void UsePointLightLookupTable(int rows = PointLightChordTable.Rows, LookupTableBaking baking = LookupTableBaking.PreferGPUCompute)
 		{
 			if (_pointLookupReplaced == false)
@@ -656,6 +682,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 				Feature.PointLightLookupRows = _previousPointLookupRows;
 				Feature.PointLightLookupBaking = _previousPointLookupBaking;
 			}
+
+			if (_pointLookupAccuracyReplaced && Feature.PointLightLookupAccuracy != _previousPointLookupAccuracy)
+				Feature.PointLightLookupAccuracy = _previousPointLookupAccuracy;
 
 			if (_scaleReplaced)
 				Feature.LightBufferScale = _previousScale;

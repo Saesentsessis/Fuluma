@@ -1226,7 +1226,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				var maxLights = big ? MaxLights : 150;
 
 				var text = new System.Text.StringBuilder();
-				void Bucket(string name, NativeArray<uint> indices, ClipClassCounts classes)
+				void Bucket<TClasses>(string name, NativeArray<uint> indices, TClasses classes)
 				{
 					var sorted = indices.ToArray();
 					System.Array.Sort(sorted);

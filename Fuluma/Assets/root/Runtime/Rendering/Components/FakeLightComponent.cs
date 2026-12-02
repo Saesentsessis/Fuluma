@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using Saesentsessis.Fuluma.Core;
 using Saesentsessis.Fuluma.Core.Lifecycle;
 using UnityEngine;
@@ -37,11 +36,24 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 		private LightStore _registeredStore;
 		private LightHandle _handle = LightHandle.Null;
 
+		[NonSerialized] private int _lifecycleSlot;
+
 		/// <summary>
-		/// Boxes whose <see cref="FakeLightClipBox.RegistrationChanged"/> this light listens to; created when the first box
-		/// is subscribed to, so lights without clip boxes allocate nothing for it.
+		/// Per slot: the box this light is a user of (<see cref="FakeLightClipBox.AddUser"/>; a box in several slots is
+		/// subscribed once, at its first slot) and the light's index in that box's user list. Fixed fields: there are
+		/// exactly <see cref="ClipBoxSlots.Count"/> slots.
 		/// </summary>
-		private List<FakeLightClipBox> _subscribedBoxes;
+		private ClipBoxSubscription _subscription0;
+		private ClipBoxSubscription _subscription1;
+		private ClipBoxSubscription _subscription2;
+		private ClipBoxSubscription _subscription3;
+
+		/// <summary>
+		/// <see cref="ClipBoxUsers"/> ID + 1 while the light uses any box (0: none), and its version.
+		/// </summary>
+		[NonSerialized] private int _clipBoxUserId;
+
+		[NonSerialized] private int _clipBoxUserVersion;
 
 		/// <summary>
 		/// Store to register in. <see cref="LightStore.Default"/> is used when null.
@@ -132,6 +144,12 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 		}
 
 		void ILightStoreClient.RestoreRegistration() => RefreshRegistration();
+
+		int ILightStoreClient.LifecycleSlot
+		{
+			get => _lifecycleSlot;
+			set => _lifecycleSlot = value;
+		}
 
 		/// <summary>
 		/// The store and handle of the current registration, if the light is in a store.
@@ -254,7 +272,7 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 
 			_registeredStore = store;
 			_handle = Register(store, DesiredMode);
-			ApplyClipBoxes();
+			ApplyClipBoxes(freshRegistration: true);
 			return true;
 		}
 
@@ -262,58 +280,137 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 		/// Pushes the boxes of <see cref="ClipBoxes"/> that are registered in the light's store; the others are skipped
 		/// until they register (see <see cref="OnClipBoxRegistrationChanged"/>).
 		/// </summary>
-		private void ApplyClipBoxes()
+		/// <remarks>
+		/// Reads the subscriptions, not the slots: <see cref="SubscribeToClipBoxes"/> already checked each slot's box
+		/// once (Unity's null check is a native call; in the Editor even an empty serialized slot can hold a "fake null"
+		/// object that takes it), and kept each box once, at its first slot, as the store would. A box destroyed since
+		/// then has unregistered, so its <see cref="FakeLightClipBox.TryGetRegistration"/> fails without touching it.
+		/// </remarks>
+		/// <param name="freshRegistration">The light was just added: its references are already empty, so a light without
+		/// boxes has nothing to set.</param>
+		private void ApplyClipBoxes(bool freshRegistration = false)
 		{
+			if (freshRegistration && HasClipBoxSubscriptions() == false)
+				return;
+
 			if (IsRegistered() == false)
 				return;
 
-			WarnAboutClipBoxesInOtherStores();
-			_registeredStore.SetClipBoxes(_handle, clipBoxes);
-		}
-
-		private void WarnAboutClipBoxesInOtherStores()
-		{
-			for (var i = 0; i < ClipBoxSlots.Count; i++)
+			Span<ClipBoxReference> references = stackalloc ClipBoxReference[ClipBoxSlots.Count];
+			var count = 0;
+			for (var slot = 0; slot < ClipBoxSlots.Count; slot++)
 			{
-				var box = clipBoxes[i].Box;
-				if (box != null && box.TryGetRegistration(out var boxStore, out _) && boxStore != _registeredStore)
+				var box = SubscriptionAt(slot).Box;
+				if (ReferenceEquals(box, null) || box.TryGetRegistration(out var boxStore, out var boxHandle) == false)
+					continue;
+
+				if (ReferenceEquals(boxStore, _registeredStore))
+				{
+					references[count++] = new ClipBoxReference(boxHandle, clipBoxes[slot].Role);
+				}
+				else
 				{
 					Debug.LogWarning(Utils.StringUtils.PrependFulumaPrefix(
 						$"'{name}' uses clip box '{box.name}' from another light store; it is ignored."), this);
 				}
 			}
+
+			if (freshRegistration && count == 0)
+				return;
+
+			_registeredStore.SetClipBoxes(_handle, references[..count]);
 		}
 
-		private void OnClipBoxRegistrationChanged(FakeLightClipBox box) => ApplyClipBoxes();
+		private bool HasClipBoxSubscriptions()
+			=> ReferenceEquals(_subscription0.Box, null) == false || ReferenceEquals(_subscription1.Box, null) == false ||
+			   ReferenceEquals(_subscription2.Box, null) == false || ReferenceEquals(_subscription3.Box, null) == false;
 
+		/// <summary>
+		/// A box this light uses was added to, removed from or re-added to a store.
+		/// </summary>
+		internal void OnClipBoxRegistrationChanged() => ApplyClipBoxes();
+
+		/// <summary>
+		/// A box's user list moved this light's entry for <paramref name="slot"/> to <paramref name="index"/>.
+		/// </summary>
+		internal void MoveClipBoxSubscription(int slot, int index) => SubscriptionAt(slot).Index = index;
+
+		/// <summary>
+		/// Becomes a user of every box in the slots (once per box), after leaving the previous ones: O(1) per box.
+		/// </summary>
 		private void SubscribeToClipBoxes()
 		{
 			UnsubscribeFromClipBoxes();
 
-			for (var i = 0; i < ClipBoxSlots.Count; i++)
+			for (var slot = 0; slot < ClipBoxSlots.Count; slot++)
 			{
-				var box = clipBoxes[i].Box;
-				if (box == null || (_subscribedBoxes != null && _subscribedBoxes.Contains(box)))
+				var box = clipBoxes[slot].Box;
+				if (box == null || IsSubscribedBefore(box, slot))
 					continue;
 
-				box.RegistrationChanged += OnClipBoxRegistrationChanged;
-				_subscribedBoxes ??= new List<FakeLightClipBox>(ClipBoxSlots.Count);
-				_subscribedBoxes.Add(box);
+				if (_clipBoxUserId == 0)
+					_clipBoxUserId = ClipBoxUsers.AddLight(this, out _clipBoxUserVersion) + 1;
+
+				ref var subscription = ref SubscriptionAt(slot);
+				subscription.Box = box;
+				subscription.Index = box.AddUser(ClipBoxUsers.Entry(_clipBoxUserId - 1, slot));
 			}
 		}
 
 		private void UnsubscribeFromClipBoxes()
 		{
-			if (_subscribedBoxes == null)
-				return;
-
-			foreach (var box in _subscribedBoxes)
+			for (var slot = 0; slot < ClipBoxSlots.Count; slot++)
 			{
-				if (box != null)
-					box.RegistrationChanged -= OnClipBoxRegistrationChanged;
+				ref var subscription = ref SubscriptionAt(slot);
+				if (ReferenceEquals(subscription.Box, null))
+					continue;
+
+				// A destroyed box returned its user list.
+				if (subscription.Box != null)
+					subscription.Box.RemoveUser(subscription.Index);
+
+				subscription = default;
 			}
 
-			_subscribedBoxes.Clear();
+			if (_clipBoxUserId != 0)
+			{
+				ClipBoxUsers.RemoveLight(_clipBoxUserId - 1, _clipBoxUserVersion);
+				_clipBoxUserId = 0;
+			}
+		}
+
+		/// <summary>
+		/// Whether an earlier slot already subscribed to <paramref name="box"/>.
+		/// </summary>
+		private bool IsSubscribedBefore(FakeLightClipBox box, int slot)
+		{
+			for (var earlier = 0; earlier < slot; earlier++)
+			{
+				if (ReferenceEquals(SubscriptionAt(earlier).Box, box))
+					return true;
+			}
+
+			return false;
+		}
+
+		private ref ClipBoxSubscription SubscriptionAt(int slot)
+		{
+			switch (slot)
+			{
+				case 0: return ref _subscription0;
+				case 1: return ref _subscription1;
+				case 2: return ref _subscription2;
+				default: return ref _subscription3;
+			}
+		}
+
+		/// <summary>
+		/// A light's membership in one box's user list.
+		/// </summary>
+		private struct ClipBoxSubscription
+		{
+			public FakeLightClipBox Box;
+			public int Index;
 		}
 
 		private void Unregister()

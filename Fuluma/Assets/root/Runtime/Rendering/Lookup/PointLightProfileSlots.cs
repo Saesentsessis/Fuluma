@@ -20,6 +20,11 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 	/// allocator's dense side walks only the occupied slices. Shrinking the array packs the IDs to 0..n-1 (a new
 	/// allocator); the table holder copies the moved slices. Native memory, owned by the point light pass
 	/// (<see cref="Dispose"/>).
+	/// <para>
+	/// In gradient mode (<see cref="Gradient"/>) the same bookkeeping serves the gradient table array: only profiles some
+	/// light uses that draw with a two-color gradient (<see cref="LightProfile.HasTwoColorGradient"/>) get a slice, and the
+	/// Scattering settings never do.
+	/// </para>
 	/// </remarks>
 	internal struct PointLightProfileSlots : IDisposable
 	{
@@ -43,10 +48,13 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		private AllocatorManager.AllocatorHandle _allocator;
 		private int _capacity;
 		private int _update;
+		private bool _gradient;
 
-		public PointLightProfileSlots(AllocatorManager.AllocatorHandle allocator)
+		/// <param name="gradient">Slots of the gradient table array (<see cref="Gradient"/>).</param>
+		public PointLightProfileSlots(AllocatorManager.AllocatorHandle allocator, bool gradient = false)
 		{
 			_allocator = allocator;
+			_gradient = gradient;
 			_ids = new UnsafeSlotAllocator(4, allocator);
 			_slots = new NativeList<Slot>(4, allocator);
 			_byKey = new NativeHashMap<UnityObjectId, int>(4, allocator);
@@ -56,6 +64,11 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		}
 
 		public readonly bool IsCreated => _slots.IsCreated;
+
+		/// <summary>
+		/// Slots of the gradient table array: only profiles drawn with a two-color gradient.
+		/// </summary>
+		public readonly bool Gradient => _gradient;
 
 		/// <summary>
 		/// Slices the array has (occupied or free): the length <see cref="Describe"/> fills.
@@ -104,7 +117,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			var range = store != null ? store.PointLightProfileRange : 0;
 			for (var profile = 0; profile < range; profile++)
 			{
-				if (store.IsPointLightProfileUsed(profile) == false)
+				if (store.IsPointLightProfileUsed(profile) == false || (_gradient && IsGradientProfile(profiles, profile) == false))
 					continue;
 
 				var key = KeyOf(profiles, profile);
@@ -150,13 +163,37 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 				}
 
 				var profile = FindProfile(profiles, key);
-				if (profile == null)
+				if (profile == null || (_gradient && profile.HasTwoColorGradient == false))
 					continue;
 
-				slices[slice] = new PointLightChordSlice(new PointLightChordModel(profile.Anisotropy, scattering.Falloff, scattering.Glare),
-					profile);
+				slices[slice] = new PointLightChordSlice(
+					new PointLightChordModel(profile.Anisotropy, scattering.Falloff, scattering.Glare, scattering.Columns), profile,
+					_gradient);
 				used[slice] = true;
 			}
+		}
+
+		/// <summary>
+		/// The slice profile index <paramref name="profile"/> has, if any (in gradient mode, only a profile drawn with its
+		/// gradient has one).
+		/// </summary>
+		public readonly bool TryGetSlice(LightProfile[] profiles, int profile, out int slice)
+		{
+			slice = -1;
+			if (_byKey.IsCreated == false || (_gradient && IsGradientProfile(profiles, profile) == false))
+				return false;
+
+			return _byKey.TryGetValue(KeyOf(profiles, profile), out slice);
+		}
+
+		/// <summary>
+		/// Whether profile index <paramref name="profile"/> is a list entry drawn with a two-color gradient.
+		/// </summary>
+		internal static bool IsGradientProfile(LightProfile[] profiles, int profile)
+		{
+			var entry = profile - 1;
+			return entry >= 0 && profiles != null && entry < profiles.Length && profiles[entry] != null &&
+			       profiles[entry].HasTwoColorGradient;
 		}
 
 		/// <summary>

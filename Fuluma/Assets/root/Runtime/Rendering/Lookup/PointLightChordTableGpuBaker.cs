@@ -107,7 +107,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		{
 			var kernel = shader.FindKernel(KernelName);
 			commands.SetComputeVectorParam(shader, ModelId, ModelVector(model, useCurve));
-			commands.SetComputeVectorParam(shader, SizeId, SizeVector(table.height, slice));
+			commands.SetComputeVectorParam(shader, SizeId, SizeVector(table.height, slice, model.Columns));
 			commands.SetComputeTextureParam(shader, kernel, OutputId, table);
 			commands.SetComputeTextureParam(shader, kernel, CurvesId, curves);
 			commands.DispatchCompute(shader, kernel, table.height, 1, 1);
@@ -154,7 +154,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		{
 			var kernel = shader.FindKernel(KernelName);
 			commands.SetComputeVectorParam(shader, ModelId, ModelVector(model, useCurve));
-			commands.SetComputeVectorParam(shader, SizeId, SizeVector(rows, slice));
+			commands.SetComputeVectorParam(shader, SizeId, SizeVector(rows, slice, model.Columns));
 			commands.SetComputeTextureParam(shader, kernel, OutputId, table);
 			commands.SetComputeTextureParam(shader, kernel, CurvesId, curves);
 			commands.DispatchCompute(shader, kernel, rows, 1, 1);
@@ -197,19 +197,23 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			Texture curves, bool useCurve)
 		{
 			properties.SetVector(ModelId, ModelVector(model, useCurve));
-			properties.SetVector(SizeId, SizeVector(rows, slice));
+			properties.SetVector(SizeId, SizeVector(rows, slice, model.Columns));
 			properties.SetTexture(CurvesId, curves);
 		}
 
 		private static void SetResampleProperties(MaterialPropertyBlock properties, int rows, int slice, Texture raw)
 		{
-			properties.SetVector(SizeId, SizeVector(rows, slice));
+			properties.SetVector(SizeId, SizeVector(rows, slice, PointLightLookupAccuracy.FastAngleColumns));
 			properties.SetTexture(RawId, raw);
 		}
 
 		private static Vector4 ModelVector(in PointLightChordModel model, bool useCurve)
 			=> new(model.Anisotropy, model.UnityFalloff ? 1f : 0f, model.PointLamp ? 1f : 0f, useCurve ? 1f : 0f);
 
-		private static Vector4 SizeVector(int rows, int slice) => new(rows, PointLightChordTable.ColumnsFor(rows), slice, 0f);
+		/// <summary>
+		/// Rows, columns, the slice, and the column layout (<see cref="PointLightChordModel.Columns"/> as its value).
+		/// </summary>
+		private static Vector4 SizeVector(int rows, int slice, PointLightLookupAccuracy columns)
+			=> new(rows, PointLightChordTable.ColumnsFor(rows), slice, (float)columns);
 	}
 }

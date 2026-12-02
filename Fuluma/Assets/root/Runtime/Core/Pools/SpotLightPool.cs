@@ -91,10 +91,19 @@ namespace Saesentsessis.Fuluma.Core.Pools
 		public readonly int Capacity => Allocator.IsCreated ? Allocator.Capacity : 0;
 
 		/// <summary>
-		/// Appends a light, without clip boxes.
+		/// Appends a light, without clip boxes (as native code: <see cref="PoolKernels.AddSpotLight"/>).
 		/// </summary>
 		/// <returns>Dense index of the new light.</returns>
 		public int Add(in Placement placement, in SpotLightData light, out StableIndexHandle slot)
+		{
+			PoolKernels.AddSpotLight(ref this, placement, light, out slot, out var denseIndex);
+			return denseIndex;
+		}
+
+		/// <summary>
+		/// <see cref="Add"/>'s body, run by its Burst kernel.
+		/// </summary>
+		internal int AddInPlace(in Placement placement, in SpotLightData light, out StableIndexHandle slot)
 		{
 			// Allocate returns the sparse ID; the new light always takes the next dense index.
 			var denseIndex = Allocator.Length;
@@ -119,10 +128,19 @@ namespace Saesentsessis.Fuluma.Core.Pools
 			=> TryGetDenseIndex(Allocator, slot, out denseIndex);
 
 		/// <summary>
-		/// Removes a light by swapping the last one into its place.
+		/// Removes a light by swapping the last one into its place (as native code: <see cref="PoolKernels.RemoveSpotLight"/>).
 		/// </summary>
 		/// <param name="removedDense">Dense index that was vacated and refilled by the last light.</param>
 		public bool Remove(in StableIndexHandle slot, out int removedDense)
+		{
+			PoolKernels.RemoveSpotLight(ref this, slot, out removedDense, out var removed);
+			return removed != 0;
+		}
+
+		/// <summary>
+		/// <see cref="Remove"/>'s body, run by its Burst kernel.
+		/// </summary>
+		internal bool RemoveInPlace(in StableIndexHandle slot, out int removedDense)
 		{
 			removedDense = -1;
 

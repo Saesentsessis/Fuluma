@@ -109,6 +109,15 @@ namespace Saesentsessis.Fuluma.Core.Pools
 		/// <returns>Dense index of the new light.</returns>
 		public int Add(float3 position, in PointLightData light, out StableIndexHandle slot)
 		{
+			PoolKernels.AddPointLight(ref this, position, light, out slot, out var denseIndex);
+			return denseIndex;
+		}
+
+		/// <summary>
+		/// <see cref="Add"/>'s body, run by its Burst kernel (<see cref="PoolKernels.AddPointLight"/>).
+		/// </summary>
+		internal int AddInPlace(float3 position, in PointLightData light, out StableIndexHandle slot)
+		{
 			// Allocate returns the sparse ID; the new light always takes the next dense index.
 			var denseIndex = Allocator.Length;
 			var id = Allocator.Allocate(out var version);
@@ -136,6 +145,15 @@ namespace Saesentsessis.Fuluma.Core.Pools
 		/// </summary>
 		/// <param name="removedDense">Dense index that was vacated and refilled by the last light.</param>
 		public bool Remove(in StableIndexHandle slot, out int removedDense)
+		{
+			PoolKernels.RemovePointLight(ref this, slot, out removedDense, out var removed);
+			return removed != 0;
+		}
+
+		/// <summary>
+		/// <see cref="Remove"/>'s body, run by its Burst kernel (<see cref="PoolKernels.RemovePointLight"/>).
+		/// </summary>
+		internal bool RemoveInPlace(in StableIndexHandle slot, out int removedDense)
 		{
 			removedDense = -1;
 

@@ -38,8 +38,10 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		/// <summary>
 		/// The bake's light model from the tests' flags.
 		/// </summary>
-		public static PointLightChordModel Model(float anisotropy, bool unityFalloff = false, bool pointLamp = false)
-			=> new(anisotropy, unityFalloff ? DistanceFalloff.Unity : DistanceFalloff.RangeScaled, pointLamp ? LampGlare.Point : LampGlare.None);
+		public static PointLightChordModel Model(float anisotropy, bool unityFalloff = false, bool pointLamp = false,
+			PointLightLookupAccuracy columns = PointLightLookupAccuracy.FastAngleColumns)
+			=> new(anisotropy, unityFalloff ? DistanceFalloff.Unity : DistanceFalloff.RangeScaled, pointLamp ? LampGlare.Point : LampGlare.None,
+				columns);
 
 		/// <summary>
 		/// H^2 of a ray at distance <paramref name="h"/>: padded by the lamp size, or kept above the point lamp's minimum.
@@ -54,22 +56,25 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		/// the difference in the channel with the smaller values at the chord.
 		/// </summary>
 		public static double Chord(NativeArray<half2> data, double h, double phi0, double phi1, int rows = PointLightChordTable.Rows,
-			int columns = PointLightChordTable.Columns)
+			int columns = PointLightChordTable.Columns, bool pointLamp = false,
+			PointLightLookupAccuracy layout = PointLightLookupAccuracy.FastAngleColumns)
 		{
-			var near = Lookup(data, h, phi0, rows, columns);
-			var far = Lookup(data, h, phi1, rows, columns);
+			var near = Lookup(data, h, phi0, rows, columns, pointLamp, layout);
+			var far = Lookup(data, h, phi1, rows, columns, pointLamp, layout);
 			return far.x < near.y ? far.x - near.x : near.y - far.y;
 		}
 
 		/// <summary>
-		/// Bilinear lookup in a table's RG16F data, as the GPU does it (texel centers, clamped): x accumulated from -90
-		/// degrees, y from +90.
+		/// Bilinear lookup in a table's RG16F data, as the GPU does it (texel centers, clamped): x accumulated from the
+		/// chord's start, y from its end, in either column layout (<see cref="PointLightChordTable.ColumnToU"/>).
 		/// </summary>
 		public static double2 Lookup(NativeArray<half2> data, double h, double phi, int rows = PointLightChordTable.Rows,
-			int columns = PointLightChordTable.Columns)
+			int columns = PointLightChordTable.Columns, bool pointLamp = false,
+			PointLightLookupAccuracy layout = PointLightLookupAccuracy.FastAngleColumns)
 		{
 			var row = math.sqrt(h) * (rows - 1);
-			var column = (math.tan(phi * 0.5) * 0.5 + 0.5) * (columns - 1);
+			var span = PointLightChordTable.ColumnSpan(h, pointLamp, layout);
+			var column = (PointLightChordTable.UToColumn(math.tan(phi), span, layout) * 0.5 + 0.5) * (columns - 1);
 
 			var r0 = math.clamp((int)math.floor(row), 0, rows - 2);
 			var c0 = math.clamp((int)math.floor(column), 0, columns - 2);

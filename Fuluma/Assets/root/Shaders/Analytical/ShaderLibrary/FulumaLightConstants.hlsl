@@ -10,4 +10,8 @@
 // _FULUMA_POINT_LAMP: the closest a ray's line is taken to pass by the lamp, as a fraction of the range.
 #define FULUMA_POINT_LAMP_MIN_H 1.0e-4
 
+// The point light chord table's columns: uniform in asinh(u / k) / asinh(u_b / k) per row, u = s / H along the ray,
+// u_b the sphere's edge (PointLightChordTable.ColumnSoftness).
+#define FULUMA_POINT_CHORD_COLUMN_SOFTNESS 0.25
+
 #endif // FULUMA_LIGHT_CONSTANTS_INCLUDED

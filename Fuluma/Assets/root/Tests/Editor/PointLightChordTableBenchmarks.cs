@@ -83,10 +83,26 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 					TestContext.WriteLine($"  job only, {workers} workers: {Percentiles(Time(() => Schedule().Complete(), 50))}");
 
+					// Each column layout's job (g 0.6), parallel.
+					foreach (PointLightLookupAccuracy layout in System.Enum.GetValues(typeof(PointLightLookupAccuracy)))
+					{
+						var layoutModel = ChordTableReference.Model(0.6f, columns: layout);
+						var layoutSamples = Time(() => PointLightChordTable.ScheduleBake(PointLightChordTable.Rows, PointLightChordTable.Columns,
+							layoutModel, data).Complete(), 50);
+						TestContext.WriteLine($"  job only, {layout}, {workers} workers: {Percentiles(layoutSamples)}");
+					}
+
 					JobsUtility.JobWorkerCount = 0;
 					try
 					{
 						TestContext.WriteLine($"  job only, one thread: {Percentiles(Time(() => Schedule().Complete(), 30))}");
+						foreach (PointLightLookupAccuracy layout in System.Enum.GetValues(typeof(PointLightLookupAccuracy)))
+						{
+							var layoutModel = ChordTableReference.Model(0.6f, columns: layout);
+							var layoutSamples = Time(() => PointLightChordTable.ScheduleBake(PointLightChordTable.Rows, PointLightChordTable.Columns,
+								layoutModel, data).Complete(), 30);
+							TestContext.WriteLine($"  job only, {layout}, one thread: {Percentiles(layoutSamples)}");
+						}
 					}
 					finally
 					{
@@ -301,7 +317,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			// Raster: the R32F segments target. Compute: 256 floats of group shared memory.
 			static string BakeTransient(LookupTableBaking baking, int rows, int columns) => baking switch
 			{
-				LookupTableBaking.CPU => $"values {Kb((long)rows * columns * 4)} + nodes {Kb(2L * (columns - 1) * PointLightChordTableNodesJob.VectorsPerSegment * 32)} + {Kb(columns * 8L)} per worker",
+				LookupTableBaking.CPU => $"values {Kb((long)rows * columns * 4)} + {Kb(columns * 8L)} per worker",
 				LookupTableBaking.GPURaster => $"segments {Kb((long)rows * columns * 4)} (GPU)",
 				_ => "1 KB group shared memory (GPU)"
 			};

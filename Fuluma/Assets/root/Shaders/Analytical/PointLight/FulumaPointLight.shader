@@ -79,6 +79,14 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
             // Lights limited by clip boxes, one variant per clip class (feature setting; only while the store uses boxes).
             #pragma multi_compile_local _ _FULUMA_CLIP_BOX_SINGLE _FULUMA_CLIP_BOX_PAIR _FULUMA_CLIP_BOX_UNION _FULUMA_CLIP_BOX_EXCLUDE _FULUMA_CLIP_BOXES
 
+            // Lights whose profile draws with a two-color gradient (LightProfileColorMode.TwoColorGradient): culling draws
+            // them apart, so monochrome lights keep the variant without it.
+            #pragma multi_compile_local _ _FULUMA_2COLOR_GRADIENT_PROFILE
+
+            // The lookup table's column layout (feature setting Point Light Lookup Accuracy): angle columns, or each row
+            // along its own chord (accurate inside lights too), spread in asinh, log or sqrt (being compared).
+            #pragma multi_compile_local _ _FULUMA_ACCURATE_CHORD_COLUMNS _FULUMA_LOG_CHORD_COLUMNS _FULUMA_SQRT_CHORD_COLUMNS
+
             #include "FulumaPointLightInput.hlsl"
             #include "FulumaPointLightForwardPass.hlsl"
             ENDHLSL
@@ -113,6 +121,14 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
 
             // Lights limited by clip boxes, one variant per clip class (feature setting; only while the store uses boxes).
             #pragma multi_compile_local _ _FULUMA_CLIP_BOX_SINGLE _FULUMA_CLIP_BOX_PAIR _FULUMA_CLIP_BOX_UNION _FULUMA_CLIP_BOX_EXCLUDE _FULUMA_CLIP_BOXES
+
+            // Lights whose profile draws with a two-color gradient (LightProfileColorMode.TwoColorGradient): culling draws
+            // them apart, so monochrome lights keep the variant without it.
+            #pragma multi_compile_local _ _FULUMA_2COLOR_GRADIENT_PROFILE
+
+            // The lookup table's column layout (feature setting Point Light Lookup Accuracy): angle columns, or each row
+            // along its own chord (accurate inside lights too), spread in asinh, log or sqrt (being compared).
+            #pragma multi_compile_local _ _FULUMA_ACCURATE_CHORD_COLUMNS _FULUMA_LOG_CHORD_COLUMNS _FULUMA_SQRT_CHORD_COLUMNS
 
             #include "FulumaPointLightInput.hlsl"
             #include "FulumaPointLightForwardPass.hlsl"

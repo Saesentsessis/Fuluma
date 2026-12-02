@@ -288,12 +288,33 @@ namespace Saesentsessis.Fuluma.Tests
 		/// </summary>
 		public const string PointLutBakingArgument = "-fulumaPointLutBaking";
 
+		/// <summary>
+		/// Player command-line switch followed by a mode: the point lights' light profiles, all at the feature's
+		/// anisotropy (Model source). none: profile 0 (the Scattering settings); mono: one profile without color; colored:
+		/// one profile with a two-color gradient; mixed: lights alternate between the colored and a monochrome profile;
+		/// listed: the colored profile is in the feature's list, but every light keeps profile 0.
+		/// </summary>
+		public const string PointProfilesArgument = "-fulumaPointProfiles";
+
+		/// <summary>
+		/// Player command-line switch followed by a <see cref="PointLightLookupAccuracy"/> name: the lookup table's column
+		/// layout (<see cref="FulumaRenderFeature.PointLightLookupAccuracy"/>).
+		/// </summary>
+		public const string PointLutAccuracyArgument = "-fulumaPointLutAccuracy";
+
 		private SpotLightProxyArrayDescriptor _qualityDescriptor;
 		private SpotLightProxyArrayDescriptor _descriptorBeforeQuality;
 		private PointLightProxyArrayDescriptor _pointQualityDescriptor;
 		private PointLightProxyArrayDescriptor _pointDescriptorBeforeQuality;
 		private int _pointLightCount;
 		private NativeArray<LightHandle> _pointHandles;
+
+		/// <summary>
+		/// <see cref="PointProfilesArgument"/>: the profiles created for it, the list they replaced, and the mode.
+		/// </summary>
+		private LightProfile[] _stressProfiles;
+		private LightProfile[] _profilesBeforeStress;
+		private string _pointProfileMode = "none";
 
 		private void Start()
 		{
@@ -459,7 +480,58 @@ namespace Saesentsessis.Fuluma.Tests
 			if (TryGetArgumentValue(arguments, PointLutBakingArgument, out var bakingText)
 			    && System.Enum.TryParse(bakingText, true, out LookupTableBaking baking))
 				_feature.PointLightLookupBaking = baking;
+
+			if (TryGetArgumentValue(arguments, PointLutAccuracyArgument, out var accuracyText)
+			    && System.Enum.TryParse(accuracyText, true, out PointLightLookupAccuracy accuracy))
+				_feature.PointLightLookupAccuracy = accuracy;
+
+			if (TryGetArgumentValue(arguments, PointProfilesArgument, out var profilesText))
+				UsePointProfiles(profilesText.ToLowerInvariant());
 		}
+
+		/// <summary>
+		/// <see cref="PointProfilesArgument"/>: entry 1 colored (warm core, cool edge, linear blend), entry 2 monochrome,
+		/// both Model profiles at the feature's anisotropy; <see cref="SpawnPointLights"/> picks per light.
+		/// </summary>
+		private void UsePointProfiles(string mode)
+		{
+			if (mode == "none")
+				return;
+
+			_pointProfileMode = mode;
+			LightProfile Create(bool colored)
+			{
+				var profile = ScriptableObject.CreateInstance<LightProfile>();
+				profile.hideFlags = HideFlags.DontSave;
+				profile.Source = LightProfileSource.Model;
+				profile.Anisotropy = _feature.ScatteringPhase == ScatteringPhase.HenyeyGreenstein ? _feature.ScatteringAnisotropy : 0f;
+				if (colored)
+				{
+					profile.ColorMode = LightProfileColorMode.TwoColorGradient;
+					profile.CoreColor = new Color(1f, 0.55f, 0.2f);
+					profile.EdgeColor = new Color(0.2f, 0.45f, 1f);
+					profile.ColorBlend = AnimationCurve.Linear(0f, 0f, 1f, 1f);
+				}
+
+				return profile;
+			}
+
+			_stressProfiles = mode == "mono" ? new[] { Create(false) } : new[] { Create(true), Create(false) };
+			_profilesBeforeStress = _feature.PointLightProfiles;
+			_feature.PointLightProfiles = _stressProfiles;
+			UnityEngine.Debug.Log($"[FulumaStats] point light profiles: {mode}");
+		}
+
+		/// <summary>
+		/// The profile index a spawned point light takes under <see cref="PointProfilesArgument"/>.
+		/// </summary>
+		private ushort PointProfileFor(int light) => _pointProfileMode switch
+		{
+			"mono" => 1,
+			"colored" => 1,
+			"mixed" => (ushort)(light % 2 == 0 ? 1 : 2),
+			_ => 0
+		};
 
 		/// <summary>
 		/// The built-in octahedron LODs (PointLightProxyArrayData's defaults), Fast from <paramref name="firstFastLod"/> on,
@@ -539,6 +611,17 @@ namespace Saesentsessis.Fuluma.Tests
 					_feature.PointLightDescriptor = _pointDescriptorBeforeQuality;
 
 				Destroy(_pointQualityDescriptor);
+			}
+
+			if (_stressProfiles != null)
+			{
+				if (_feature != null)
+					_feature.PointLightProfiles = _profilesBeforeStress;
+
+				foreach (var profile in _stressProfiles)
+					Destroy(profile);
+
+				_stressProfiles = null;
 			}
 		}
 
@@ -727,6 +810,7 @@ namespace Saesentsessis.Fuluma.Tests
 				var light = PointLightData.Default;
 				light.Color = Color.HSVToRGB(random.NextFloat(), 0.6f, 1f);
 				light.Range = random.NextFloat(radiusRange.x, radiusRange.y);
+				light.Profile = PointProfileFor(i);
 				_pointHandles[i] = _store.AddPointLight(RandomPosition(ref random), light);
 			}
 
@@ -1196,7 +1280,7 @@ namespace Saesentsessis.Fuluma.Tests
 					?.GetValue(pass);
 				text.AppendFormat("Point scattering {0} g {1:0.##}, LODs {2}, {3}\n", feature.ScatteringPhase, feature.ScatteringAnisotropy,
 					feature.UsePointLightLods ? "on" : "off",
-					$"lookup table {feature.PointLightLookupRows}x{2 * feature.PointLightLookupRows}, baked by {baking} (requested {feature.PointLightLookupBaking})");
+					$"lookup table {feature.PointLightLookupRows}x{2 * feature.PointLightLookupRows}, {feature.PointLightLookupAccuracy}, baked by {baking} (requested {feature.PointLightLookupBaking})");
 			}
 
 			private string Format(int lightCount, bool dynamic, FulumaRenderFeature feature)

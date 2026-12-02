@@ -179,6 +179,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   FewerRebuilds (default: doubles when full, reuses freed slices, shrinks at a quarter use) or LeastMemory (exactly the
   slices in use). When the slice count changes, kept slices are copied on the GPU instead of rebaked. Measured on a
   Mali-G52 and G77: the remap costs nothing measurable (a material-array remap measured the same and is archived).
+- **Colored light profiles:** a profile's **Color Mode** Two-Color Gradient mixes a **Core Color** into an **Edge
+  Color** by a **Blend** curve over the distance from the lamp (`LightProfileColorMode`, `LightProfile.CoreColor`,
+  `EdgeColor`, `ColorBlend`, `RawGradientTable`). Exact along every ray: a second lookup table array holds the
+  Blend-weighted integral (one slice per colored profile in use, baked by every baking type; Raw Table profiles provide
+  it as a second texture). Culling orders each region monochrome before colored (`PointLightClassJob`, which also takes
+  over the point lights' clip classes), so colored lights draw with their own variant (`_FULUMA_2COLOR_GRADIENT_PROFILE`,
+  stripping group Point Light Profile Color: kept only when a feature's profile is colored) and every other light draws
+  as before. Within 0.31% of a per-channel brute force on every baking type.
 - Profiler marker `Fuluma.PointLights.LookupBake`; samplers "Fuluma Bake PointLight Chord Table" and "Fuluma Bake
   PointLight Chord Segments" (`FulumaProfiling.PointLookupTableName`, `PointLookupSegmentsName`).
 
@@ -195,6 +203,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to the inner radius and then the fade (Light Profile manual page). The point record's reserved half is plain spare.
 - `PointLightData` gains `Profile`. A point light's GPU data is 16 B (color, intensity, the profile and 8 spare bytes);
   through constant buffers (OpenGL ES 3) a visible point light takes three 16 B rows (was two).
+- **Point Light Lookup Accuracy** (`PointLightLookupAccuracy`, feature-wide; default **Sqrt Chord Columns**, below):
+  **Fast Angle Columns** (the table's columns follow the angle seen from the lamp) or **Accurate Chord Columns** (each row along its own chord through the
+  light, uniform in `asinh(4u)` scaled to the row's sphere edge, `u = s / H`; keyword `_FULUMA_ACCURATE_CHORD_COLUMNS`,
+  stripping group Point Light Lookup Accuracy). The angle columns crowd the outer half of rays passing near the lamp into
+  2-3 columns: a camera inside a light looking away from the lamp sees rings around that direction (90% off with the
+  camera at 0.8 of the range at 128 rows, 490% at 32); the chord columns are 2.2% and 35% off there and as accurate
+  elsewhere, for an asinh per ray (fragment +14 DXBC instructions, +3 SFU, about +18% on the mobile cost model). Two
+  more chord layouts, being compared: **Log Chord Columns** (uniform in `log(1 + 4|u|)`, `_FULUMA_LOG_CHORD_COLUMNS`:
+  as accurate, +4 instructions, +2%) and **Sqrt Chord Columns** (uniform in `sqrt(|u| / u_edge)`,
+  `_FULUMA_SQRT_CHORD_COLUMNS`, the default: −5 instructions, −8%, below the angle columns, and −1 to −2% GPU cycles on
+  a Mali-G52 and a Mali-G77; inside looking away 0.3% off, rays very close to a Point lamp glare 0.7% of the brightest ray
+  vs 0.1%). The bakes integrate in the column coordinate for every
+  layout (no shared nodes job): one Burst job per layout (`PointLight{Angle,Asinh,Log,Sqrt}ColumnsBakeJob`) holds only
+  its mapping and node walk, the integration and the integrand are shared (`PointLightChordBake`,
+  `PointLightChordIntegrand`). Raw tables must be authored for the feature's layout (Light Profile manual page).
+- The CPU bake reads a raw table straight from its pixel data in a Burst job: one, two or four channels in 32 or 16-bit
+  float or 8 or 16-bit normalized formats; other formats (or an unreadable texture) bake the profile's model, with one
+  warning.
+- Proxy meshes (spot and point LODs) are generated straight into the mesh's own buffers (16-bit indices) and finished
+  by Burst jobs, with no managed vertex or index arrays.
+- Fake light components follow their clip boxes through per-box user lists (no events): each box rents a segment of
+  one shared native `UnsafeSegmentAllocator<int>` (Collections.Specialized, unreleased) holding its users' IDs, 4 B per
+  user and no allocation per box. The lifecycle and linked light registries add and remove in constant time.
+- Enabling a fake light is ~35% cheaper (4000 lights in the Editor: 1.36 → 0.87 µs each without boxes, 1.76 → 1.09 µs
+  with one): its clip box slots are checked once (they were read three times, through Unity's null check), a new light
+  without boxes skips setting its (already empty) references, and the pools' add and remove run as Burst direct calls
+  (`PoolKernels`).
+- The spot proxy cap fit maps each band once per probed angle and ranks faces without square roots or arctangents:
+  built-in LODs build in 0.34 ms instead of 3.0 ms, with identical shapes.
 
 ## [0.3.1] - 2026-12-01
 

@@ -45,36 +45,46 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			// This frame's settings and profile versions first: preparing the camera (which also refreshes) comes after this
 			// bake.
 			RefreshLookupTable();
-			if (_chordTable.Table == null || _chordTable.Baking == LookupTableBaking.CPU)
+			BakeOnGpu(cmd, _chordTable);
+			BakeOnGpu(cmd, _gradientTable);
+		}
+
+		/// <summary>
+		/// Records the GPU bakes one table holder still needs (the chord table, or the gradient table) into the camera's
+		/// setup command buffer.
+		/// </summary>
+		private void BakeOnGpu(CommandBuffer cmd, PointLightChordTableHolder holder)
+		{
+			if (holder == null || holder.Table == null || holder.Baking == LookupTableBaking.CPU)
 				return;
 
 			// Recreates a render texture that lost its content (and asks for its bake).
-			_chordTable.BeforeCamera();
-			if (_chordTable.GpuBakePending == false)
+			holder.BeforeCamera();
+			if (holder.GpuBakePending == false)
 				return;
 
-			var table = (RenderTexture)_chordTable.Table;
-			var compute = _chordTable.Baking == LookupTableBaking.PreferGPUCompute;
+			var table = (RenderTexture)holder.Table;
+			var compute = holder.Baking == LookupTableBaking.PreferGPUCompute;
 			var segmentsAllocated = false;
 
 			using (new ProfilingScope(cmd, FulumaProfiling.PointLookupTableSampler))
 			{
-				for (var slice = 0; slice < _chordTable.SliceCount; slice++)
+				for (var slice = 0; slice < holder.SliceCount; slice++)
 				{
-					if (_chordTable.IsGpuBakePending(slice) == false)
+					if (holder.IsGpuBakePending(slice) == false)
 						continue;
 
-					var description = _chordTable.Slice(slice);
+					var description = holder.Slice(slice);
 					var curve = description.Source == LightProfileSource.Curve;
 					if (description.Source == LightProfileSource.RawTable)
 					{
-						PointLightChordTableGpuBaker.Resample(cmd, _chordTable.RasterMaterial, _chordTable.Properties, table, slice,
-							description.Profile.RawTable);
+						PointLightChordTableGpuBaker.Resample(cmd, holder.RasterMaterial, holder.Properties, table, slice,
+							description.RawTexture);
 					}
 					else if (compute)
 					{
-						PointLightChordTableGpuBaker.BakeCompute(cmd, _chordTable.Compute, table, slice, description.Model,
-							_chordTable.Curves, curve);
+						PointLightChordTableGpuBaker.BakeCompute(cmd, holder.Compute, table, slice, description.Model,
+							holder.Curves, curve);
 					}
 					else
 					{
@@ -85,12 +95,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 							segmentsAllocated = true;
 						}
 
-						PointLightChordTableGpuBaker.BakeTriangle(cmd, _chordTable.RasterMaterial, _chordTable.Properties, LookupSegmentsId,
-							table, slice, description.Model, _chordTable.Curves, curve);
+						PointLightChordTableGpuBaker.BakeTriangle(cmd, holder.RasterMaterial, holder.Properties, LookupSegmentsId,
+							table, slice, description.Model, holder.Curves, curve);
 					}
 
 					// URP executes this command buffer right after the camera's setups, before its passes.
-					_chordTable.MarkGpuBaked(slice);
+					holder.MarkGpuBaked(slice);
 				}
 			}
 

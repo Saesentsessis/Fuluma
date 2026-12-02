@@ -119,6 +119,43 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			AssertLightBoxes(light, Reference(room, ClipBoxRole.Keep));
 		}
 
+		// Many lights on one box (its user list, swap-back removal): lights leaving from the middle and the front keep the
+		// others' entries valid, so a re-registered box still reaches every remaining light, and a light coming back joins
+		// again. A light holding the box in two slots is one user (and the store keeps the box once for it).
+		[Test]
+		public void ManyLightsOnOneBox_LeavingInAnyOrder_KeepTheRestFollowingTheBox()
+		{
+			var room = CreateBox(Vector3.zero, ClipBoxData.Default);
+			var lights = new FakeSpotLight[8];
+			for (var i = 0; i < lights.Length; i++)
+				lights[i] = CreateSpotLight(new ClipBoxSlot(room, ClipBoxRole.Keep));
+
+			var twice = CreateSpotLight(new ClipBoxSlot(room, ClipBoxRole.Keep), new ClipBoxSlot(room, ClipBoxRole.Subtract));
+
+			lights[3].enabled = false;
+			lights[0].enabled = false;
+			lights[7].enabled = false;
+
+			// A box changing mode gets a new handle: every remaining user must follow.
+			room.SyncTransform = true;
+			for (var i = 0; i < lights.Length; i++)
+			{
+				if (i is 0 or 3 or 7)
+					continue;
+
+				AssertLightBoxes(lights[i], Reference(room, ClipBoxRole.Keep));
+			}
+
+			AssertLightBoxes(twice, Reference(room, ClipBoxRole.Keep));
+
+			lights[3].enabled = true;
+			AssertLightBoxes(lights[3], Reference(room, ClipBoxRole.Keep));
+
+			room.SyncTransform = false;
+			AssertLightBoxes(lights[3], Reference(room, ClipBoxRole.Keep));
+			AssertLightBoxes(lights[5], Reference(room, ClipBoxRole.Keep));
+		}
+
 		[Test]
 		public void LightChangingPool_KeepsItsBoxes()
 		{

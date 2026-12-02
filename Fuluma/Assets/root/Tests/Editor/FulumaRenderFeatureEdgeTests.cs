@@ -811,7 +811,21 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				// Back, the same way, and nothing left to save in the renderer asset.
 				Edit(previousIntensity);
 				EditorUtility.ClearDirty(feature);
+
+				// The replaced passes wait for the next Editor update, which a fast test run may not reach before the next
+				// test: run it now, so no later test finds them still holding a mirror.
+				RunDelayCalls();
 			}
+		}
+
+		/// <summary>
+		/// Runs what waits for the next Editor update (<see cref="EditorApplication.delayCall"/>) now, as that update would.
+		/// </summary>
+		private static void RunDelayCalls()
+		{
+			var calls = EditorApplication.delayCall;
+			EditorApplication.delayCall = null;
+			calls?.Invoke();
 		}
 
 		/// <summary>

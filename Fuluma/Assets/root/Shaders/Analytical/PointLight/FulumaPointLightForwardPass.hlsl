@@ -71,6 +71,11 @@ struct Varyings
     float4 clipBoxRayB : TEXCOORD8;
     float4 clipBoxRayC : TEXCOORD9;
 #endif
+#if defined(_FULUMA_2COLOR_GRADIENT_PROFILE)
+    // Two-color gradient: xyz the edge minus the core color times the radiance (the core color is in
+    // radianceInverseRange2), w the gradient slice (negative: none). One row more: 12 of 15 at most (general clip boxes).
+    nointerpolation float4 gradientRadianceSlice : TEXCOORD10;
+#endif
 };
 
 // The clip box fields packed above, by name (ClipBoxVaryings.hlsl).
@@ -121,8 +126,16 @@ Varyings FulumaPointLightVertex(Attributes input)
     output.lightToCameraRange = float4(cameraPosition - light.position, light.range);
     // Only profiles some light uses have a slice: the remap gives it (PointLightProfileSlots.cs).
     uint slice = FulumaPointSliceOfProfile(light.profile);
-    output.radianceInverseRange2 = float4(light.radiance * FulumaPointLightScale(light.range),
-        rcp(light.range * light.range));
+    float3 radiance = light.radiance * FulumaPointLightScale(light.range);
+#if defined(_FULUMA_2COLOR_GRADIENT_PROFILE)
+    // glow = core * Q + (edge - core) * Q_blend: both colors scaled here, once per vertex.
+    float4 coreSlice;
+    float3 edge;
+    FulumaPointProfileColors(light.profile, coreSlice, edge);
+    output.gradientRadianceSlice = float4(radiance * (edge - coreSlice.rgb), coreSlice.w);
+    radiance *= coreSlice.rgb;
+#endif
+    output.radianceInverseRange2 = float4(radiance, rcp(light.range * light.range));
 #if defined(FULUMA_POINT_SLICE_OWN_ROW)
     output.chordSlice = (float)slice;
 #endif
@@ -174,7 +187,7 @@ float FulumaPointNearFade(Varyings input)
 
 #if defined(FULUMA_CLIPPING)
 // Glow of the light along the region's pieces of [near, far] (FulumaClipToRegion).
-float FulumaPointLightScatteringInRegion(FulumaPointRay ray, float range2, float inverseRange2, FulumaClipRegion region,
+FULUMA_POINT_VALUE FulumaPointLightScatteringInRegion(FulumaPointRay ray, float range2, float inverseRange2, FulumaClipRegion region,
     float near, float far)
 {
 #if defined(_FULUMA_CLIP_BOX_EXCLUDE)
@@ -194,6 +207,9 @@ float FulumaPointLightScatteringInRegion(FulumaPointRay ray, float range2, float
 half4 FulumaPointLightGlow(Varyings input)
 {
     s_FulumaPointChordSlice = FulumaPointChordSliceOf(input);
+#if defined(_FULUMA_2COLOR_GRADIENT_PROFILE)
+    s_FulumaPointGradientSlice = input.gradientRadianceSlice.w;
+#endif
 
     float inverseViewLength = rsqrt(dot(input.viewVectorWS, input.viewVectorWS));
     float3 rayToLight, rayDirection;
@@ -216,7 +232,11 @@ half4 FulumaPointLightGlow(Varyings input)
     // Unclipped: the near end doesn't depend on the scene, so its fetch is issued now and overlaps the depth read below;
     // the far end follows once the depth is known, and the difference and the 1 / H scale come last.
     FulumaPointConstants constants = FulumaMakePointConstants(ray, range2, inverseRange2);
+#if defined(_FULUMA_2COLOR_GRADIENT_PROFILE)
+    float4 tableNear = FulumaSamplePointTables(ray, constants, near);
+#else
     float2 tableNear = FulumaSamplePointChordTable(ray, constants, near);
+#endif
 #endif
 
     // Stop at the first opaque surface; a sphere behind the camera or behind the scene leaves here.
@@ -236,12 +256,24 @@ half4 FulumaPointLightGlow(Varyings input)
     if (FulumaClipToRegion(input, inverseViewLength, near, far, region) == false)
         return half4(0.0, 0.0, 0.0, 0.0);
 
-    float scattering = FulumaPointLightScatteringInRegion(ray, range2, inverseRange2, region, near, far);
+    FULUMA_POINT_VALUE scattering = FulumaPointLightScatteringInRegion(ray, range2, inverseRange2, region, near, far);
+#elif defined(_FULUMA_2COLOR_GRADIENT_PROFILE)
+    float4 tableFar = FulumaSamplePointTables(ray, constants, far);
+    float2 scattering = float2(FulumaPointChordDifference(tableNear.xy, tableFar.xy),
+        FulumaPointChordDifference(tableNear.zw, tableFar.zw)) * constants.inverseH;
 #else
     float scattering = FulumaPointChordDifference(tableNear, FulumaSamplePointChordTable(ray, constants, far)) * constants.inverseH;
 #endif
 
-    return half4(input.radianceInverseRange2.xyz * (scattering * FulumaPointNearFade(input)), 0.0);
+    float fade = FulumaPointNearFade(input);
+#if defined(_FULUMA_2COLOR_GRADIENT_PROFILE)
+    // The two colors' mix along the ray; never negative (the blend-weighted integral is at most the whole one, up to the
+    // tables' rounding).
+    float3 glow = input.radianceInverseRange2.xyz * scattering.x + input.gradientRadianceSlice.xyz * scattering.y;
+    return half4(max(glow, 0.0) * fade, 0.0);
+#else
+    return half4(input.radianceInverseRange2.xyz * (scattering * fade), 0.0);
+#endif
 }
 
 // Pixels without glow skip the blend (exact discard), as for spot lights.

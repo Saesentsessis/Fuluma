@@ -17,7 +17,9 @@ namespace Saesentsessis.Fuluma.Editor.Lookup
 	/// anisotropy; Curve: the anisotropy and the radial profile; Raw Table: the texture, and the anisotropy too while the
 	/// slice falls back to the model (no texture, or a texture the CPU bake can't read). A raw table gets warnings when it
 	/// is too small, stored in 8 bits or block-compressed, normalized (0 to 1 only), or sRGB (each makes the glow wrong in its own way; a size alone
-	/// never stops it from baking: any size is resampled into the feature's table).
+	/// never stops it from baking: any size is resampled into the feature's table). Below, the Color section: the mode, and
+	/// for a two-color gradient the core and edge colors and the Blend curve (a Raw Table profile also takes its gradient
+	/// table, with the same warnings, and draws uncolored without one).
 	/// </summary>
 	[CustomEditor(typeof(LightProfile)), CanEditMultipleObjects]
 	internal sealed class LightProfileEditor : UnityEditor.Editor
@@ -38,6 +40,9 @@ namespace Saesentsessis.Fuluma.Editor.Lookup
 		private const string NormalizedMessage =
 			"Normalized format (0 to 1 only): the table's values go above 1 (about 3 across a whole row for isotropic haze), so they clip. Use a float format such as R32F.";
 
+		private const string MissingGradientTableMessage =
+			"No gradient table: a Raw Table profile can't derive the Blend-weighted integral from its table, so it draws uncolored until one is set (the Raw Table's integral with the Blend weight inside it, same format).";
+
 		private const string SrgbMessage =
 			"sRGB texture: its values are converted from sRGB when read, which distorts the table. Turn sRGB (Color Texture) off in its import settings.";
 
@@ -45,6 +50,11 @@ namespace Saesentsessis.Fuluma.Editor.Lookup
 		private SerializedProperty _anisotropy;
 		private SerializedProperty _radialProfile;
 		private SerializedProperty _rawTable;
+		private SerializedProperty _colorMode;
+		private SerializedProperty _coreColor;
+		private SerializedProperty _edgeColor;
+		private SerializedProperty _colorBlend;
+		private SerializedProperty _rawGradientTable;
 
 		private void OnEnable()
 		{
@@ -52,6 +62,11 @@ namespace Saesentsessis.Fuluma.Editor.Lookup
 			_anisotropy = serializedObject.FindProperty("anisotropy");
 			_radialProfile = serializedObject.FindProperty("radialProfile");
 			_rawTable = serializedObject.FindProperty("rawTable");
+			_colorMode = serializedObject.FindProperty("colorMode");
+			_coreColor = serializedObject.FindProperty("coreColor");
+			_edgeColor = serializedObject.FindProperty("edgeColor");
+			_colorBlend = serializedObject.FindProperty("colorBlend");
+			_rawGradientTable = serializedObject.FindProperty("rawGradientTable");
 		}
 
 		public override void OnInspectorGUI()
@@ -84,7 +99,39 @@ namespace Saesentsessis.Fuluma.Editor.Lookup
 				}
 			}
 
+			DrawColor();
 			serializedObject.ApplyModifiedProperties();
+		}
+
+		/// <summary>
+		/// The Color section: the mode, then the gradient's fields (and a Raw Table profile's gradient table).
+		/// </summary>
+		private void DrawColor()
+		{
+			EditorGUILayout.Space();
+			EditorGUILayout.LabelField("Color", EditorStyles.boldLabel);
+			EditorGUILayout.PropertyField(_colorMode);
+			if (_colorMode.hasMultipleDifferentValues == false &&
+			    (LightProfileColorMode)_colorMode.enumValueIndex == LightProfileColorMode.None)
+				return;
+
+			EditorGUILayout.PropertyField(_coreColor);
+			EditorGUILayout.PropertyField(_edgeColor);
+			EditorGUILayout.PropertyField(_colorBlend);
+
+			var rawSource = _source.hasMultipleDifferentValues || (LightProfileSource)_source.enumValueIndex == LightProfileSource.RawTable;
+			if (rawSource == false)
+				return;
+
+			EditorGUILayout.PropertyField(_rawGradientTable);
+			if (_rawGradientTable.hasMultipleDifferentValues)
+				return;
+
+			var texture = _rawGradientTable.objectReferenceValue as Texture2D;
+			if (texture == null)
+				EditorGUILayout.HelpBox(MissingGradientTableMessage, MessageType.Info);
+			else
+				DrawFormatWarnings(texture);
 		}
 
 		/// <summary>

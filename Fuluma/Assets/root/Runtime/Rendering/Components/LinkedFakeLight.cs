@@ -59,6 +59,11 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 		[Tooltip("The fake light's intensity is the Light's intensity times this: a beam's brightness isn't tied to how brightly the Light lights surfaces.")]
 		[SerializeField, Min(0f)] private float intensityMultiplier = 1f;
 
+		/// <summary>
+		/// This light's place in <see cref="LinkedFakeLightSystem"/>'s list plus one (0: not in it), kept by the system.
+		/// </summary>
+		[System.NonSerialized] internal int SystemSlot;
+
 		private Light _light;
 
 		/// <summary>

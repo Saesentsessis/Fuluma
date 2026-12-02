@@ -26,6 +26,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		private TextureHandle _lookupTexture;
 
+		/// <summary>
+		/// The gradient table array (two-color gradient profiles), imported like <see cref="_lookupTexture"/>.
+		/// </summary>
+		private TextureHandle _gradientTexture;
+
 		private static void ExecutePass(RasterPassData data, RasterGraphContext context)
 		{
 			// Textures resolve only while the graph executes.
@@ -109,6 +114,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			if (_lookupTexture.IsValid())
 				builder.UseTexture(_lookupTexture);
 
+			if (_gradientTexture.IsValid())
+				builder.UseTexture(_gradientTexture);
+
 			FillPassData(data, lowResolution: true, frameData.Get<UniversalCameraData>().camera,
 				SplitsLargeLights ? DrawSet.Large : DrawSet.All);
 			data.LowResDepth = targets.RawDepth;
@@ -118,6 +126,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private bool TryPrepareCamera(RenderGraph renderGraph, UniversalResourceData resources, UniversalCameraData cameraData)
 		{
 			_lookupTexture = TextureHandle.nullHandle;
+			_gradientTexture = TextureHandle.nullHandle;
 			if (TryBeginPreparingCamera(out var culledCamera) == false)
 				return false;
 
@@ -135,7 +144,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			FinishPreparingCamera(msaaSamples, cameraData.camera, culledCamera, cameraData.GetViewMatrix(),
 				cameraData.GetProjectionMatrix(), cameraData.worldSpaceCameraPos);
-			RecordLookupBake(renderGraph);
+			_lookupTexture = RecordLookupBake(renderGraph, _chordTable);
+			_gradientTexture = RecordLookupBake(renderGraph, _gradientTable);
 			return true;
 		}
 
@@ -146,41 +156,42 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// (every GPU baking type). Recorded before any draw of the camera; each slice's pending flag is cleared by the pass
 		/// that runs its bake (cameras record and execute one after another).
 		/// </summary>
-		private void RecordLookupBake(RenderGraph renderGraph)
+		/// <returns>The holder's table imported into the graph, or a null handle (no table, or a CPU bake).</returns>
+		private TextureHandle RecordLookupBake(RenderGraph renderGraph, PointLightChordTableHolder lookup)
 		{
-			if (_chordTable == null || _chordTable.Table == null || _chordTable.Baking == LookupTableBaking.CPU)
-				return;
+			if (lookup == null || lookup.Table == null || lookup.Baking == LookupTableBaking.CPU)
+				return TextureHandle.nullHandle;
 
-			_lookupTexture = renderGraph.ImportTexture(_chordTable.Handle);
-			if (_chordTable.GpuBakePending == false)
-				return;
+			var table = renderGraph.ImportTexture(lookup.Handle);
+			if (lookup.GpuBakePending == false)
+				return table;
 
-			var curves = renderGraph.ImportTexture(_chordTable.CurvesHandle);
-			var compute = _chordTable.Baking == LookupTableBaking.PreferGPUCompute;
+			var curves = renderGraph.ImportTexture(lookup.CurvesHandle);
+			var compute = lookup.Baking == LookupTableBaking.PreferGPUCompute;
 			var integrated = false;
-			for (var slice = 0; slice < _chordTable.SliceCount; slice++)
+			for (var slice = 0; slice < lookup.SliceCount; slice++)
 			{
-				if (_chordTable.IsGpuBakePending(slice) == false)
+				if (lookup.IsGpuBakePending(slice) == false)
 					continue;
 
-				if (_chordTable.Slice(slice).Source == LightProfileSource.RawTable)
-					RecordResample(renderGraph, slice);
+				if (lookup.Slice(slice).Source == LightProfileSource.RawTable)
+					RecordResample(renderGraph, lookup, table, slice);
 				else
 					integrated = true;
 			}
 
 			if (integrated == false)
-				return;
+				return table;
 
 			if (compute)
 			{
 				using var builder = renderGraph.AddComputePass(FulumaProfiling.PointLookupTableName, out LookupComputePassData data,
 					FulumaProfiling.PointLookupTableSampler);
-				builder.UseTexture(_lookupTexture, AccessFlags.Write);
+				builder.UseTexture(table, AccessFlags.Write);
 				builder.UseTexture(curves);
 				builder.AllowPassCulling(false);
-				data.Holder = _chordTable;
-				data.Table = _lookupTexture;
+				data.Holder = lookup;
+				data.Table = table;
 				data.Curves = curves;
 				builder.SetRenderFunc(static (LookupComputePassData pData, ComputeGraphContext context) =>
 				{
@@ -196,10 +207,10 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 						holder.MarkGpuBaked(slice);
 					}
 				});
-				return;
+				return table;
 			}
 
-			var segments = renderGraph.CreateTexture(new TextureDesc(_chordTable.Table.width, _chordTable.Table.height)
+			var segments = renderGraph.CreateTexture(new TextureDesc(lookup.Table.width, lookup.Table.height)
 			{
 				colorFormat = PointLightChordTableGpuBaker.SegmentsFormat,
 				filterMode = FilterMode.Point,
@@ -207,9 +218,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				name = "Fuluma Point Light Chord Segments"
 			});
 
-			for (var slice = 0; slice < _chordTable.SliceCount; slice++)
+			for (var slice = 0; slice < lookup.SliceCount; slice++)
 			{
-				if (_chordTable.IsGpuBakePending(slice) == false || _chordTable.Slice(slice).Source == LightProfileSource.RawTable)
+				if (lookup.IsGpuBakePending(slice) == false || lookup.Slice(slice).Source == LightProfileSource.RawTable)
 					continue;
 
 				using (var builder = renderGraph.AddRasterRenderPass(FulumaProfiling.PointLookupSegmentsName, out LookupRasterPassData data,
@@ -217,7 +228,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				{
 					builder.SetRenderAttachment(segments, 0, AccessFlags.WriteAll);
 					builder.AllowPassCulling(false);
-					data.Holder = _chordTable;
+					data.Holder = lookup;
 					data.Slice = slice;
 					data.Segments = TextureHandle.nullHandle;
 					builder.SetRenderFunc(static (LookupRasterPassData pData, RasterGraphContext context) =>
@@ -233,9 +244,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					       FulumaProfiling.PointLookupTableSampler))
 				{
 					builder.UseTexture(segments);
-					builder.SetRenderAttachment(_lookupTexture, 0, AccessFlags.WriteAll, 0, slice);
+					builder.SetRenderAttachment(table, 0, AccessFlags.WriteAll, 0, slice);
 					builder.AllowPassCulling(false);
-					data.Holder = _chordTable;
+					data.Holder = lookup;
 					data.Slice = slice;
 					data.Segments = segments;
 					builder.SetRenderFunc(static (LookupRasterPassData pData, RasterGraphContext context) =>
@@ -249,25 +260,26 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					});
 				}
 			}
+			return table;
 		}
 
 		/// <summary>
 		/// A Raw Table slice: the profile's texture resampled into the slice by one raster pass.
 		/// </summary>
-		private void RecordResample(RenderGraph renderGraph, int slice)
+		private void RecordResample(RenderGraph renderGraph, PointLightChordTableHolder lookup, TextureHandle table, int slice)
 		{
 			using var builder = renderGraph.AddRasterRenderPass(FulumaProfiling.PointLookupTableName, out LookupRasterPassData data,
 				FulumaProfiling.PointLookupTableSampler);
-			builder.SetRenderAttachment(_lookupTexture, 0, AccessFlags.WriteAll, 0, slice);
+			builder.SetRenderAttachment(table, 0, AccessFlags.WriteAll, 0, slice);
 			builder.AllowPassCulling(false);
-			data.Holder = _chordTable;
+			data.Holder = lookup;
 			data.Slice = slice;
 			data.Segments = TextureHandle.nullHandle;
 			builder.SetRenderFunc(static (LookupRasterPassData pData, RasterGraphContext context) =>
 			{
 				var holder = pData.Holder;
 				PointLightChordTableGpuBaker.DrawResample(context.cmd, holder.RasterMaterial, holder.Properties, holder.Rows, pData.Slice,
-					holder.Slice(pData.Slice).Profile.RawTable);
+					holder.Slice(pData.Slice).RawTexture);
 				holder.MarkGpuBaked(pData.Slice);
 			});
 		}
@@ -283,6 +295,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			builder.AllowGlobalStateModification(false);
 			if (_lookupTexture.IsValid())
 				builder.UseTexture(_lookupTexture);
+
+			if (_gradientTexture.IsValid())
+				builder.UseTexture(_gradientTexture);
 
 			FillPassData(data, lowResolution: false, camera, drawSet);
 			data.LowResDepth = TextureHandle.nullHandle;

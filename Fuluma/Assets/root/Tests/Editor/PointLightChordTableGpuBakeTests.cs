@@ -98,22 +98,23 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			return request.GetData<float>().ToArray();
 		}
 
-		private RenderTexture BakeWithCompute(int rows, float g, bool unity, bool lamp)
+		private RenderTexture BakeWithCompute(int rows, float g, bool unity, bool lamp, PointLightLookupAccuracy layout)
 		{
 			var target = PointLightChordTableGpuBaker.CreateTable(rows, 1, randomWrite: true);
 			using var commands = new CommandBuffer();
-			PointLightChordTableGpuBaker.BakeCompute(commands, _compute, target, 0, ChordTableReference.Model(g, unity, lamp), _curves, false);
+			PointLightChordTableGpuBaker.BakeCompute(commands, _compute, target, 0, ChordTableReference.Model(g, unity, lamp, layout), _curves,
+				false);
 			Graphics.ExecuteCommandBuffer(commands);
 			return target;
 		}
 
-		private RenderTexture BakeWithTriangle(int rows, float g, bool unity, bool lamp)
+		private RenderTexture BakeWithTriangle(int rows, float g, bool unity, bool lamp, PointLightLookupAccuracy layout)
 		{
 			var target = PointLightChordTableGpuBaker.CreateTable(rows, 1, randomWrite: false);
 			var segments = CreateSegments(target);
 			using var commands = new CommandBuffer();
 			PointLightChordTableGpuBaker.BakeTriangle(commands, _material, new MaterialPropertyBlock(), segments, target, 0,
-				ChordTableReference.Model(g, unity, lamp), _curves, false);
+				ChordTableReference.Model(g, unity, lamp, layout), _curves, false);
 			Graphics.ExecuteCommandBuffer(commands);
 			Object.DestroyImmediate(segments);
 			return target;
@@ -123,10 +124,10 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		/// Largest difference to the CPU table, both channels, in percent of the table's largest value (rows near h = range
 		/// have totals of 1e-6, in half's denormals: relative to their own total the comparison means nothing).
 		/// </summary>
-		private static double MaxDifferencePercent(float[] gpu, int rows, float g, bool unity, bool lamp)
+		private static double MaxDifferencePercent(float[] gpu, int rows, float g, bool unity, bool lamp, PointLightLookupAccuracy layout)
 		{
 			var columns = PointLightChordTable.ColumnsFor(rows);
-			var cpu = PointLightChordTable.BakeData(rows, columns, ChordTableReference.Model(g, unity, lamp), Allocator.TempJob);
+			var cpu = PointLightChordTable.BakeData(rows, columns, ChordTableReference.Model(g, unity, lamp, layout), Allocator.TempJob);
 			try
 			{
 				var peak = 0.0;
@@ -156,16 +157,26 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		[TestCase(50, 0.8f, false, false)]
 		[TestCase(8, 0.3f, false, false)]
 		[TestCase(512, 0.8f, false, false)]
-		public void Compute_MatchesTheCpuBake(int rows, float g, bool unity, bool lamp)
+		[TestCase(128, 0.6f, false, false, PointLightLookupAccuracy.AccurateChordColumns)]
+		[TestCase(128, 0.6f, true, true, PointLightLookupAccuracy.AccurateChordColumns)]
+		[TestCase(50, 0.8f, false, false, PointLightLookupAccuracy.AccurateChordColumns)]
+		[TestCase(128, 0.6f, false, false, PointLightLookupAccuracy.LogChordColumns)]
+		[TestCase(128, 0.6f, true, true, PointLightLookupAccuracy.LogChordColumns)]
+		[TestCase(50, 0.8f, false, false, PointLightLookupAccuracy.LogChordColumns)]
+		[TestCase(128, 0.6f, false, false, PointLightLookupAccuracy.SqrtChordColumns)]
+		[TestCase(128, 0.6f, true, true, PointLightLookupAccuracy.SqrtChordColumns)]
+		[TestCase(50, 0.8f, false, false, PointLightLookupAccuracy.SqrtChordColumns)]
+		public void Compute_MatchesTheCpuBake(int rows, float g, bool unity, bool lamp,
+			PointLightLookupAccuracy layout = PointLightLookupAccuracy.FastAngleColumns)
 		{
 			if (GpuCapabilities.Current.SupportsComputeShaders == false || PointLightChordTableGpuBaker.KernelSupported(_compute) == false)
 				Assert.Ignore("No compute shaders.");
 
-			var target = BakeWithCompute(rows, g, unity, lamp);
+			var target = BakeWithCompute(rows, g, unity, lamp, layout);
 			try
 			{
-				var difference = MaxDifferencePercent(ReadBack(target), rows, g, unity, lamp);
-				TestContext.WriteLine($"compute {rows} x {2 * rows} g {g} unity {unity} lamp {lamp}: max difference {difference:F4}% of the table peak");
+				var difference = MaxDifferencePercent(ReadBack(target), rows, g, unity, lamp, layout);
+				TestContext.WriteLine($"compute {rows} x {2 * rows} g {g} unity {unity} lamp {lamp} {layout}: max difference {difference:F4}% of the table peak");
 				Assert.Less(difference, 0.2);
 			}
 			finally
@@ -227,19 +238,80 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		[TestCase(64, 0.8f, false, false)]
 		[TestCase(50, 0.8f, false, false)]
 		[TestCase(512, 0.8f, false, false)]
-		public void Triangle_MatchesTheCpuBake(int rows, float g, bool unity, bool lamp)
+		[TestCase(128, 0.6f, false, false, PointLightLookupAccuracy.AccurateChordColumns)]
+		[TestCase(128, 0.6f, true, true, PointLightLookupAccuracy.AccurateChordColumns)]
+		[TestCase(50, 0.8f, false, false, PointLightLookupAccuracy.AccurateChordColumns)]
+		[TestCase(128, 0.6f, false, false, PointLightLookupAccuracy.LogChordColumns)]
+		[TestCase(128, 0.6f, true, true, PointLightLookupAccuracy.LogChordColumns)]
+		[TestCase(50, 0.8f, false, false, PointLightLookupAccuracy.LogChordColumns)]
+		[TestCase(128, 0.6f, false, false, PointLightLookupAccuracy.SqrtChordColumns)]
+		[TestCase(128, 0.6f, true, true, PointLightLookupAccuracy.SqrtChordColumns)]
+		[TestCase(50, 0.8f, false, false, PointLightLookupAccuracy.SqrtChordColumns)]
+		public void Triangle_MatchesTheCpuBake(int rows, float g, bool unity, bool lamp,
+			PointLightLookupAccuracy layout = PointLightLookupAccuracy.FastAngleColumns)
 		{
-			var target = BakeWithTriangle(rows, g, unity, lamp);
+			var target = BakeWithTriangle(rows, g, unity, lamp, layout);
 			try
 			{
-				var difference = MaxDifferencePercent(ReadBack(target), rows, g, unity, lamp);
-				TestContext.WriteLine($"triangle {rows} x {2 * rows} g {g} unity {unity} lamp {lamp}: max difference {difference:F4}% of the table peak");
+				var difference = MaxDifferencePercent(ReadBack(target), rows, g, unity, lamp, layout);
+				TestContext.WriteLine($"triangle {rows} x {2 * rows} g {g} unity {unity} lamp {lamp} {layout}: max difference {difference:F4}% of the table peak");
 				Assert.Less(difference, 0.2);
 			}
 			finally
 			{
 				Object.DestroyImmediate(target);
 			}
+		}
+
+		/// <summary>
+		/// For eyes, only when <c>FULUMA_TEST_IMAGE_DIR</c> is set: one table (128 rows, g 0.6) baked by every column layout
+		/// and every bake path, saved as raw floats (<c>chord_{layout}_{path}.bin</c>: rows x columns x RG, row-major, from
+		/// row 0) for a contact sheet (the dev repository's <c>docs/dev/Scripts/chord_table_sheet.py</c>).
+		/// </summary>
+		[Test]
+		public void Preview_SavesEveryLayoutAndBakePath()
+		{
+			var directory = System.Environment.GetEnvironmentVariable("FULUMA_TEST_IMAGE_DIR");
+			if (string.IsNullOrEmpty(directory))
+				Assert.Ignore("Set FULUMA_TEST_IMAGE_DIR to save the chord table previews.");
+
+			System.IO.Directory.CreateDirectory(directory);
+			const int rows = 128;
+			const float g = 0.6f;
+			var columns = PointLightChordTable.ColumnsFor(rows);
+			var computeSupported = GpuCapabilities.Current.SupportsComputeShaders && PointLightChordTableGpuBaker.KernelSupported(_compute);
+			foreach (PointLightLookupAccuracy layout in System.Enum.GetValues(typeof(PointLightLookupAccuracy)))
+			{
+				var cpu = PointLightChordTable.BakeData(rows, columns, ChordTableReference.Model(g, columns: layout), Allocator.TempJob);
+				try
+				{
+					Save(directory, layout, "cpu", cpu.ToArray().SelectMany(v => new[] { (float)v.x, (float)v.y }).ToArray());
+				}
+				finally
+				{
+					cpu.Dispose();
+				}
+
+				if (computeSupported)
+				{
+					var compute = BakeWithCompute(rows, g, false, false, layout);
+					Save(directory, layout, "compute", ReadBack(compute));
+					Object.DestroyImmediate(compute);
+				}
+
+				var triangle = BakeWithTriangle(rows, g, false, false, layout);
+				Save(directory, layout, "raster", ReadBack(triangle));
+				Object.DestroyImmediate(triangle);
+			}
+
+			TestContext.WriteLine($"{rows} x {columns} tables (g {g}) saved to {directory}, compute {(computeSupported ? "included" : "unsupported")}");
+		}
+
+		private static void Save(string directory, PointLightLookupAccuracy layout, string path, float[] values)
+		{
+			var bytes = new byte[values.Length * sizeof(float)];
+			System.Buffer.BlockCopy(values, 0, bytes, 0, bytes.Length);
+			System.IO.File.WriteAllBytes(System.IO.Path.Combine(directory, $"chord_{layout}_{path}.bin"), bytes);
 		}
 	}
 }

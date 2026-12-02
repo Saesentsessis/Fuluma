@@ -17,12 +17,20 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		public readonly DistanceFalloff Falloff;
 		public readonly LampGlare Glare;
 
+		/// <summary>
+		/// The table's column layout (<see cref="PointLightLookupAccuracy"/>).
+		/// </summary>
+		public readonly PointLightLookupAccuracy Columns;
+
 		/// <param name="anisotropy">Clamped to 0 to <see cref="PointLightChordTable.MaxAnisotropy"/>.</param>
-		public PointLightChordModel(float anisotropy, DistanceFalloff falloff, LampGlare glare)
+		/// <param name="columns"><see cref="Columns"/>.</param>
+		public PointLightChordModel(float anisotropy, DistanceFalloff falloff, LampGlare glare,
+			PointLightLookupAccuracy columns = PointLightLookupAccuracy.FastAngleColumns)
 		{
 			Anisotropy = PointLightChordTable.ClampAnisotropy(anisotropy);
 			Falloff = falloff;
 			Glare = glare;
+			Columns = columns;
 		}
 
 		/// <summary>
@@ -40,12 +48,12 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		public static bool operator !=(PointLightChordModel left, PointLightChordModel right) => left.Equals(right) == false;
 
 		public bool Equals(PointLightChordModel other)
-			=> Anisotropy == other.Anisotropy && Falloff == other.Falloff && Glare == other.Glare;
+			=> Anisotropy == other.Anisotropy && Falloff == other.Falloff && Glare == other.Glare && Columns == other.Columns;
 
 		public override bool Equals(object obj) => obj is PointLightChordModel other && Equals(other);
 
-		public override int GetHashCode() => HashCode.Combine(Anisotropy, (int)Falloff, (int)Glare);
+		public override int GetHashCode() => HashCode.Combine(Anisotropy, (int)Falloff, (int)Glare, (int)Columns);
 
-		public override string ToString() => $"g {Anisotropy}, {Falloff} falloff, {Glare} glare";
+		public override string ToString() => $"g {Anisotropy}, {Falloff} falloff, {Glare} glare, {Columns}";
 	}
 }

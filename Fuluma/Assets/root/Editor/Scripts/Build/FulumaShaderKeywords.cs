@@ -81,6 +81,26 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			KeywordValue.Of("_FULUMA_POINT_LAMP", "Point")
 		});
 
+		/// <summary>
+		/// Whether a point light's profile draws with a two-color gradient (culling draws those lights apart).
+		/// </summary>
+		public static readonly KeywordGroup PointLightProfileColor = new("pointLightProfileColor", "Point Light Profile Color", new[]
+		{
+			KeywordValue.None("Monochrome"),
+			KeywordValue.Of("_FULUMA_2COLOR_GRADIENT_PROFILE", "Two-color gradient")
+		});
+
+		/// <summary>
+		/// The point light lookup table's column layout (<c>FulumaRenderFeature.PointLightLookupAccuracy</c>).
+		/// </summary>
+		public static readonly KeywordGroup PointLightLookupAccuracy = new("pointLightLookupAccuracy", "Point Light Lookup Accuracy", new[]
+		{
+			KeywordValue.None("Fast Angle Columns"),
+			KeywordValue.Of("_FULUMA_ACCURATE_CHORD_COLUMNS", "Accurate Chord Columns"),
+			KeywordValue.Of("_FULUMA_LOG_CHORD_COLUMNS", "Log Chord Columns"),
+			KeywordValue.Of("_FULUMA_SQRT_CHORD_COLUMNS", "Sqrt Chord Columns")
+		});
+
 		public const int QualityAccurate = 0;
 		public const int QualityFast = 1;
 
@@ -117,7 +137,8 @@ namespace Saesentsessis.Fuluma.Editor.Build
 		public static readonly ShaderKeywordSchema PointLight = new("pointLight", PointLightShaderName, "Point Light Shader", new[]
 		{
 			// No phase or quality: every point light draws through the chord table, which holds the phase.
-			DepthSource, NearPlaneFade, ClipClass, DistanceFalloff, LampGlare, GpuBufferType
+			DepthSource, NearPlaneFade, ClipClass, DistanceFalloff, LampGlare, GpuBufferType, PointLightProfileColor,
+			PointLightLookupAccuracy
 		});
 
 		public static readonly ShaderKeywordSchema LightBuffer = new("lightBuffer", LightBufferShaderName, "Light Buffer Shader", new[]
