@@ -92,6 +92,12 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 		public int DynamicCount { get; private set; }
 
 		/// <summary>
+		/// The <see cref="Time.frameCount"/> the dynamic transforms were last written or synced in, -1 before that (tests'
+		/// diagnostics).
+		/// </summary>
+		internal int LastTransformFrame => _lastTransformFrame;
+
+		/// <summary>
 		/// Brings this type's buffers up to date with <paramref name="store"/>: static data, dynamic light data and clip
 		/// box references as dirty ranges, dynamic transforms once per frame through the ring (a job that runs until
 		/// <see cref="CompleteUploads"/>).

@@ -766,8 +766,15 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 			scene.UseDepthPrepassSettings(depthTexture, copyDepthMode, depthPrimingMode);
 
+#if PLATFORM_WEBGL
+			// URP never primes depth for the web (WebGL build targets, Editor included): only a forced prepass gives Auto
+			// one to draw from.
+			var prepass = copyDepthMode == CopyDepthMode.ForcePrepass;
+#else
+			var prepass = true;
+#endif
 			// Deferred renderers never get the buffer before the opaques: Auto draws after them there (by design).
-			var auto = RenderWithTiming(scene, LightBufferTiming.Auto, expectBeforeOpaques: scene.RendersDeferred == false);
+			var auto = RenderWithTiming(scene, LightBufferTiming.Auto, expectBeforeOpaques: prepass && scene.RendersDeferred == false);
 			AssertSamePicture(after, auto, $"AUTO {copyDepthMode} {depthPrimingMode}");
 		}
 

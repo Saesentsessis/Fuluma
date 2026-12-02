@@ -17,7 +17,8 @@ namespace Saesentsessis.Fuluma.Tests
 	/// What only real frames show: the work the package does once per <see cref="Time.frameCount"/> (writing the dynamic
 	/// lights' transforms, polling linked lights) when several cameras render inside one frame, and from one frame to
 	/// the next. Play mode, through the project's render pipeline and the store its renderer feature draws, with the
-	/// public API only; cameras render on request into small textures. Needs a graphics device.
+	/// public API only (plus the mirrors' internal diagnostics in failure messages); cameras render on request into small
+	/// textures. Needs a graphics device.
 	/// </summary>
 	public class PlayModeFrameTests
 	{
@@ -45,10 +46,15 @@ namespace Saesentsessis.Fuluma.Tests
 			public double RightRed, RightGreen, RightBlue;
 			public int BadPixels;
 
+			/// <summary>
+			/// The frame, the store's counts and every GPU mirror's state right after the render (diagnostics).
+			/// </summary>
+			public string State;
+
 			public double Total => Left + Right;
 
 			public override string ToString()
-				=> $"left {Left:F3} (r {LeftRed:F3}, g {LeftGreen:F3}, b {LeftBlue:F3}), right {Right:F3} (r {RightRed:F3}, g {RightGreen:F3}, b {RightBlue:F3})";
+				=> $"left {Left:F3} (r {LeftRed:F3}, g {LeftGreen:F3}, b {LeftBlue:F3}), right {Right:F3} (r {RightRed:F3}, g {RightGreen:F3}, b {RightBlue:F3}); {State}";
 		}
 
 		[UnitySetUp]
@@ -151,7 +157,11 @@ namespace Saesentsessis.Fuluma.Tests
 			RenderTexture.active = previous;
 
 			var pixels = _readback.GetPixels();
-			var picture = new Picture();
+			var picture = new Picture
+			{
+				State = $"frame {Time.frameCount}, store points {_store.StaticPointLightCount}+{_store.DynamicPointLightCount}, " +
+				        $"mirrors {Rendering.Buffers.LightGpuMirror.DescribeMirrorsForTests()}"
+			};
 			for (var y = 0; y < Size; y++)
 			for (var x = 0; x < Size; x++)
 			{
@@ -261,6 +271,7 @@ namespace Saesentsessis.Fuluma.Tests
 			var sameFrame = Render(_secondCamera);
 			Assert.AreEqual(frame, Time.frameCount, "Both renders belong to one frame.");
 			Assert.AreEqual(0, sameFrame.BadPixels);
+			Debug.Log($"ADDED MID-FRAME first: {first}; same frame after the add: {sameFrame}");
 			AssertSame(first.Left, sameFrame.Left, "The resident light is unchanged in the same frame");
 			AssertDark(sameFrame.Right, sameFrame.Left, "The new light isn't drawn in the frame it was added in", sameFrame);
 

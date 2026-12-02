@@ -124,7 +124,8 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 		}
 
 		/// <summary>
-		/// Every live mirror: its store's name, buffer kind and holder count (tests' diagnostics).
+		/// Every live mirror: its identity, store's name, buffer kind, holder count, and per light type the static and
+		/// dynamic counts it draws with and the frame its dynamic ring was last written (tests' diagnostics).
 		/// </summary>
 		internal static string DescribeMirrorsForTests()
 		{
@@ -132,8 +133,11 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 			foreach (var mirror in Mirrors.Values)
 			{
 				var store = mirror._store;
-				text.Append($"[{(store == null ? "destroyed store" : store.name)}, {(mirror._constantBuffers ? "constant" : "structured")}, ");
-				text.Append($"{mirror._refCount} holder(s)] ");
+				text.Append($"[#{System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(mirror)} ");
+				text.Append($"{(store == null ? "destroyed store" : store.name)}, {(mirror._constantBuffers ? "constant" : "structured")}, ");
+				text.Append($"{mirror._refCount} holder(s), ");
+				text.Append($"spots {mirror.SpotLights.StaticCount}+{mirror.SpotLights.DynamicCount} ring frame {mirror.SpotLights.LastTransformFrame}, ");
+				text.Append($"points {mirror.PointLights.StaticCount}+{mirror.PointLights.DynamicCount} ring frame {mirror.PointLights.LastTransformFrame}] ");
 			}
 
 			return text.ToString();
