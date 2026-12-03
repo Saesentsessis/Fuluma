@@ -374,6 +374,14 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private LookupTable _gradientTable;
 
 		/// <summary>
+		/// The tables of new rows or columns, held from the change until a settle has given them this pass's slices: until
+		/// then the lights keep drawing from the current ones (<see cref="SwitchToSettledTables"/>).
+		/// </summary>
+		private LookupTable _nextChordTable;
+		private LookupTable _nextGradientTable;
+		private bool _nextTablesSettled;
+
+		/// <summary>
 		/// The scattering settings the Scattering slice is baked from, and the falloff and lamp every slice uses.
 		/// </summary>
 		private PointLightChordModel _lookupModel;
@@ -391,10 +399,16 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private LookupTableStrategy _lookupStrategy;
 
 		/// <summary>
-		/// Profile index to chord table slice (indices whose profile has no slice yet map to 0), uploaded as
-		/// <see cref="_profileRemap"/>; and the tables' layout versions it was built for.
+		/// Profile index to chord table slice, uploaded as <see cref="_profileRemap"/>; and the tables' layout versions it
+		/// was built for. A profile whose key has no slice yet keeps the slice of the key it last drew with while that one
+		/// exists (<see cref="_boundKeys"/>), else -1: the shader skips its lights for the frame.
 		/// </summary>
-		private Unity.Collections.NativeList<ushort> _remap;
+		private Unity.Collections.NativeList<short> _remap;
+
+		/// <summary>
+		/// Per profile index, the slice key it last drew with (<see cref="UpdateRemap"/>).
+		/// </summary>
+		private Unity.Collections.NativeList<BoundKey> _boundKeys;
 		private int _remapChordLayout = -1;
 		private int _remapGradientLayout = -1;
 		private bool _remapStale = true;
@@ -545,7 +559,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				CreateLowResolutionMaterial();
 
 			_culler = new PointLightCuller();
-			_remap = new Unity.Collections.NativeList<ushort>(16, Unity.Collections.Allocator.Persistent);
+			_remap = new Unity.Collections.NativeList<short>(16, Unity.Collections.Allocator.Persistent);
+			_boundKeys = new Unity.Collections.NativeList<BoundKey>(16, Unity.Collections.Allocator.Persistent);
 			// At construction, not lazily: a pass URP rebuilds mid-frame picks up the table its predecessor let go of, with
 			// its slices, before the next settle.
 			AcquireLookupTables();
@@ -787,6 +802,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		internal string DescribeChordSlices() => _chordTable?.DescribeSlices() ?? "no table";
 
 		/// <summary>
+		/// What a camera's preparation does for the tables, alone (tests: its allocations).
+		/// </summary>
+		internal void RefreshLookupBindingsForTests() => RefreshLookupBindings();
+
+		/// <summary>
 		/// Slices holding a profile some light uses (or used within the release delay), as of the last prepared camera
 		/// (tests).
 		/// </summary>
@@ -864,7 +884,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		{
 			// Without point lights in the store's GPU copy (uploaded before any camera), or a table to draw them through,
 			// there is nothing to cull.
-			if (IsCreated == false || camera == null || HasLookupTable == false ||
+			if (IsCreated == false || camera == null || PrepareLookupTable() == false ||
 			    _mirror.PointLights.StaticCount + _mirror.PointLights.DynamicCount == 0)
 				return;
 
@@ -887,6 +907,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_gradientTable = null;
 			if (_remap.IsCreated)
 				_remap.Dispose();
+
+			if (_boundKeys.IsCreated)
+				_boundKeys.Dispose();
+
+			ReleaseNextTables();
 
 			CoreUtils.Destroy(_profileRemap);
 			_profileRemap = null;
@@ -956,11 +981,20 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private bool OwnerDraws => Owner is null || (Owner != null && Owner.isActive);
 
 		/// <summary>
-		/// Whether the chord table has slices (its texture is created when this pass's camera first reads it): point lights
-		/// draw only through it. It has none before the settle that gives this pass's lights their slices (a pass rebuilt
-		/// mid-frame with new table settings skips that frame instead of reading an unbound array).
+		/// Before a camera culls or prepares: switches to the next tables once settled, and brings the drawn chord table's
+		/// texture up to date (created by its first reader). Point lights draw only through it: false while it has no
+		/// slices or texture (a pass rebuilt mid-frame with new table settings has none: it skips that frame instead of
+		/// reading an unbound array).
 		/// </summary>
-		private bool HasLookupTable => _chordTable != null && _chordTable.Capacity > 0;
+		private bool PrepareLookupTable()
+		{
+			SwitchToSettledTables();
+			if (_chordTable == null || _chordTable.Capacity == 0)
+				return false;
+
+			_chordTable.BeforeCamera();
+			return _chordTable.Texture != null;
+		}
 
 		/// <summary>
 		/// Starts preparing a camera: takes the camera whose culling <see cref="BeginCulling"/> started (consumed whatever
@@ -971,7 +1005,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		{
 			culledCamera = _cullingCamera;
 			_cullingCamera = null;
-			if (IsCreated && HasLookupTable && _mirror.PointLights.StaticCount + _mirror.PointLights.DynamicCount > 0)
+			if (IsCreated && PrepareLookupTable() && _mirror.PointLights.StaticCount + _mirror.PointLights.DynamicCount > 0)
 				return true;
 
 			// Nothing drawn: the last camera's statistics are this one's zeros, not a previous camera's.
@@ -1414,20 +1448,66 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			material.SetKeyword(_falloffUnityKeyword, _lookupModel.UnityFalloff);
 			material.SetKeyword(_pointLampKeyword, _lookupModel.PointLamp);
-			material.SetKeyword(_accurateChordColumnsKeyword, _lookupModel.Columns == PointLightLookupAccuracy.AccurateChordColumns);
+			// The column layout of the table drawn from (the next one's only once it is drawn).
+			var columns = _chordTable != null ? _chordTable.Key.Columns : _lookupColumns;
+			material.SetKeyword(_accurateChordColumnsKeyword, columns == PointLightLookupAccuracy.AccurateChordColumns);
 		}
 
 		/// <summary>
-		/// Holds the chord and gradient tables of this pass's rows and column layout from the registry (letting go of the
-		/// previous ones): the slices land in them from the next settle.
+		/// Holds the chord and gradient tables of this pass's rows and column layout from the registry. At construction they
+		/// are the drawn ones; after a change they are the next ones, drawn once a settle has given them their slices
+		/// (<see cref="SwitchToSettledTables"/>), the current ones meanwhile. Changing back before that drops the next ones.
 		/// </summary>
 		private void AcquireLookupTables()
 		{
+			var chordKey = new LookupTableKey(LookupTableKind.PointChord, _lookupRows, _lookupColumns);
+			var gradientKey = new LookupTableKey(LookupTableKind.PointGradient, _lookupRows, _lookupColumns);
+			ReleaseNextTables();
+			if (_chordTable == null)
+			{
+				_chordTable = LookupTableRegistry.Acquire(chordKey);
+				_gradientTable = LookupTableRegistry.Acquire(gradientKey);
+				_remapStale = true;
+				return;
+			}
+
+			if (_chordTable.Key.Equals(chordKey))
+				return;
+
+			_nextChordTable = LookupTableRegistry.Acquire(chordKey);
+			_nextGradientTable = LookupTableRegistry.Acquire(gradientKey);
+			_nextTablesSettled = false;
+		}
+
+		private void ReleaseNextTables()
+		{
+			LookupTableRegistry.Release(_nextChordTable);
+			LookupTableRegistry.Release(_nextGradientTable);
+			_nextChordTable = null;
+			_nextGradientTable = null;
+			_nextTablesSettled = false;
+		}
+
+		/// <summary>
+		/// Draws from the next tables once a settle has given them this pass's slices, letting the current ones go; called
+		/// before a camera culls or prepares, so a camera never finds the current tables without slices.
+		/// </summary>
+		private void SwitchToSettledTables()
+		{
+			if (_nextChordTable == null || _nextTablesSettled == false)
+				return;
+
 			LookupTableRegistry.Release(_chordTable);
 			LookupTableRegistry.Release(_gradientTable);
-			_chordTable = LookupTableRegistry.Acquire(new LookupTableKey(LookupTableKind.PointChord, _lookupRows, _lookupColumns));
-			_gradientTable = LookupTableRegistry.Acquire(new LookupTableKey(LookupTableKind.PointGradient, _lookupRows, _lookupColumns));
+			_chordTable = _nextChordTable;
+			_gradientTable = _nextGradientTable;
+			_nextChordTable = null;
+			_nextGradientTable = null;
+			_nextTablesSettled = false;
 			_remapStale = true;
+			ApplyModelKeywords(_material);
+			ApplyModelKeywords(_lowResolutionMaterial);
+			_holderVersion++;
 		}
 
 		/// <summary>
@@ -1440,8 +1520,23 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			if (IsCreated == false || _chordTable == null || OwnerDraws == false)
 				return;
 
-			requests.Configure(_chordTable, _lookupBaking, _lookupCompute, _lookupRasterShader, _lookupStrategy);
-			requests.Configure(_gradientTable, _lookupBaking, _lookupCompute, _lookupRasterShader, _lookupStrategy);
+			// Pending new tables get the slices, and the current ones keep being asked for theirs until the switch (drawn
+			// meanwhile, maybe for longer if the settings change again before it).
+			_nextTablesSettled = _nextChordTable != null;
+			if (_nextChordTable != null)
+				RequestSlices(requests, _nextChordTable, _nextGradientTable, false);
+
+			RequestSlices(requests, _chordTable, _gradientTable, true);
+		}
+
+		/// <summary>
+		/// The slices of every profile index some light uses, in <paramref name="chordTable"/> and (colored profiles)
+		/// <paramref name="gradientTable"/>; with <paramref name="hashKeys"/>, marks the remap stale when the keys changed.
+		/// </summary>
+		private void RequestSlices(LookupRequestList requests, LookupTable chordTable, LookupTable gradientTable, bool hashKeys)
+		{
+			requests.Configure(chordTable, _lookupBaking, _lookupCompute, _lookupRasterShader, _lookupStrategy);
+			requests.Configure(gradientTable, _lookupBaking, _lookupCompute, _lookupRasterShader, _lookupStrategy);
 
 			var store = _mirror?.Store;
 			var range = store != null ? store.PointLightProfileRange : 0;
@@ -1454,9 +1549,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				var entry = ProfileEntry(profile);
 				var key = SliceKeyOf(entry);
 				var gradient = entry != null && entry.HasTwoColorGradient;
-				requests.Add(_chordTable, profile, key, entry, _profileReleaseDelay);
+				requests.Add(chordTable, profile, key, entry, _profileReleaseDelay);
 				if (gradient)
-					requests.Add(_gradientTable, profile, key, entry, _profileReleaseDelay);
+					requests.Add(gradientTable, profile, key, entry, _profileReleaseDelay);
 
 				keysHash = keysHash * 31 + profile;
 				keysHash = keysHash * 31 + key.GetHashCode() + (gradient ? 1 : 0);
@@ -1464,7 +1559,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			// A key can change without the table's layout changing (an edited profile finds the slice its old anisotropy
 			// still holds): rebuild the remap whenever the keys asked for change.
-			if (keysHash != _requestedKeysHash)
+			if (hashKeys && keysHash != _requestedKeysHash)
 			{
 				_requestedKeysHash = keysHash;
 				_remapStale = true;
@@ -1499,9 +1594,21 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			if (_gradientTable == null || entry == null || entry.HasTwoColorGradient == false)
 				return false;
 
-			slice = _gradientTable.SliceOf(SliceKeyOf(entry));
+			var key = SliceKeyOf(entry);
+			slice = _gradientTable.SliceOf(key);
+			if (slice < 0 && profile < _boundKeys.Length && _boundKeys[profile].Valid && CanDrawInstead(_boundKeys[profile].Key, key))
+				slice = _gradientTable.SliceOf(_boundKeys[profile].Key);
+
 			return slice >= 0;
 		}
+
+		/// <summary>
+		/// Whether a light may draw <paramref name="previous"/>'s slice while <paramref name="key"/>'s has none: the same
+		/// profile (or the Scattering settings) and the same falloff and lamp, which the shader's keywords already follow;
+		/// only the anisotropy (the table's own content) may differ for that frame.
+		/// </summary>
+		private static bool CanDrawInstead(in LookupSliceKey previous, in LookupSliceKey key)
+			=> previous.Profile == key.Profile && previous.Falloff == key.Falloff && previous.Glare == key.Glare;
 
 		/// <summary>
 		/// Profile indices the remap covers: up to the list's length and the store's range.
@@ -1510,17 +1617,26 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			=> math.max(math.max(1, _mirror?.Store != null ? _mirror.Store.PointLightProfileRange : 0), _lookupProfiles.Length + 1);
 
 		/// <summary>
-		/// Profile index to chord table slice, for every index a light may hold (0 for a profile without a slice yet).
+		/// Profile index to chord table slice, for every index a light may hold: the slice of its key, else the slice of the
+		/// key it last drew with if that one differs only in anisotropy (<see cref="CanDrawInstead"/>) and is still kept,
+		/// else -1 (the shader skips its lights this frame).
 		/// </summary>
 		private void UpdateRemap()
 		{
 			var length = RemapLength;
 			_remap.Resize(length, Unity.Collections.NativeArrayOptions.UninitializedMemory);
+			_boundKeys.Resize(length, Unity.Collections.NativeArrayOptions.ClearMemory);
 			_drawsGradients = false;
 			for (var profile = 0; profile < length; profile++)
 			{
-				var slice = _chordTable != null ? _chordTable.SliceOf(SliceKeyOf(ProfileEntry(profile))) : -1;
-				_remap[profile] = (ushort)math.max(slice, 0);
+				var key = SliceKeyOf(ProfileEntry(profile));
+				var slice = _chordTable != null ? _chordTable.SliceOf(key) : -1;
+				if (slice >= 0)
+					_boundKeys[profile] = new BoundKey { Key = key, Valid = true };
+				else if (_chordTable != null && _boundKeys[profile].Valid && CanDrawInstead(_boundKeys[profile].Key, key))
+					slice = _chordTable.SliceOf(_boundKeys[profile].Key);
+
+				_remap[profile] = (short)slice;
 				_drawsGradients |= TryGetGradientSlice(profile, out _);
 			}
 		}
@@ -1695,6 +1811,15 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			/// The camera's culler, set when the pass executes (after <see cref="FinishCulling"/>).
 			/// </summary>
 			public PointLightCuller Culler;
+		}
+
+		/// <summary>
+		/// A slice key a profile index drew with (<see cref="_boundKeys"/>); not valid before its first slice.
+		/// </summary>
+		private struct BoundKey
+		{
+			public LookupSliceKey Key;
+			public bool Valid;
 		}
 	}
 }

@@ -504,9 +504,25 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// The shared chord table (<see cref="LookupTableRegistry"/>) Accurate lights read the inner cone's segment from
 		/// (<see cref="SetInnerTable"/>), held for the feature's Lookup Table settings; null while off. This pass asks for
 		/// the slice of the Scattering settings (<see cref="_innerTableKey"/>) while the store has spot lights, and binds it
-		/// when a camera is prepared (the keyword is on only while the slice exists).
+		/// when a camera is prepared. With the table on, the lights draw only through it: while it has no slice for them
+		/// (the key it last drew with included) they are skipped, like point lights (players keep only the table variant).
+		/// Always sqrt columns: the spot shader reads no other layout.
 		/// </summary>
 		private LookupTable _innerTable;
+
+		/// <summary>
+		/// The table of new rows, held from the change until a settle has given it the slice: until then the lights keep
+		/// drawing from <see cref="_innerTable"/> (<see cref="SwitchToSettledInnerTable"/>).
+		/// </summary>
+		private LookupTable _nextInnerTable;
+		private bool _nextInnerTableSettled;
+
+		/// <summary>
+		/// The slice key the lights last drew with: drawn while the current key has no slice yet (a Scattering change made
+		/// after this frame's settle).
+		/// </summary>
+		private LookupSliceKey _boundInnerKey;
+		private bool _innerKeyBound;
 
 		private LookupTableSettings _innerTableSettings = new(PointLightChordTable.Rows, PointLightLookupAccuracy.SqrtChordColumns,
 			LookupTableBaking.PreferGPUCompute, LookupTableStrategy.FewerRebuilds, 15f, null, null);
@@ -518,6 +534,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		private bool _innerTableDrawing;
 		private int _innerTableLayout = -1;
+		private int _innerTableSlice = -1;
 
 		/// <summary>
 		/// The downsampled light buffer this pass draws into; null at full resolution.
@@ -872,22 +889,99 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// <summary>
 		/// Accurate lights integrate the inner cone's segment of each ray from the shared chord lookup table (shader variant
 		/// <c>_FULUMA_SPOT_INNER_TABLE</c>: two fetches instead of its quadrature, exact with any phase), held for
-		/// <paramref name="settings"/> (the feature's Lookup Table settings). Off: the quadrature. Applies from the next settle
-		/// (the slice) and camera (the binding).
+		/// <paramref name="settings"/> (the feature's Lookup Table settings; always sqrt columns, whatever their Accuracy: the
+		/// spot shader reads no other layout). Off: the quadrature. Applies from the next settle (the slice) and camera (the
+		/// binding); new rows are drawn once a settle has given their table the slice, the current table meanwhile.
 		/// </summary>
 		public void SetInnerTable(bool enabled, in LookupTableSettings settings)
 		{
-			var key = new LookupTableKey(LookupTableKind.PointChord, settings.Rows, settings.Columns);
-			var tableChanged = enabled != (_innerTable != null) || (_innerTable != null && _innerTable.Key.Equals(key) == false);
+			var key = new LookupTableKey(LookupTableKind.PointChord, settings.Rows, PointLightLookupAccuracy.SqrtChordColumns);
 			_innerTableEnabled = enabled;
 			_innerTableSettings = settings;
-			if (tableChanged == false || IsCreated == false)
+			if (IsCreated == false)
+				return;
+
+			// Called on every scattering change: a pending table for the same rows stays pending (and settled).
+			if (enabled && _nextInnerTable != null && _nextInnerTable.Key.Equals(key))
+				return;
+
+			ReleaseNextInnerTable();
+			if (enabled == false)
+			{
+				LookupTableRegistry.Release(_innerTable);
+				_innerTable = null;
+				_innerKeyBound = false;
+			}
+			else if (_innerTable == null)
+			{
+				_innerTable = LookupTableRegistry.Acquire(key);
+			}
+			else if (_innerTable.Key.Equals(key) == false)
+			{
+				_nextInnerTable = LookupTableRegistry.Acquire(key);
+				return;
+			}
+			else
+			{
+				return;
+			}
+
+			_innerTableLayout = -1;
+			_holderVersion++;
+		}
+
+		private void ReleaseNextInnerTable()
+		{
+			LookupTableRegistry.Release(_nextInnerTable);
+			_nextInnerTable = null;
+			_nextInnerTableSettled = false;
+		}
+
+		/// <summary>
+		/// Draws from the next table once a settle has given it the slice, letting the current one go; called before a camera
+		/// culls or prepares.
+		/// </summary>
+		private void SwitchToSettledInnerTable()
+		{
+			if (_nextInnerTable == null || _nextInnerTableSettled == false)
 				return;
 
 			LookupTableRegistry.Release(_innerTable);
-			_innerTable = enabled ? LookupTableRegistry.Acquire(key) : null;
+			_innerTable = _nextInnerTable;
+			_nextInnerTable = null;
+			_nextInnerTableSettled = false;
 			_innerTableLayout = -1;
-			_holderVersion++;
+		}
+
+		/// <summary>
+		/// The slice the lights draw with: the Scattering settings' key, else the key they last drew with while it is kept
+		/// and differs only in anisotropy (the falloff and lamp in the shader already follow the new settings); -1 for none.
+		/// </summary>
+		private int InnerTableSlice()
+		{
+			var slice = _innerTable.SliceOf(_innerTableKey);
+			var drawInstead = _innerKeyBound && _boundInnerKey.Falloff == _innerTableKey.Falloff &&
+			                  _boundInnerKey.Glare == _innerTableKey.Glare;
+			return slice < 0 && drawInstead ? _innerTable.SliceOf(_boundInnerKey) : slice;
+		}
+
+		/// <summary>
+		/// Before a camera culls or prepares: switches to the next table once settled, and with the table on brings its
+		/// texture up to date (created by its first reader).
+		/// </summary>
+		/// <returns>True when the table is on but has no slice or texture for the lights (not settled for them yet): they are
+		/// skipped this camera, every LOD (one frame).</returns>
+		private bool InnerTableMissing()
+		{
+			SwitchToSettledInnerTable();
+			if (_innerTableEnabled == false)
+				return false;
+
+			if (_innerTable == null || InnerTableSlice() < 0)
+				return true;
+
+			_innerTable.BeforeCamera();
+			return _innerTable.Texture == null;
 		}
 
 		/// <summary>
@@ -900,7 +994,16 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			    _mirror.Store == null || _mirror.Store.SpotLightCount == 0)
 				return;
 
+			// A pending new table gets the slice, and the current one keeps being asked for its own until the switch (drawn
+			// meanwhile, maybe for longer if the settings change again before it).
+			_nextInnerTableSettled = _nextInnerTable != null;
 			var settings = _innerTableSettings;
+			if (_nextInnerTable != null)
+			{
+				requests.Configure(_nextInnerTable, settings.Baking, settings.Compute, settings.RasterShader, settings.Strategy);
+				requests.Add(_nextInnerTable, 0, _innerTableKey, null, settings.ReleaseDelay);
+			}
+
 			requests.Configure(_innerTable, settings.Baking, settings.Compute, settings.RasterShader, settings.Strategy);
 			requests.Add(_innerTable, 0, _innerTableKey, null, settings.ReleaseDelay);
 		}
@@ -921,6 +1024,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// The inner cone's table texture while lights draw with it (tests), or null.
 		/// </summary>
 		internal Texture InnerTable => _innerTableDrawing ? _innerTable?.Texture : null;
+
+		/// <summary>
+		/// What a camera's preparation does for the inner cone table, alone (tests: its allocations).
+		/// </summary>
+		internal void RefreshInnerTableBindingForTests() => RefreshInnerTableBinding();
 
 		/// <summary>
 		/// Limits lights by their clip boxes (<see cref="Saesentsessis.Fuluma.Rendering.Components.FakeLightClipBox"/>).
@@ -964,8 +1072,10 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		public void BeginCulling(Camera camera, Matrix4x4 view, Matrix4x4 projection, Vector3 position)
 		{
-			// Without spot lights in the store's GPU copy (uploaded before any camera) there is nothing to cull.
-			if (IsCreated == false || camera == null || _mirror.SpotLights.StaticCount + _mirror.SpotLights.DynamicCount == 0)
+			// Without spot lights in the store's GPU copy (uploaded before any camera), or the table slice they draw with,
+			// there is nothing to cull.
+			if (IsCreated == false || camera == null || InnerTableMissing() ||
+			    _mirror.SpotLights.StaticCount + _mirror.SpotLights.DynamicCount == 0)
 				return;
 
 			ScheduleCulling(camera, view, projection, position);
@@ -983,6 +1093,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			LookupTableRegistry.Unregister(this);
 			LookupTableRegistry.Release(_innerTable);
 			_innerTable = null;
+			ReleaseNextInnerTable();
 
 			_clipBoxesEnabled = false;
 			LightGpuMirror.UntraceHolder(this);
@@ -1043,7 +1154,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		{
 			culledCamera = _cullingCamera;
 			_cullingCamera = null;
-			if (IsCreated && _mirror.SpotLights.StaticCount + _mirror.SpotLights.DynamicCount > 0)
+			if (IsCreated && InnerTableMissing() == false && _mirror.SpotLights.StaticCount + _mirror.SpotLights.DynamicCount > 0)
 				return true;
 
 			// Nothing drawn: the last camera's statistics are this one's zeros, not a previous camera's.
@@ -1427,8 +1538,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 		/// <summary>
 		/// Before a camera draws: uploads the table's finished CPU bakes (GPU bakes are recorded by the path's own hook), and
-		/// switches the holders to the table (keyword, texture, addressing, slice) while the Scattering slice exists, or back
-		/// to the quadrature while it doesn't (not settled yet, or off); rebinds when the table's layout changed.
+		/// binds the table (keyword, texture, addressing, slice) while it is on, or the quadrature while it is off (a camera
+		/// with the table on and no slice was skipped before this, <see cref="InnerTableMissing"/>); rebinds when the table's
+		/// layout or the slice changed.
 		/// </summary>
 		private void RefreshInnerTableBinding()
 		{
@@ -1436,14 +1548,21 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			if (_innerTableEnabled && _innerTable != null)
 			{
 				_innerTable.BeforeCamera();
-				slice = _innerTable.Texture != null ? _innerTable.SliceOf(_innerTableKey) : -1;
+				slice = _innerTable.Texture != null ? InnerTableSlice() : -1;
+				if (slice >= 0 && _innerTable.SliceOf(_innerTableKey) == slice)
+				{
+					_boundInnerKey = _innerTableKey;
+					_innerKeyBound = true;
+				}
 			}
 
 			var drawing = slice >= 0;
-			if (drawing == _innerTableDrawing && (drawing == false || _innerTable.LayoutVersion == _innerTableLayout))
+			if (drawing == _innerTableDrawing && slice == _innerTableSlice &&
+			    (drawing == false || _innerTable.LayoutVersion == _innerTableLayout))
 				return;
 
 			_innerTableDrawing = drawing;
+			_innerTableSlice = slice;
 			_innerTableLayout = drawing ? _innerTable.LayoutVersion : -1;
 			BindInnerTable(_material, slice);
 			BindInnerTable(_lowResolutionMaterial, slice);

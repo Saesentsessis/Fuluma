@@ -38,7 +38,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				return;
 
 			// The tables settled before any camera; their pending GPU bakes go first (once per camera: the spot pass's setup
-			// may have recorded them).
+			// may have recorded them), for the tables this camera draws.
+			SwitchToSettledTables();
 			_chordTable?.BakeOnGpu(cmd);
 			_gradientTable?.BakeOnGpu(cmd);
 		}

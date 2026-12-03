@@ -4,16 +4,6 @@ Known issues and ideas not scheduled for a release yet. Newest first.
 
 ## Issues
 
-### Lookup table registry: open points from Fable 5.2's review (2026-12-03)
-
-- **A profile first used after the settle** (a light added between cameras) maps to slice 0 for that frame (another
-  profile's look for one frame). A remap sentinel the shader skips would hide it.
-- **Test gaps:** the Compatibility path with spot and point sharing one GPU bake (compute and raster); a render texture
-  that lost its content on a shared table; `ReleaseAll` with CPU bakes in flight and a `FULUMA_LEGACY_LIFECYCLE` run;
-  `HolderLacksShaders` (a consumer without bake shaders first); LeastMemory packing keeps slice content (render
-  compare); the spot inner table before its first settle and through constant buffers; a GC allocation assert around a
-  settle and a render; a mid-frame renderer rebuild with changed rows.
-
 ### Point light lookup table: a disc at the lamp with the camera inside the lamp's core
 
 - **Seen:** 2026-12-02, by the user, WebGL 2 player (lookup table, Henyey-Greenstein g 0.8, CPU bake), with the camera

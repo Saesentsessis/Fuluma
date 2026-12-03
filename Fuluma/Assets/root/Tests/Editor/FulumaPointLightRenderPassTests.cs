@@ -714,6 +714,329 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			}
 		}
 
+		/// <summary>
+		/// A profile whose slice key appears only after the frame's settle, with nothing drawn before it (here: the
+		/// feature's profile list replaced between the settle and the camera, the light's profile never drawn): its lights
+		/// are skipped for that frame (remap -1) instead of drawing another profile's slice, and drawn from the next one.
+		/// </summary>
+		[Test]
+		public void Render_ProfileWithoutASliceYet_IsSkippedForTheFrame()
+		{
+			var first = Profile(LightProfileSource.Model, 0.2f);
+			var replacement = Profile(LightProfileSource.Model, 0.8f);
+			try
+			{
+				using var scene = new RenderScene(1, Size);
+				scene.SetCamera(Vector3.zero, Vector3.forward);
+				scene.UsePointLightProfiles(first);
+				var data = RenderScene.DefaultTestPointLight();
+				data.Profile = 1;
+				scene.AddPointLight(new Vector3(0.5f, -0.3f, 6f), data);
+
+				var slice = 0;
+				scene.OnNextCamera(() => scene.UsePointLightProfiles(replacement));
+				var skipped = scene.RenderLightContribution(() => slice = scene.Feature.PointLightRenderPass.SliceOfProfile(1));
+				Assert.AreEqual(-1, slice, "No slice for the replacement yet, none drawn before: the sentinel.");
+				Assert.AreEqual(0.0, Total(skipped), 1e-6, "The light is skipped for the frame.");
+
+				var drawn = scene.RenderLightContribution(() => slice = scene.Feature.PointLightRenderPass.SliceOfProfile(1));
+				Assert.GreaterOrEqual(slice, 0);
+				Assert.Greater(Total(drawn), 0.0, "Drawn from the next frame.");
+			}
+			finally
+			{
+				Object.DestroyImmediate(first);
+				Object.DestroyImmediate(replacement);
+			}
+		}
+
+		/// <summary>
+		/// The table's rows changed between the settle and a camera: point lights and the spot lights' inner cone keep
+		/// drawing from the previous table (the same picture) until a settle has given the new one their slices, then switch.
+		/// </summary>
+		[Test]
+		public void Render_TableChangedBetweenCameras_BothLightTypesDrawThePreviousTableUntilTheSettle()
+		{
+			using var scene = new RenderScene(1, Size);
+			scene.SetCamera(Vector3.zero, Vector3.forward);
+			scene.UseScattering(ScatteringPhase.HenyeyGreenstein, 0.6f, DistanceFalloff.RangeScaled, LampGlare.None);
+			scene.UsePointLightLookupTable(PointLightChordTable.Rows, LookupTableBaking.PreferGPUCompute);
+			scene.AddPointLight(new Vector3(0.5f, -0.3f, 6f));
+			scene.AddLight(new Vector3(-1.5f, 0f, 7f), Quaternion.LookRotation(new Vector3(0.6f, 0f, 1f)));
+
+			Texture pointTable = null, spotTable = null;
+			void ReadTables()
+			{
+				pointTable = scene.Feature.PointLightRenderPass.ChordTable;
+				spotTable = scene.Feature.SpotLightRenderPass.InnerTable;
+			}
+
+			var before = scene.RenderLightContribution(ReadTables);
+			Assert.IsNotNull(pointTable);
+			Assert.AreSame(pointTable, spotTable, "Both light types read the shared table.");
+			var previous = pointTable;
+
+			scene.OnNextCamera(() => scene.UsePointLightLookupTable(64, LookupTableBaking.PreferGPUCompute));
+			var during = scene.RenderLightContribution(ReadTables);
+			Assert.AreSame(previous, pointTable, "Point lights: the previous table until the settle.");
+			Assert.AreSame(previous, spotTable, "Spot lights: the previous table until the settle.");
+			Assert.AreEqual(Total(before), Total(during), Total(before) * 1e-4, "The same picture meanwhile.");
+
+			var after = scene.RenderLightContribution(ReadTables);
+			Assert.AreNotSame(previous, pointTable, "Switched after the settle.");
+			Assert.AreEqual(64, pointTable.height, "The new table's rows.");
+			Assert.AreSame(pointTable, spotTable);
+			Assert.AreEqual(Total(before), Total(after), Total(before) * 0.02, "A coarser table, about the same picture.");
+		}
+
+		/// <summary>
+		/// A Scattering change between the settle and a camera, point lights: while the new key has no slice, they draw the
+		/// slice they last drew with if only the anisotropy changed (the same picture as before), and are skipped for the
+		/// frame if the falloff changed (the shader's keywords already follow it); the next frame draws the new settings.
+		/// </summary>
+		[Test]
+		public void Render_ScatteringChangedBetweenCameras_PointLightsDrawThePreviousSliceOnlyForAnAnisotropyChange()
+		{
+			using var scene = new RenderScene(1, Size);
+			scene.SetCamera(Vector3.zero, Vector3.forward);
+			scene.UseScattering(ScatteringPhase.HenyeyGreenstein, 0.5f, DistanceFalloff.RangeScaled, LampGlare.None);
+			scene.AddPointLight(new Vector3(0.8f, -0.4f, 6f));
+
+			var before = scene.RenderLightContribution();
+			scene.OnNextCamera(() => scene.UseScattering(ScatteringPhase.HenyeyGreenstein, 0.7f, DistanceFalloff.RangeScaled, LampGlare.None));
+			var during = scene.RenderLightContribution();
+			var after = scene.RenderLightContribution();
+			Assert.Greater(Total(before), 0.0);
+			Assert.AreEqual(Total(before), Total(during), Total(before) * 1e-4, "The previous slice meanwhile.");
+			Assert.Greater(math.abs(Total(after) - Total(before)), Total(before) * 1e-3, "Then the new anisotropy.");
+
+			scene.OnNextCamera(() => scene.UseScattering(ScatteringPhase.HenyeyGreenstein, 0.7f, DistanceFalloff.Unity, LampGlare.None));
+			Assert.AreEqual(0.0, Total(scene.RenderLightContribution()), 1e-6, "A falloff change: skipped for the frame.");
+			Assert.Greater(Total(scene.RenderLightContribution()), 0.0, "Then drawn.");
+		}
+
+		/// <summary>
+		/// The same for spot lights: an anisotropy change keeps the previous slice for the inner cone (drawn, the penumbra
+		/// already with the new phase), a falloff change skips the frame.
+		/// </summary>
+		[Test]
+		public void Render_ScatteringChangedBetweenCameras_SpotLightsLikePointLights()
+		{
+			using var scene = new RenderScene(1, Size);
+			scene.SetCamera(Vector3.zero, Vector3.forward);
+			scene.UseScattering(ScatteringPhase.HenyeyGreenstein, 0.5f, DistanceFalloff.RangeScaled, LampGlare.None);
+			scene.AddLight(new Vector3(-1.5f, 0f, 7f), Quaternion.LookRotation(new Vector3(0.6f, 0f, 1f)));
+
+			Texture table = null;
+			var before = scene.RenderLightContribution();
+			scene.OnNextCamera(() => scene.UseScattering(ScatteringPhase.HenyeyGreenstein, 0.7f, DistanceFalloff.RangeScaled, LampGlare.None));
+			var during = scene.RenderLightContribution(() => table = scene.Feature.SpotLightRenderPass.InnerTable);
+			Assert.IsNotNull(table, "The previous slice meanwhile.");
+			Assert.Greater(Total(during), Total(before) * 0.5);
+
+			scene.OnNextCamera(() => scene.UseScattering(ScatteringPhase.HenyeyGreenstein, 0.7f, DistanceFalloff.Unity, LampGlare.None));
+			Assert.AreEqual(0.0, Total(scene.RenderLightContribution()), 1e-6, "A falloff change: skipped for the frame.");
+			Assert.Greater(Total(scene.RenderLightContribution()), 0.0, "Then drawn.");
+		}
+
+		/// <summary>
+		/// The rows changed and changed back between the settle and a camera: no pending table is left, the lights keep their
+		/// table without a switch.
+		/// </summary>
+		[Test]
+		public void Render_TableChangedAndRevertedBetweenCameras_KeepsTheTable()
+		{
+			using var scene = new RenderScene(1, Size);
+			scene.SetCamera(Vector3.zero, Vector3.forward);
+			scene.UsePointLightLookupTable(PointLightChordTable.Rows, LookupTableBaking.PreferGPUCompute);
+			scene.AddPointLight(new Vector3(0.5f, -0.3f, 6f));
+			scene.AddLight(new Vector3(-1.5f, 0f, 7f), Quaternion.LookRotation(new Vector3(0.6f, 0f, 1f)));
+
+			Texture point = null, spot = null;
+			var before = scene.RenderLightContribution(() =>
+			{
+				point = scene.Feature.PointLightRenderPass.ChordTable;
+				spot = scene.Feature.SpotLightRenderPass.InnerTable;
+			});
+			var table = point;
+			Assert.AreSame(table, spot);
+
+			scene.OnNextCamera(() =>
+			{
+				scene.UsePointLightLookupTable(64, LookupTableBaking.PreferGPUCompute);
+				scene.UsePointLightLookupTable(PointLightChordTable.Rows, LookupTableBaking.PreferGPUCompute);
+			});
+			scene.RenderLightContribution();
+			var after = scene.RenderLightContribution(() =>
+			{
+				point = scene.Feature.PointLightRenderPass.ChordTable;
+				spot = scene.Feature.SpotLightRenderPass.InnerTable;
+			});
+			Assert.AreSame(table, point, "Point lights kept their table.");
+			Assert.AreSame(table, spot, "Spot lights kept their table.");
+			Assert.AreEqual(Total(before), Total(after), Total(before) * 1e-4);
+		}
+
+		/// <summary>
+		/// Spot and point lights sharing one slice of one table, baked on the GPU by whichever pass reaches it first (both
+		/// passes' imports on RenderGraph, both OnCameraSetup bakes on the Compatibility path): drawn together they add up
+		/// to what each draws alone (each is checked against the brute force elsewhere).
+		/// </summary>
+		[TestCase(LookupTableBaking.PreferGPUCompute)]
+		[TestCase(LookupTableBaking.GPURaster)]
+		public void Render_SpotAndPointSharingOneGpuBake_AddUp(LookupTableBaking baking)
+		{
+			var spotPosition = new Vector3(-1.5f, 0f, 7f);
+			var spotRotation = Quaternion.LookRotation(new Vector3(0.6f, 0f, 1f));
+			var pointPosition = new Vector3(0.8f, -0.4f, 6f);
+
+			LightContribution Render(bool spot, bool point, out Texture pointTable, out Texture spotTable)
+			{
+				using var scene = new RenderScene(1, Size);
+				scene.SetCamera(Vector3.zero, Vector3.forward);
+				scene.UseScattering(ScatteringPhase.HenyeyGreenstein, 0.5f, DistanceFalloff.RangeScaled, LampGlare.None);
+				scene.UsePointLightLookupTable(PointLightChordTable.Rows, baking);
+				if (spot)
+					scene.AddLight(spotPosition, spotRotation);
+
+				if (point)
+					scene.AddPointLight(pointPosition);
+
+				Texture readPoint = null, readSpot = null;
+				var glow = scene.RenderLightContribution(() =>
+				{
+					readPoint = scene.Feature.PointLightRenderPass.ChordTable;
+					readSpot = scene.Feature.SpotLightRenderPass.InnerTable;
+				});
+				pointTable = readPoint;
+				spotTable = readSpot;
+				return glow;
+			}
+
+			// Together first: a fresh slice (each scene drops unused ones), baked once for both passes.
+			var both = Render(true, true, out var sharedPoint, out var sharedSpot);
+			Assert.IsNotNull(sharedPoint);
+			Assert.AreSame(sharedPoint, sharedSpot, "One table for both light types.");
+			Assert.IsInstanceOf<RenderTexture>(sharedPoint, "Baked on the GPU.");
+
+			var spotAlone = Render(true, false, out _, out _);
+			var pointAlone = Render(false, true, out _, out _);
+			Assert.Greater(Total(spotAlone), 0.0);
+			Assert.Greater(Total(pointAlone), 0.0);
+			Assert.AreEqual(Total(spotAlone) + Total(pointAlone), Total(both), Total(both) * 1e-3);
+		}
+
+		/// <summary>
+		/// A render texture table that lost its content (device reset, memory pressure) is recreated and rebaked before the
+		/// next camera draws: the same picture for both light types.
+		/// </summary>
+		[TestCase(LookupTableBaking.PreferGPUCompute)]
+		[TestCase(LookupTableBaking.GPURaster)]
+		public void Render_TableThatLostItsContent_IsRebaked(LookupTableBaking baking)
+		{
+			using var scene = new RenderScene(1, Size);
+			scene.SetCamera(Vector3.zero, Vector3.forward);
+			scene.UseScattering(ScatteringPhase.HenyeyGreenstein, 0.5f, DistanceFalloff.RangeScaled, LampGlare.None);
+			scene.UsePointLightLookupTable(PointLightChordTable.Rows, baking);
+			scene.AddPointLight(new Vector3(0.8f, -0.4f, 6f));
+			scene.AddLight(new Vector3(-1.5f, 0f, 7f), Quaternion.LookRotation(new Vector3(0.6f, 0f, 1f)));
+
+			Texture table = null;
+			var before = scene.RenderLightContribution(() => table = scene.Feature.PointLightRenderPass.ChordTable);
+			Assert.IsInstanceOf<RenderTexture>(table);
+
+			((RenderTexture)table).Release();
+			var after = scene.RenderLightContribution();
+			Assert.Greater(Total(before), 0.0);
+			Assert.AreEqual(Total(before), Total(after), Total(before) * 1e-4, "Rebaked: the same picture.");
+		}
+
+		/// <summary>
+		/// Least Memory: when the slices of the first profiles go, the last one is packed down to slice 0 (copied on the
+		/// GPU, not rebaked) and its light draws exactly as before.
+		/// </summary>
+		[Test]
+		public void Render_LightProfiles_PackingDown_KeepsTheMovedSlice()
+		{
+			var profiles = new[]
+			{
+				Profile(LightProfileSource.Model, 0.2f), Profile(LightProfileSource.Model, 0.5f), Profile(LightProfileSource.Model, 0.8f)
+			};
+			try
+			{
+				using var scene = new RenderScene(1, Size);
+				scene.SetCamera(Vector3.zero, Vector3.forward);
+				scene.UseScattering(ScatteringPhase.Isotropic, 0f, DistanceFalloff.RangeScaled, LampGlare.None);
+				scene.UsePointLightLookupTable(PointLightChordTable.Rows, LookupTableBaking.PreferGPUCompute);
+				scene.UsePointLightProfiles(profiles);
+				scene.UseLightProfileSlots(1000f, LookupTableStrategy.LeastMemory);
+
+				var data = RenderScene.DefaultTestPointLight();
+				data.Profile = 3;
+				scene.AddPointLight(new Vector3(0.5f, -0.3f, 6f), data);
+
+				// Profiles 1 and 2 on lights behind the camera: slices 0 and 1, profile 3 on slice 2.
+				var behind = new LightHandle[2];
+				for (var i = 0; i < 2; i++)
+				{
+					data.Profile = (ushort)(i + 1);
+					behind[i] = scene.Feature.Store.AddPointLight(new float3(0f, 0f, -20f), data);
+				}
+
+				var slice = -1;
+				var before = scene.RenderLightContribution(() => slice = scene.Feature.PointLightRenderPass.SliceOfProfile(3));
+				Assert.AreEqual(2, slice, "Profile 3 on the third slice.");
+
+				foreach (var handle in behind)
+					Assert.IsTrue(scene.Feature.Store.Remove(handle));
+
+				scene.Feature.ReleaseUnusedLookupSlices();
+				var capacity = 0;
+				var after = scene.RenderLightContribution(() =>
+				{
+					slice = scene.Feature.PointLightRenderPass.SliceOfProfile(3);
+					capacity = scene.Feature.PointLightRenderPass.ProfileSliceCapacity;
+				});
+				Assert.AreEqual(1, capacity, "Least Memory: one slice left.");
+				Assert.AreEqual(0, slice, "Packed down to slice 0.");
+				Assert.Greater(Total(before), 0.0);
+				Assert.AreEqual(Total(before), Total(after), Total(before) * 1e-4, "The moved slice draws as before.");
+			}
+			finally
+			{
+				foreach (var profile in profiles)
+					Object.DestroyImmediate(profile);
+			}
+		}
+
+		/// <summary>
+		/// The registry's per-frame path allocates nothing managed once warm: the settle (every consumer's requests, the
+		/// tables' counts and updates) and both passes' table refresh for a camera.
+		/// </summary>
+		[Test]
+		public void LookupPerFrame_AllocatesNoManagedMemory()
+		{
+			using var scene = new RenderScene(1, Size);
+			scene.SetCamera(Vector3.zero, Vector3.forward);
+			scene.UseScattering(ScatteringPhase.HenyeyGreenstein, 0.5f, DistanceFalloff.RangeScaled, LampGlare.None);
+			scene.AddPointLight(new Vector3(0.8f, -0.4f, 6f));
+			scene.AddLight(new Vector3(-1.5f, 0f, 7f), Quaternion.LookRotation(new Vector3(0.6f, 0f, 1f)));
+			scene.RenderLightContribution();
+			scene.RenderLightContribution();
+
+			var point = scene.Feature.PointLightRenderPass;
+			var spot = scene.Feature.SpotLightRenderPass;
+			void PerFrame()
+			{
+				LookupTableRegistry.Settle();
+				point.RefreshLookupBindingsForTests();
+				spot.RefreshInnerTableBindingForTests();
+			}
+
+			PerFrame();
+			Assert.That(PerFrame, UnityEngine.TestTools.Constraints.ConstraintExtensions.AllocatingGCMemory(Is.Not));
+		}
+
 		// A slice no light uses stays for the release delay, and goes at once on an explicit release.
 		[Test]
 		public void Render_LightProfiles_UnusedSlices_StayUntilReleased()

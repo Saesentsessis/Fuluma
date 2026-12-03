@@ -40,14 +40,16 @@ CBUFFER_START(UnityPerMaterial)
 CBUFFER_END
 
 // Profile index to table slice (FulumaPointLightRenderPass.UpdateRemap): only profiles some light uses have a slice. One texel per
-// profile index (R16_SFloat: exact integers up to 2048, the texture array's layer limit), read with a load.
+// profile index (R16_SFloat: exact integers up to 2048, the texture array's layer limit; signed: -1 for a profile with no
+// slice yet, whose lights are skipped for the frame), read with a load.
 Texture2D<float> _FulumaPointProfileSlices;
 
-// The table slice of a light's profile (an index past the remap draws with profile 0's slice).
-uint FulumaPointSliceOfProfile(uint profile)
+// The table slice of a light's profile (an index past the remap draws with profile 0's slice), or -1 while its profile
+// has none (first used after this frame's settle: the light is skipped for the frame).
+float FulumaPointSliceOfProfile(uint profile)
 {
     profile = profile < (uint)_FulumaPointProfileCount ? profile : 0u;
-    return (uint)(_FulumaPointProfileSlices.Load(int3(profile, 0, 0)) + 0.5);
+    return round(_FulumaPointProfileSlices.Load(int3(profile, 0, 0)));
 }
 
 // The chord table array Q(h, phi), one slice per light profile (PointLightChordTable.cs, PointLightChordTableHolder.cs):

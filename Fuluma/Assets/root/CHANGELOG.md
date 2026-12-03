@@ -198,7 +198,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   switches and go on code reload. Features sharing a table: the best baking type and Fewer Rebuilds win. A deactivated
   feature asks for no slices (they go after the release delay and come back when it is active again). A table's texture
   is created, and its bakes started, by the first camera that reads it (a feature no camera draws never gets one), and
-  goes when no camera read it for its slices' release delay (the slices stay and rebake on the next read).
+  goes when no camera read it for its slices' release delay (the slices stay and rebake on the next read). Changing the
+  table's rows or columns, the Scattering settings or a profile keeps the lights drawing what they drew until the next
+  frame has the new slices; a light whose profile has no slice at all yet (a setting changed between cameras) is skipped
+  for that frame. With the spot table on, spot lights draw only through it (no quadrature fallback, which players
+  don't keep), and they always use sqrt columns (their shader reads no other layout).
 - **Spot lights' inner cone from the lookup table** (feature setting **Spot Light Lookup Table**,
   `UseSpotLightLookupTable`, **default on**): Accurate spot lights integrate the part of each ray inside the inner cone
   from the shared table's Scattering slice (two fetches, shader keyword `_FULUMA_SPOT_INNER_TABLE`, fragment only,

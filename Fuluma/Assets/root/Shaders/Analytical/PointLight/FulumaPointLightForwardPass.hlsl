@@ -124,8 +124,11 @@ Varyings FulumaPointLightVertex(Attributes input)
     output.positionCS = TransformWorldToHClip(positionWS);
     output.viewVectorWS = positionWS - cameraPosition;
     output.lightToCameraRange = float4(cameraPosition - light.position, light.range);
-    // Only profiles some light uses have a slice: the remap gives it (FulumaPointLightRenderPass.UpdateRemap).
-    uint slice = FulumaPointSliceOfProfile(light.profile);
+    // Only profiles some light uses have a slice: the remap gives it (FulumaPointLightRenderPass.UpdateRemap). A profile
+    // without one yet (-1) puts every vertex outside the clip volume: the light draws nothing this frame.
+    float sliceOrNone = FulumaPointSliceOfProfile(light.profile);
+    uint slice = (uint)max(sliceOrNone, 0.0);
+    output.positionCS = sliceOrNone < 0.0 ? float4(-2.0, -2.0, 0.0, 1.0) : output.positionCS;
     float3 radiance = light.radiance * FulumaPointLightScale(light.range);
 #if defined(_FULUMA_2COLOR_GRADIENT_PROFILE)
     // glow = core * Q + (edge - core) * Q_blend: both colors scaled here, once per vertex.

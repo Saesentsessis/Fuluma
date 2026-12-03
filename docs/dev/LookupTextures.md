@@ -1125,6 +1125,49 @@ description (model, profile, profile version) or the baking type changed, bake s
 texture for its slices; a holder left without slices is disposed. Test `ReadTable_UpdatedOnlyWhenSomethingChanged`. Single frames up to ~1 ms on the 15C (also in the quadrature runs: scheduling noise). The first
 use (texture creation and compute bake) happened before the overlay's recorders started, so it was not captured.
 
+### Gaps from the review (user, 2026-12-03)
+
+The user's picks after listing Fable's open points, each handled:
+
+- **Previous tables and slices until the new ones exist (2b; spot lights like point lights).** A rows or columns change
+  acquires the new tables as pending: requests go to them, the lights keep drawing from the current ones, and the pass
+  switches once a settle has given them its slices (`SwitchToSettledTables`, before culling, so a camera never finds the
+  current tables already without slices); the column keyword follows the table drawn. Each profile index (the spot pass's
+  one slice too) remembers the slice key it last drew with and draws that slice while its new key has none yet (a
+  Scattering change or profile edit between the settle and a camera). Spot lights with the table on no longer fall back
+  to the quadrature: automatic stripping keeps only the table variant when it is on, so the fallback would have drawn
+  with a stripped variant in players. Test `Render_TableChangedBetweenCameras_BothLightTypesDrawThePreviousTableUntilTheSettle`.
+- **The remap sentinel (1).** A profile index with neither (first drawn after the settle) maps to -1; the point vertex
+  shader moves such a light's vertices outside the clip volume (`FulumaPointSliceOfProfile` returns a float, one compare
+  and select). A spot pass with the table on and no slice at all skips the camera. Since the uploads (which apply the
+  store's deferred changes) now run before the settle, lights added or edited between cameras draw from the next frame
+  anyway: what reaches the sentinel is a feature setting changed between the settle and a camera (the profile list,
+  the table turned on). Cost: DXBC fragment programs unchanged (34 of 34), vertex +2 instructions (+3 with clip boxes)
+  on 79-253, +6 in the mobile cost model; phones, 2048 point lights all LOD0, g 0.8, 4 swapped rounds (`sentinel_ab.sh`):
+  Xiaomi 15C 84.47 -> 83.46 M cycles (noise, +-1.5), Xiaomi 11T 26.75 -> 26.89 (+0.55%, after above before every round).
+  Tests `Render_ProfileWithoutASliceYet_IsSkippedForTheFrame`, `Render_InnerTableTurnedOnBetweenCameras_SkipsTheFrameThenDrawsWithIt`.
+- **Spot table columns (found while doing it):** the spot pass acquired its table with the feature's columns, but the
+  spot shader reads sqrt columns only: with Accurate Chord Columns spot lights read the wrong layout. Their table is now
+  always sqrt (it is shared with point lights only while those use sqrt columns too).
+- **Tests:** spot and point sharing one GPU bake add up to each alone (compute and raster; the Compatibility suites run
+  it through both passes' `OnCameraSetup`); a released render texture table is rebaked (compute and raster); Least
+  Memory packs a slice down and its light draws as before; the spot inner table through constant buffers against the
+  brute force; a consumer without bake shaders, then one with the compute shader (the holder is recreated, compute
+  bakes); code unload with CPU bakes in flight (complete, dispose, no exception); no managed allocation on the registry's
+  per-frame path (settle and both passes' refresh, `ConstraintExtensions.AllocatingGCMemory`). Suite with
+  `FULUMA_LEGACY_LIFECYCLE` (temporary `csc.rsp`): 1029 passed of 1091, 0 failed.
+- **Second Fable review of this work (2026-12-03), applied:** the previous slice is drawn only when it differs from
+  the new key in anisotropy alone (the same profile, falloff and lamp: those keywords already follow the new settings,
+  so another falloff would flash); the current tables keep being asked for their slices until the switch (a second
+  change before it, or a release delay of 0, no longer empties them); the spot pass keeps a pending table when the
+  settings are applied again with the same rows (every scattering change does); a table with slices but no texture
+  after its first read counts as missing (both passes skip the camera); the Compatibility path switches tables before
+  its GPU bakes. Tests `Render_ScatteringChangedBetweenCameras_*` (an anisotropy change keeps the previous slice, a
+  falloff change skips the frame, for both light types) and `Render_TableChangedAndRevertedBetweenCameras_KeepsTheTable`.
+- **Accepted (user, 2026-12-03):** a URP renderer rebuilt in the middle of a frame together with new table rows or
+  columns leaves the rebuilt passes without a previous table, so that one camera draws no fake lights: a single frame
+  without them is an acceptable trade-off.
+
 ### Not done / open
 
 - Steps 3-4 of section 7 (spot tables, composite LUT).

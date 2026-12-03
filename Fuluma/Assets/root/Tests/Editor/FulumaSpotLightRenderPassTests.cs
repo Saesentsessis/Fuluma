@@ -292,10 +292,13 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			ClipRegion region = default, int clipBoxPieceLimit = FulumaSpotLightRenderPass.MinClipBoxPieces,
 			bool forceGeneralClipVariant = false, float innerAngle = 30f, float outerAngle = 60f, bool wideConePrecision = false,
 			LightModel model = default, float featureIntensity = 1f, float meanTolerance = float.PositiveInfinity,
-			bool innerTable = true)
+			bool innerTable = true, GpuBufferType bufferType = GpuBufferType.Auto)
 		{
 			const int size = 48;
 			using var scene = new RenderScene(size: size);
+			if (bufferType != GpuBufferType.Auto)
+				scene.UseGpuBufferType(bufferType);
+
 			scene.UseWideConePrecision(wideConePrecision);
 			scene.UseSpotLightLookupTable(innerTable);
 			scene.UseScattering(model.Phase, model.Anisotropy, model.Falloff, model.Glare);
@@ -1729,6 +1732,59 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 							Assert.IsNotNull(pass.InnerTable, "The table wasn't created.");
 					});
 			}
+		}
+
+		/// <summary>
+		/// The sum of the green channel over a light contribution (a white light's total glow).
+		/// </summary>
+		private static double Total(LightContribution glow)
+		{
+			var total = 0.0;
+			for (var y = 0; y < glow.Size; y++)
+			for (var x = 0; x < glow.Size; x++)
+				total += glow.Pixel(x, y).g;
+
+			return total;
+		}
+
+		/// <summary>
+		/// The inner cone table through constant buffers (OpenGL ES 3's path), Henyey-Greenstein facing the lamp, against
+		/// the brute force like the structured-buffer case.
+		/// </summary>
+		[Test]
+		public void Render_InnerConeTable_ConstantBuffers_MatchesBruteForce()
+		{
+			var model = new LightModel(ScatteringPhase.HenyeyGreenstein, 0.8f, DistanceFalloff.RangeScaled, LampGlare.None);
+			CompareWithBruteForce(0f, 0f, 4f, 0f, 0f, -1f, 60f, tolerance: 0.03f, model: model, bufferType: GpuBufferType.Constant,
+				afterLitRender: pass => Assert.IsNotNull(pass.InnerTable, "Drawn with the table."));
+		}
+
+		/// <summary>
+		/// The table turned on between the settle and a camera, with no slice for the spot lights yet: like point lights,
+		/// they are skipped for that frame (no quadrature fallback: players keep only the table variant when it is on), and
+		/// drawn with the table from the next frame, close to the quadrature picture.
+		/// </summary>
+		[Test]
+		public void Render_InnerTableTurnedOnBetweenCameras_SkipsTheFrameThenDrawsWithIt()
+		{
+			using var scene = new RenderScene(size: 48);
+			scene.SetCamera(Vector3.zero, Vector3.forward);
+			scene.UseScattering(ScatteringPhase.HenyeyGreenstein, 0.7f, DistanceFalloff.RangeScaled, LampGlare.None);
+			scene.UseSpotLightLookupTable(false);
+			scene.AddLight(new Vector3(-3f, 0f, 6f), Quaternion.LookRotation(Vector3.right));
+
+			var quadrature = scene.RenderLightContribution();
+
+			Texture table = null;
+			scene.OnNextCamera(() => scene.UseSpotLightLookupTable(true));
+			var skipped = scene.RenderLightContribution(() => table = scene.Feature.SpotLightRenderPass.InnerTable);
+			Assert.IsNull(table, "No slice yet.");
+			Assert.AreEqual(0.0, Total(skipped), 1e-6, "Skipped for the frame.");
+
+			var drawn = scene.RenderLightContribution(() => table = scene.Feature.SpotLightRenderPass.InnerTable);
+			Assert.IsNotNull(table, "Drawn with the table from the next frame.");
+			Assert.Greater(Total(quadrature), 0.0);
+			Assert.AreEqual(Total(quadrature), Total(drawn), Total(quadrature) * 0.03);
 		}
 
 		// ---------- Spot light quality ----------

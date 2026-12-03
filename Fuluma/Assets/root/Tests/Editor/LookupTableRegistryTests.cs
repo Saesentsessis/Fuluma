@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using NUnit.Framework;
 using Saesentsessis.Fuluma.Rendering.Lookup;
 using Saesentsessis.Fuluma.Rendering.URP;
+using Saesentsessis.Fuluma.Tests.Editor.Utils;
 using Saesentsessis.Fuluma.Utils;
 using UnityEngine;
 
@@ -166,6 +167,65 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			{
 				Object.DestroyImmediate(profile);
 			}
+		}
+
+		[Test]
+		public void BakeShaders_ArrivingWithALaterConsumer_RecreateTheHolderWithThem()
+		{
+			GpuRequirement.IgnoreUnlessFakeLightsDraw();
+			if (SystemInfo.supportsComputeShaders == false)
+				Assert.Ignore("The device has no compute shaders.");
+
+			ComputeShader compute = null;
+			foreach (var guid in UnityEditor.AssetDatabase.FindAssets(PointLightChordTableGpuBaker.ComputeShaderName + " t:ComputeShader"))
+				compute = UnityEditor.AssetDatabase.LoadAssetAtPath<ComputeShader>(UnityEditor.AssetDatabase.GUIDToAssetPath(guid));
+
+			Assert.IsNotNull(compute);
+			var table = Acquire(Key);
+			var withoutShaders = Register(table);
+			withoutShaders.Baking = LookupTableBaking.PreferGPUCompute;
+			withoutShaders.Ask(table, 0, Model(0.3f), Kept);
+			LookupTableRegistry.Settle();
+			table.BeforeCamera();
+			Assert.AreEqual(LookupTableBaking.CPU, table.Baking, "No bake shader: the CPU bake.");
+			var holder = table.Holder;
+
+			var withShaders = Register(table);
+			withShaders.Baking = LookupTableBaking.PreferGPUCompute;
+			withShaders.Compute = compute;
+			withShaders.Ask(table, 0, Model(0.3f), Kept);
+			LookupTableRegistry.Settle();
+			table.BeforeCamera();
+			Assert.AreNotSame(holder, table.Holder, "Recreated with the compute shader.");
+			Assert.AreEqual(LookupTableBaking.PreferGPUCompute, table.Baking);
+			AssertSlicesMatchTheirKeys(table, 0.3f);
+		}
+
+		[Test]
+		public void CodeUnload_WithCpuBakesInFlight_CompletesThemAndDisposesCleanly()
+		{
+			var key = new LookupTableKey(LookupTableKind.PointChord, 256, PointLightLookupAccuracy.AccurateChordColumns);
+			var table = LookupTableRegistry.Acquire(key);
+			var consumer = Register(table);
+			for (var i = 0; i < 4; i++)
+				consumer.Ask(table, i, Model(0.1f + 0.2f * i), Kept);
+
+			// Read once, so the next settle updates the table and starts its CPU bakes at once.
+			LookupTableRegistry.Settle();
+			table.BeforeCamera();
+			for (var i = 0; i < 4; i++)
+				consumer.Asks[i] = (table, i, Model(0.15f + 0.2f * i), Kept);
+
+			LookupTableRegistry.Settle();
+
+			// What code unload does per table (ReleaseAll): finish the jobs touching no texture, then dispose.
+			var before = LookupTableRegistry.TableCount;
+			Assert.DoesNotThrow(() => table.CompleteJobs());
+			LookupTableRegistry.Unregister(consumer);
+			_consumers.Remove(consumer);
+			LookupTableRegistry.Release(table);
+			Assert.DoesNotThrow(LookupTableRegistry.DisposeUnheld);
+			Assert.AreEqual(before - 1, LookupTableRegistry.TableCount);
 		}
 
 		[Test]
@@ -531,11 +591,18 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			/// </summary>
 			public LightProfile Profile;
 
+			/// <summary>
+			/// How this consumer asks the table to be baked, with which shaders (CPU, none by default).
+			/// </summary>
+			public LookupTableBaking Baking = LookupTableBaking.CPU;
+			public ComputeShader Compute;
+			public Shader RasterShader;
+
 			public void Ask(LookupTable table, int role, LookupSliceKey key, float delay) => Asks.Add((table, role, key, delay));
 
 			public void CollectLookupRequests(LookupRequestList requests)
 			{
-				requests.Configure(_table, LookupTableBaking.CPU, null, null, _strategy);
+				requests.Configure(_table, Baking, Compute, RasterShader, _strategy);
 				foreach (var ask in Asks)
 					requests.Add(ask.Table, ask.Role, ask.Key, ask.Key.Profile.IsNone ? null : Profile, ask.Delay);
 			}

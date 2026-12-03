@@ -673,6 +673,21 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		}
 
 		/// <summary>
+		/// Runs <paramref name="action"/> once, when the next camera starts rendering: after the frame's lookup table settle
+		/// and before the light passes cull or prepare (a change made between two cameras of a frame).
+		/// </summary>
+		public void OnNextCamera(Action action)
+		{
+			void Run(ScriptableRenderContext context, Camera camera)
+			{
+				RenderPipelineManager.beginCameraRendering -= Run;
+				action();
+			}
+
+			RenderPipelineManager.beginCameraRendering += Run;
+		}
+
+		/// <summary>
 		/// A second <see cref="FulumaRenderFeature"/> on the renderer, drawing <paramref name="store"/> with this scene's
 		/// feature's light model, intensity and near fade, until <see cref="Dispose"/> (rebuilds the renderer: re-read
 		/// <see cref="Feature"/>'s passes after rendering).
