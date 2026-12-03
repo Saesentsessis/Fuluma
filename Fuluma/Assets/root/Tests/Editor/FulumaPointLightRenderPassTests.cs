@@ -487,15 +487,15 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			foreach (var baking in new[] { LookupTableBaking.GPURaster, LookupTableBaking.PreferGPUCompute, LookupTableBaking.CPU })
 			foreach (var rows in new[] { 128, 64 })
 			{
-				scene.Feature.PointLightLookupBaking = baking;
-				scene.Feature.PointLightLookupRows = rows;
+				scene.Feature.LookupTableBaking = baking;
+				scene.Feature.LookupTableRows = rows;
 				scene.Feature.ScatteringAnisotropy = 0.6f;
 				var total = Total(scene.RenderLightContribution());
 				Assert.AreEqual(reference, total, reference * 0.01, $"{baking}, {rows} rows");
 			}
 
 			// A new model rebakes (GPU too): a different g changes the picture.
-			scene.Feature.PointLightLookupBaking = LookupTableBaking.PreferGPUCompute;
+			scene.Feature.LookupTableBaking = LookupTableBaking.PreferGPUCompute;
 			scene.Feature.ScatteringAnisotropy = 0.9f;
 			Assert.Greater(math.abs(Total(scene.RenderLightContribution()) - reference), reference * 0.05, "g 0.9 should change the picture.");
 		}
@@ -513,7 +513,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			scene.RenderLightContribution(() => size = new Vector2Int(scene.Feature.PointLightRenderPass.ChordTable.width, scene.Feature.PointLightRenderPass.ChordTable.height));
 			Assert.AreEqual(new Vector2Int(1024, 512), size);
 
-			scene.Feature.PointLightLookupRows = 1;
+			scene.Feature.LookupTableRows = 1;
 			scene.RenderLightContribution(() => size = new Vector2Int(scene.Feature.PointLightRenderPass.ChordTable.width, scene.Feature.PointLightRenderPass.ChordTable.height));
 			Assert.AreEqual(new Vector2Int(16, 8), size);
 		}
@@ -603,13 +603,18 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				scene.AddPointLight(new Vector3(0.5f, -0.3f, 6f), data);
 
 				var capacity = 0;
-				var before = scene.RenderLightContribution(() => capacity = scene.Feature.PointLightRenderPass.ProfileSliceCapacity);
-				Assert.AreEqual(1, capacity);
+				var slices = "";
+				var before = scene.RenderLightContribution(() =>
+				{
+					capacity = scene.Feature.PointLightRenderPass.ProfileSliceCapacity;
+					slices = scene.Feature.PointLightRenderPass.DescribeChordSlices();
+				});
+				Assert.AreEqual(1, capacity, slices);
 
 				data.Profile = 2;
 				var behind = scene.Feature.Store.AddPointLight(new float3(0f, 0f, -20f), data);
 				var after = scene.RenderLightContribution(() => capacity = scene.Feature.PointLightRenderPass.ProfileSliceCapacity);
-				scene.Feature.Store.Remove(behind);
+				Assert.IsTrue(scene.Feature.Store.Remove(behind), "The light behind the camera was removed.");
 
 				Assert.AreEqual(2, capacity, "The array grew for profile 2.");
 				Assert.Greater(Total(before), 0.0);
@@ -619,6 +624,93 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			{
 				Object.DestroyImmediate(first);
 				Object.DestroyImmediate(second);
+			}
+		}
+
+		/// <summary>
+		/// Two features on one renderer, one at full resolution and one through its light buffer: each feature's light-buffer
+		/// state is its own (the camera context keys it per feature), so the second feature neither drops nor doubles the
+		/// first one's lights, its own lights draw like the first one's, and both point passes read one shared table.
+		/// </summary>
+		[Test]
+		public void Render_TwoFeatures_ShareTheTable_EachWithItsOwnLightBuffer()
+		{
+			var store = ScriptableObject.CreateInstance<LightStore>();
+			try
+			{
+				using var scene = new RenderScene(1, Size);
+				scene.SetCamera(Vector3.zero, Vector3.forward);
+				scene.UseScattering(ScatteringPhase.HenyeyGreenstein, 0.5f, DistanceFalloff.RangeScaled, LampGlare.None);
+				var position = new Vector3(0.5f, -0.3f, 6f);
+				scene.AddPointLight(position);
+
+				var alone = scene.RenderLightContribution();
+
+				var second = scene.AddSecondFeature(store);
+				second.LightBufferScale = 0.5f;
+				var light = LightHandle.Null;
+				var otherFeatureLight = scene.RenderContribution(
+					() => light = store.AddPointLight((float3)position, RenderScene.DefaultTestPointLight()),
+					() => store.Remove(light));
+
+				// The first feature's lights, now drawn next to the second feature's (its light kept in both renders).
+				light = store.AddPointLight((float3)position, RenderScene.DefaultTestPointLight());
+				Texture firstTable = null, secondTable = null;
+				var withSecond = scene.RenderLightContribution(() =>
+				{
+					firstTable = scene.Feature.PointLightRenderPass.ChordTable;
+					secondTable = second.PointLightRenderPass.ChordTable;
+				});
+				store.Remove(light);
+
+				Assert.Greater(Total(alone), 0.0);
+				Assert.AreEqual(Total(alone), Total(withSecond), Total(alone) * 1e-3,
+					"The second feature changed what the first one's lights add.");
+				Assert.AreEqual(Total(alone), Total(otherFeatureLight), Total(alone) * 0.05,
+					"The second feature's light (through its light buffer) differs from the first one's.");
+				Assert.IsNotNull(firstTable);
+				Assert.AreSame(firstTable, secondTable, "Both features read one shared table.");
+			}
+			finally
+			{
+				Object.DestroyImmediate(store);
+			}
+		}
+
+		/// <summary>
+		/// A deactivated feature asks the lookup tables for nothing: its slices go (here at once, released explicitly), and
+		/// come back with the same picture when it is active again.
+		/// </summary>
+		[Test]
+		public void Render_InactiveFeature_HoldsNoSlices()
+		{
+			using var scene = new RenderScene(1, Size);
+			var wasActive = scene.Feature.isActive;
+			try
+			{
+				scene.SetCamera(Vector3.zero, Vector3.forward);
+				scene.UseLightProfileSlots(1000f, LookupTableStrategy.LeastMemory);
+				scene.AddPointLight(new Vector3(0.5f, -0.3f, 6f));
+
+				var occupied = 0;
+				var before = scene.RenderLightContribution(() => occupied = scene.Feature.PointLightRenderPass.OccupiedProfileSlices);
+				Assert.AreEqual(1, occupied, "Active: the Scattering settings' slice.");
+
+				scene.Feature.SetActive(false);
+				scene.Feature.ReleaseUnusedLookupSlices();
+				var inactive = scene.RenderLightContribution(() => occupied = scene.Feature.PointLightRenderPass.OccupiedProfileSlices);
+				Assert.AreEqual(0, occupied, "Inactive: no slice, though the store has the light.");
+				Assert.AreEqual(0.0, Total(inactive), 1e-6, "Inactive: nothing drawn.");
+
+				scene.Feature.SetActive(true);
+				var after = scene.RenderLightContribution(() => occupied = scene.Feature.PointLightRenderPass.OccupiedProfileSlices);
+				Assert.AreEqual(1, occupied, "Active again: the slice is back.");
+				Assert.Greater(Total(before), 0.0);
+				Assert.AreEqual(Total(before), Total(after), Total(before) * 1e-3, "The same picture as before.");
+			}
+			finally
+			{
+				scene.Feature.SetActive(wasActive);
 			}
 		}
 
@@ -647,7 +739,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				scene.RenderLightContribution(() => occupied = scene.Feature.PointLightRenderPass.OccupiedProfileSlices);
 				Assert.AreEqual(2, occupied, "Within the release delay the slice stays.");
 
-				scene.Feature.ReleaseUnusedLightProfiles();
+				scene.Feature.ReleaseUnusedLookupSlices();
 				scene.RenderLightContribution(() => occupied = scene.Feature.PointLightRenderPass.OccupiedProfileSlices);
 				Assert.AreEqual(1, occupied, "Released on request.");
 			}

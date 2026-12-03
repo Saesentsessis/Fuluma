@@ -419,7 +419,53 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.AreEqual(PackedClipBoxReferences.Empty, _store.GetPointLightClipBoxReferences(LightTransformMode.Static)[0]);
 		}
 
+		// ---------- Light profile usage (which profiles get a lookup table slice) ----------
+
+		[Test]
+		public void ProfileUsage_CountsLightsPerProfile_InBothPools()
+		{
+			var key = _store.PointLightProfileUsageKey;
+			AddWithProfile(2);
+			Assert.IsTrue(_store.IsPointLightProfileUsed(2));
+			Assert.IsFalse(_store.IsPointLightProfileUsed(0));
+			Assert.AreEqual(3, _store.PointLightProfileRange);
+			Assert.AreNotEqual(key, _store.PointLightProfileUsageKey, "A first light of a profile changes the key.");
+
+			key = _store.PointLightProfileUsageKey;
+			AddWithProfile(2);
+			Assert.AreEqual(key, _store.PointLightProfileUsageKey, "A second light of a used profile changes nothing.");
+
+			_store.ClearPointLights();
+			var dynamicLight = AddWithProfile(2, dynamic: true);
+			Assert.IsTrue(_store.IsPointLightProfileUsed(2), "A dynamic light counts too.");
+			Assert.IsTrue(_store.Remove(dynamicLight));
+			Assert.IsFalse(_store.IsPointLightProfileUsed(2));
+			Assert.AreEqual(0, _store.PointLightProfileRange);
+		}
+
+		[Test]
+		public void ProfileUsage_SetPointLight_MovesTheCount()
+		{
+			var handle = AddWithProfile(1);
+			var data = PointData(1f);
+			data.Profile = 4;
+			Assert.IsTrue(_store.SetPointLight(handle, data));
+
+			Assert.IsFalse(_store.IsPointLightProfileUsed(1));
+			Assert.IsTrue(_store.IsPointLightProfileUsed(4));
+
+			_store.ClearPointLights();
+			Assert.IsFalse(_store.IsPointLightProfileUsed(4));
+		}
+
 		// ---------- Helpers ----------
+
+		private LightHandle AddWithProfile(ushort profile, bool dynamic = false)
+		{
+			var data = PointData(1f);
+			data.Profile = profile;
+			return dynamic ? _store.AddPointLight(CreateTransform(Vector3.zero), data) : _store.AddPointLight(float3.zero, data);
+		}
 
 		private T Track<T>(T obj) where T : Object
 		{

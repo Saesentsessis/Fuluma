@@ -4,6 +4,7 @@
 
 #if FULUMA_RENDER_GRAPH
 using Saesentsessis.Fuluma.Profiling;
+using Saesentsessis.Fuluma.Rendering.Lookup;
 using Unity.Mathematics;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -18,6 +19,13 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 	/// </summary>
 	internal partial class FulumaSpotLightRenderPass
 	{
+		/// <summary>
+		/// The shared chord table imported into the camera's graph while the inner cone draws from it with a GPU bake
+		/// (<see cref="LookupTableRegistry.Import"/>), else null: the draws declare it read, so the graph orders them after
+		/// its bake.
+		/// </summary>
+		private TextureHandle _innerTableTexture;
+
 		private static void ExecutePass(RasterPassData data, RasterGraphContext context)
 		{
 			// Textures resolve only while the graph executes.
@@ -71,7 +79,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			_preparedContext = context;
 			_preparedGeneration = context.Generation;
-			_preparedResult = TryPrepareCamera(renderGraph, frameData.Get<UniversalResourceData>(),
+			_preparedResult = TryPrepareCamera(renderGraph, frameData, frameData.Get<UniversalResourceData>(),
 				frameData.Get<UniversalCameraData>());
 			return _preparedResult;
 		}
@@ -99,6 +107,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			}
 
 			builder.AllowGlobalStateModification(false);
+			if (_innerTableTexture.IsValid())
+				builder.UseTexture(_innerTableTexture);
 
 			FillPassData(data, lowResolution: true, frameData.Get<UniversalCameraData>().camera,
 				SplitsLargeLights ? DrawSet.Large : DrawSet.All);
@@ -106,8 +116,10 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			builder.SetRenderFunc(static (RasterPassData pData, RasterGraphContext context) => ExecutePass(pData, context));
 		}
 
-		private bool TryPrepareCamera(RenderGraph renderGraph, UniversalResourceData resources, UniversalCameraData cameraData)
+		private bool TryPrepareCamera(RenderGraph renderGraph, ContextContainer frameData, UniversalResourceData resources,
+			UniversalCameraData cameraData)
 		{
+			_innerTableTexture = TextureHandle.nullHandle;
 			if (TryBeginPreparingCamera(out var culledCamera) == false)
 				return false;
 
@@ -125,6 +137,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			FinishPreparingCamera(msaaSamples, cameraData.camera, culledCamera, cameraData.GetViewMatrix(),
 				cameraData.GetProjectionMatrix(), cameraData.worldSpaceCameraPos);
+
+			// Once per table and camera, whichever consumer asks first (the point pass may too).
+			if (_innerTableDrawing)
+				_innerTableTexture = LookupTableRegistry.Import(renderGraph, frameData, _innerTable);
+
 			return true;
 		}
 
@@ -137,6 +154,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			builder.SetRenderAttachment(resources.activeColorTexture, 0);
 			BindSceneDepth(builder, resources);
 			builder.AllowGlobalStateModification(false);
+			if (_innerTableTexture.IsValid())
+				builder.UseTexture(_innerTableTexture);
 
 			FillPassData(data, lowResolution: false, camera, drawSet);
 			data.LowResDepth = TextureHandle.nullHandle;

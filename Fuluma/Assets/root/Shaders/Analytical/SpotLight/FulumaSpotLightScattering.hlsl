@@ -223,6 +223,45 @@ float FulumaSpotScale(FulumaSpotLight light, float inverseH)
 #endif
 }
 
+#if defined(_FULUMA_SPOT_INNER_TABLE)
+// The inner cone's segment [t0, t1] (t0 <= t1) from the chord table: the angular falloff is 1 there, so the integrand is
+// the point light's, window(d)^2 * phase over the airlight angle, and the integral is Q(h, phi1) - Q(h, phi0) with the same
+// padding of h (FulumaPointLightScattering.hlsl, PointLightChordTable.cs). The same quantity as
+// FulumaSpotQuadratureSegment's: the caller scales it by FulumaSpotScale. Sqrt columns: x = sqrt(|s| / sqrt(r^2 - h^2)).
+float FulumaSpotInnerTableSegment(FulumaSpotRay ray, FulumaSpotSampleConstants constants, float t0, float t1)
+{
+    // Rows uniform in sqrt(h / range), at texel centers; the inner cone lies inside the range sphere, so h < range.
+    float row = sqrt(sqrt(ray.h2 * constants.inverseRange2)) * _FulumaSpotChordScale.z + _FulumaSpotChordScale.w;
+    float halfChord = sqrt(max(rcp(constants.inverseRange2) - ray.h2, 1.0e-12));
+    float columnScale = 0.5 * _FulumaSpotChordScale.x * rsqrt(halfChord);
+    float center = 0.5 * _FulumaSpotChordScale.x + _FulumaSpotChordScale.y;
+
+    float s0 = t0 - ray.tClosest;
+    float s1 = t1 - ray.tClosest;
+    float w0 = sqrt(abs(s0));
+    float w1 = sqrt(abs(s1));
+    float2 q0 = SAMPLE_TEXTURE2D_ARRAY_LOD(_FulumaSpotChordTable, sampler_FulumaSpotChordTable,
+        float2((s0 < 0.0 ? -w0 : w0) * columnScale + center, row), _FulumaSpotChordSlice, 0.0).rg;
+    float2 q1 = SAMPLE_TEXTURE2D_ARRAY_LOD(_FulumaSpotChordTable, sampler_FulumaSpotChordTable,
+        float2((s1 < 0.0 ? -w1 : w1) * columnScale + center, row), _FulumaSpotChordSlice, 0.0).rg;
+
+    // Two-sided table: the difference in the channel whose values are smaller (FulumaPointChordDifference).
+    float value = q1.x < q0.y ? q1.x - q0.x : q0.y - q1.y;
+    return t1 > t0 ? max(value, 0.0) : 0.0;
+}
+#endif
+
+// The inner cone's segment between two segment ends: the table (prototype) or the quadrature.
+float FulumaSpotInnerSegment(FulumaSpotRay ray, FulumaSpotSegmentEnd start, FulumaSpotSegmentEnd end,
+    FulumaSpotSampleConstants constants, float t0, float t1)
+{
+#if defined(_FULUMA_SPOT_INNER_TABLE)
+    return FulumaSpotInnerTableSegment(ray, constants, t0, t1);
+#else
+    return FulumaSpotQuadratureSegment(ray, start, end, constants, true);
+#endif
+}
+
 float FulumaSpotQuadrature(FulumaSpotRay ray, float tScene, FulumaSpotLight light,
     float outerNear, float outerFar, float innerNear, float innerFar, bool innerHit)
 {
@@ -243,11 +282,13 @@ float FulumaSpotQuadrature(FulumaSpotRay ray, float tScene, FulumaSpotLight ligh
     }
     else
     {
-        FulumaSpotSegmentEnd innerFirst = FulumaMakeSpotSegmentEnd(ray, min(innerNear, tScene), inverseH);
-        FulumaSpotSegmentEnd innerLast = FulumaMakeSpotSegmentEnd(ray, min(innerFar, tScene), inverseH);
+        float innerNearT = min(innerNear, tScene);
+        float innerFarT = min(innerFar, tScene);
+        FulumaSpotSegmentEnd innerFirst = FulumaMakeSpotSegmentEnd(ray, innerNearT, inverseH);
+        FulumaSpotSegmentEnd innerLast = FulumaMakeSpotSegmentEnd(ray, innerFarT, inverseH);
 
         value = FulumaSpotQuadratureSegment(ray, first, innerFirst, constants, false)
-              + FulumaSpotQuadratureSegment(ray, innerFirst, innerLast, constants, true)
+              + FulumaSpotInnerSegment(ray, innerFirst, innerLast, constants, innerNearT, innerFarT)
               + FulumaSpotQuadratureSegment(ray, innerLast, last, constants, false);
     }
 
@@ -282,11 +323,13 @@ float FulumaSpotQuadraturePiece(FulumaSpotRay ray, FulumaSpotSampleConstants con
     }
     else
     {
-        FulumaSpotSegmentEnd innerFirst = FulumaMakeSpotSegmentEnd(ray, clamp(innerNear, near, far), inverseH);
-        FulumaSpotSegmentEnd innerLast = FulumaMakeSpotSegmentEnd(ray, clamp(innerFar, near, far), inverseH);
+        float innerNearT = clamp(innerNear, near, far);
+        float innerFarT = clamp(innerFar, near, far);
+        FulumaSpotSegmentEnd innerFirst = FulumaMakeSpotSegmentEnd(ray, innerNearT, inverseH);
+        FulumaSpotSegmentEnd innerLast = FulumaMakeSpotSegmentEnd(ray, innerFarT, inverseH);
 
         value = FulumaSpotQuadratureSegment(ray, first, innerFirst, constants, false)
-              + FulumaSpotQuadratureSegment(ray, innerFirst, innerLast, constants, true)
+              + FulumaSpotInnerSegment(ray, innerFirst, innerLast, constants, innerNearT, innerFarT)
               + FulumaSpotQuadratureSegment(ray, innerLast, last, constants, false);
     }
 

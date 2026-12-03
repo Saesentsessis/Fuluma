@@ -3,6 +3,7 @@
 #endif
 
 #if FULUMA_RENDER_GRAPH
+using System.Collections.Generic;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.RenderGraphModule;
 #endif
@@ -10,8 +11,9 @@ using UnityEngine.Rendering.RenderGraphModule;
 namespace Saesentsessis.Fuluma.Rendering.URP
 {
 	/// <summary>
-	/// What Fuluma's passes share about the camera being rendered: which light passes already prepared it, and the
-	/// light buffer's per-camera decisions and early targets.
+	/// What Fuluma's passes share about the camera being rendered: which light passes already prepared it, and each
+	/// feature's light buffer decisions and early targets (<see cref="LightBufferOf"/>: one Fuluma feature's state is not
+	/// another's).
 	/// </summary>
 	/// <remarks>
 	/// RenderGraph path: an item of URP's per-camera <c>frameData</c> (<c>GetOrCreate</c>), which URP resets after each
@@ -31,48 +33,82 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 #if FULUMA_RENDER_GRAPH
 		/// <summary>
-		/// Whether <see cref="WantsLightBuffer"/> is known for this camera.
+		/// The light buffer state per light buffer pass (one per feature: several Fuluma features may draw the same camera),
+		/// the first <see cref="_lightBufferCount"/> entries in use; the states are reused from camera to camera.
 		/// </summary>
-		public bool LightBufferWishKnown;
+		private readonly List<object> _lightBufferOwners = new();
+
+		private readonly List<LightBufferCameraState> _lightBufferStates = new();
+		private int _lightBufferCount;
 
 		/// <summary>
-		/// Whether this camera's light passes have lights for the light buffer (from their last culling: culling ends after
-		/// the graph is recorded), or the buffer is recorded anyway (see <c>FulumaLightBufferPass</c>).
+		/// The lookup tables imported into this camera's graph (<see cref="Lookup.LookupTableRegistry.Import"/>), the first
+		/// <see cref="_importedCount"/> entries: every consumer of a table, of any feature, reads the one handle its pending
+		/// bakes were recorded before.
 		/// </summary>
-		public bool WantsLightBuffer;
+		private readonly List<object> _importedTables = new();
+
+		private readonly List<TextureHandle> _importedHandles = new();
+		private int _importedCount;
 
 		/// <summary>
-		/// Whether <see cref="UsesLightBuffer"/> is known for this camera.
+		/// The handle <paramref name="table"/> was imported as for this camera, if it was.
 		/// </summary>
-		public bool LightBufferUseKnown;
+		public bool TryGetImported(object table, out TextureHandle handle)
+		{
+			for (var i = 0; i < _importedCount; i++)
+			{
+				if (ReferenceEquals(_importedTables[i], table))
+				{
+					handle = _importedHandles[i];
+					return true;
+				}
+			}
+
+			handle = TextureHandle.nullHandle;
+			return false;
+		}
 
 		/// <summary>
-		/// Whether this camera draws lights through the light buffer: the light passes then leave those lights out of their
-		/// full-resolution draws.
+		/// Remembers <paramref name="table"/>'s handle for this camera.
 		/// </summary>
-		public bool UsesLightBuffer;
+		public void SetImported(object table, TextureHandle handle)
+		{
+			if (_importedCount == _importedTables.Count)
+			{
+				_importedTables.Add(null);
+				_importedHandles.Add(TextureHandle.nullHandle);
+			}
+
+			_importedTables[_importedCount] = table;
+			_importedHandles[_importedCount] = handle;
+			_importedCount++;
+		}
 
 		/// <summary>
-		/// Whether the light buffer was drawn before the opaques (<see cref="LightBufferTiming"/>): only its composite is
-		/// left, from <see cref="EarlyTargets"/>.
+		/// The light buffer's per-camera decisions and early targets of the feature whose light buffer pass is
+		/// <paramref name="owner"/>, cleared for each camera.
 		/// </summary>
-		public bool DrawnEarly;
+		public LightBufferCameraState LightBufferOf(object owner)
+		{
+			for (var i = 0; i < _lightBufferCount; i++)
+			{
+				if (ReferenceEquals(_lightBufferOwners[i], owner))
+					return _lightBufferStates[i];
+			}
 
-		/// <summary>
-		/// The light buffer's targets the early pass drew into.
-		/// </summary>
-		public DownsampledLightBuffer.Targets EarlyTargets;
+			if (_lightBufferCount == _lightBufferStates.Count)
+			{
+				_lightBufferStates.Add(new LightBufferCameraState());
+				_lightBufferOwners.Add(null);
+			}
 
-		/// <summary>
-		/// The depth the early pass downsampled (the prepass texture, or the primed depth attachment), which the depth-aware
-		/// composite reads too.
-		/// </summary>
-		public TextureHandle EarlyDepth;
-
-		/// <summary>
-		/// Whether <see cref="EarlyDepth"/> is the camera's (primed) depth attachment rather than the prepass depth texture.
-		/// </summary>
-		public bool EarlyDepthIsAttachment;
+			var state = _lightBufferStates[_lightBufferCount];
+			state.Clear();
+			_lightBufferOwners[_lightBufferCount] = owner;
+			_lightBufferCount++;
+			return state;
+		}
 #endif
 
 		/// <summary>
@@ -93,14 +129,16 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		{
 			Generation++;
 #if FULUMA_RENDER_GRAPH
-			LightBufferWishKnown = false;
-			WantsLightBuffer = false;
-			LightBufferUseKnown = false;
-			UsesLightBuffer = false;
-			DrawnEarly = false;
-			EarlyTargets = default;
-			EarlyDepth = TextureHandle.nullHandle;
-			EarlyDepthIsAttachment = false;
+			// The owners are forgotten (no reference to a disposed pass outlives the camera); the states are reused.
+			for (var i = 0; i < _lightBufferCount; i++)
+				_lightBufferOwners[i] = null;
+
+			_lightBufferCount = 0;
+
+			for (var i = 0; i < _importedCount; i++)
+				_importedTables[i] = null;
+
+			_importedCount = 0;
 #endif
 		}
 	}

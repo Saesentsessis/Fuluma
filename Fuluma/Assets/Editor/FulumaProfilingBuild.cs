@@ -62,10 +62,11 @@ public static class FulumaProfilingBuild
 	/// </summary>
 	private static bool _pointLutEveryBufferType;
 
+	// Spot lights keep both phases and both inner-cone settings (the lookup table prototype is measured on them).
 	private static readonly (string group, int keep)[] PointLutSpotVariants =
 	{
-		("clipClass", 0), ("wideConePrecision", 0), ("scatteringPhase", 0), ("distanceFalloff", 0), ("lampGlare", 0),
-		("gpuBufferType", 0), ("spotLightQuality", 0)
+		("clipClass", 0), ("wideConePrecision", 0), ("distanceFalloff", 0), ("lampGlare", 0), ("gpuBufferType", 0),
+		("spotLightQuality", 0)
 	};
 
 	private static readonly (string group, int keep)[] PointLutPointVariants =
@@ -395,13 +396,13 @@ public static class FulumaProfilingBuild
 
 				if (fuluma.PointLightShader == null)
 					fuluma.PointLightShader = pointShader;
-				if (fuluma.PointLightLookupRasterShader == null)
-					fuluma.PointLightLookupRasterShader = rasterShader;
-				if (fuluma.PointLightLookupComputeShader == null)
-					fuluma.PointLightLookupComputeShader = computeShader;
+				if (fuluma.LookupTableRasterShader == null)
+					fuluma.LookupTableRasterShader = rasterShader;
+				if (fuluma.LookupTableComputeShader == null)
+					fuluma.LookupTableComputeShader = computeShader;
 
 				EditorUtility.SetDirty(fuluma);
-				Debug.Log($"[Fuluma] {renderer.name}: point shader {fuluma.PointLightShader.name}, bake shaders {fuluma.PointLightLookupRasterShader.name} / {fuluma.PointLightLookupComputeShader.name}.");
+				Debug.Log($"[Fuluma] {renderer.name}: point shader {fuluma.PointLightShader.name}, bake shaders {fuluma.LookupTableRasterShader.name} / {fuluma.LookupTableComputeShader.name}.");
 			}
 		}
 

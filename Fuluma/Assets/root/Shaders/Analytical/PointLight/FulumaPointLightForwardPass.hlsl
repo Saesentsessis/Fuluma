@@ -124,7 +124,7 @@ Varyings FulumaPointLightVertex(Attributes input)
     output.positionCS = TransformWorldToHClip(positionWS);
     output.viewVectorWS = positionWS - cameraPosition;
     output.lightToCameraRange = float4(cameraPosition - light.position, light.range);
-    // Only profiles some light uses have a slice: the remap gives it (PointLightProfileSlots.cs).
+    // Only profiles some light uses have a slice: the remap gives it (FulumaPointLightRenderPass.UpdateRemap).
     uint slice = FulumaPointSliceOfProfile(light.profile);
     float3 radiance = light.radiance * FulumaPointLightScale(light.range);
 #if defined(_FULUMA_2COLOR_GRADIENT_PROFILE)

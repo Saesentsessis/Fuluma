@@ -143,6 +143,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		[Tooltip("Hidden/Fuluma/Analytical/SpotLight by default (filled in by the Editor when empty, so builds include it).")]
 		[SerializeField] private Shader spotLightShader;
 
+		[Tooltip("Accurate spot lights integrate the part of each ray inside the inner cone from the lookup table (the slice of the Scattering settings, shared with the point lights): two texture fetches, exact with Henyey-Greenstein scattering, cheaper than their quadrature. Off: the quadrature.")]
+		[SerializeField] private bool spotLightLookupTable = true;
+
 		[Header("Point Lights")]
 		[Tooltip("Proxy mesh LODs for point lights, picked per light by its size on screen. The built-in set is used when left empty.")]
 		[SerializeField] private PointLightProxyArrayDescriptor pointLightDescriptor;
@@ -158,29 +161,30 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		[Tooltip("Hidden/Fuluma/Analytical/PointLight by default (filled in by the Editor when empty, so builds include it).")]
 		[SerializeField] private Shader pointLightShader;
 
-		[Tooltip("Rows of the lookup table every point light draws through (a pre-integrated chord table: two texture fetches per light and ray, whatever the phase or profile); it is always twice as wide. More rows are more accurate; the table costs rows x rows x 8 bytes per slice and a rebake whenever the scattering settings change.")]
-		[SerializeField, Range(PointLightChordTable.MinRows, PointLightChordTable.MaxRows)] private int pointLightLookupRows = PointLightChordTable.Rows;
-
-		[Tooltip("How the lookup table is baked: compute shader, a full-screen triangle (devices without compute shaders), or a CPU job. Each falls back to the next one when the device can't do it.")]
-		[SerializeField] private LookupTableBaking pointLightLookupBaking = LookupTableBaking.PreferGPUCompute;
-
-		[Tooltip("How the lookup table lays out its columns, each row along its own chord through the light. Sqrt Chord Columns (default): the cheapest shading, accurate from every viewpoint (rays very close to a Point lamp glare are a little less accurate). Accurate Chord Columns: denser at the ray's closest point to the lamp, also accurate there, for about a fifth more point light shading. Changing it rebakes the table.")]
-		[SerializeField] private PointLightLookupAccuracy pointLightLookupAccuracy = PointLightLookupAccuracy.SqrtChordColumns;
-
 		[Tooltip("Light profiles for the lookup table: a point light's Profile 1 uses the first entry, 2 the second, and so on; 0 uses the Scattering settings above. A profile takes a slice of the table (rows x rows x 8 bytes) only while lights use it.")]
 		[SerializeField] private LightProfile[] pointLightProfiles = System.Array.Empty<LightProfile>();
 
-		[Tooltip("Seconds a light profile's table slice stays after the last light using it is gone (0: freed at the next camera). Lights that come back within it reuse the slice without a rebake.")]
-		[SerializeField, Min(0f)] private float lightProfileReleaseDelay = FulumaPointLightRenderPass.DefaultLightProfileReleaseDelay;
+		[Header("Lookup Table")]
+		[Tooltip("Rows of the lookup table (a pre-integrated chord table: two texture fetches per light and ray, whatever the phase or profile) that every point light and, with Spot Light Lookup Table, the spot lights' inner cones draw through; it is always twice as wide. More rows are more accurate; each slice (one per scattering model or light profile in use) costs rows x rows x 8 bytes and a rebake whenever the scattering settings change.")]
+		[SerializeField, Range(PointLightChordTable.MinRows, PointLightChordTable.MaxRows)] private int lookupTableRows = PointLightChordTable.Rows;
 
-		[Tooltip("How the lookup table's slice count follows the profiles in use. Fewer Rebuilds: doubles when full and keeps free slices for the next profiles, shrinks only at a quarter use (up to twice the memory). Least Memory: exactly the slices in use, recreated on every change.")]
+		[Tooltip("How the lookup table is baked: compute shader, a full-screen triangle (devices without compute shaders), or a CPU job. Each falls back to the next one when the device can't do it.")]
+		[SerializeField] private LookupTableBaking lookupTableBaking = LookupTableBaking.PreferGPUCompute;
+
+		[Tooltip("How the lookup table lays out its columns, each row along its own chord through the light. Sqrt Chord Columns (default): the cheapest shading, accurate from every viewpoint (rays very close to a Point lamp glare are a little less accurate). Accurate Chord Columns: denser at the ray's closest point to the lamp, also accurate there, for about a fifth more point light shading. Changing it rebakes the table.")]
+		[SerializeField] private PointLightLookupAccuracy lookupTableAccuracy = PointLightLookupAccuracy.SqrtChordColumns;
+
+		[Tooltip("Seconds a table slice (a light profile, or the Scattering settings) stays after the last light using it is gone (0: freed at the next frame). Lights that come back within it reuse the slice without a rebake.")]
+		[SerializeField, Min(0f)] private float lookupTableReleaseDelay = FulumaPointLightRenderPass.DefaultLightProfileReleaseDelay;
+
+		[Tooltip("How the lookup table's slice count follows the slices in use. Fewer Rebuilds: doubles when full and keeps free slices for the next ones, shrinks only at a quarter use (up to twice the memory). Least Memory: exactly the slices in use, recreated on every change. Features sharing a table: Fewer Rebuilds wins.")]
 		[SerializeField] private LookupTableStrategy lookupTableStrategy = LookupTableStrategy.FewerRebuilds;
 
 		[Tooltip("FulumaPointChordTableBake, the lookup table's compute bake (filled in by the Editor when empty, so builds include it).")]
-		[SerializeField] private ComputeShader pointLightLookupComputeShader;
+		[SerializeField] private ComputeShader lookupTableComputeShader;
 
 		[Tooltip("Hidden/Fuluma/PointChordTableBake, the lookup table's full-screen triangle bake (filled in by the Editor when empty, so builds include it).")]
-		[SerializeField] private Shader pointLightLookupRasterShader;
+		[SerializeField] private Shader lookupTableRasterShader;
 
 		[Header("Clip Boxes")]
 		[Tooltip("Most pieces a clipped light's ray is integrated in. Each piece costs one more integration on the pixels that have it; past the limit, further pieces merge into the last one (the gaps between them glow). 3 covers rooms with one cut-out; 5 is exact for any 4 boxes.")]
@@ -502,45 +506,45 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// Rows of the chord lookup table every point light draws through (a pre-integrated table, docs/dev/LookupTextures.md,
-		/// one slice per light profile); the table is always twice as wide, so its resolution is one number. Applies from the
+		/// Rows of the shared chord lookup table the point lights and spot inner cones draw through (a pre-integrated table,
+		/// docs/dev/LookupTextures.md, one slice per scattering model or light profile in use); the table is always twice as wide, so its resolution is one number. Applies from the
 		/// next camera that draws (the texture is recreated and rebaked).
 		/// </summary>
-		public int PointLightLookupRows
+		public int LookupTableRows
 		{
-			get => pointLightLookupRows;
+			get => lookupTableRows;
 			set
 			{
-				pointLightLookupRows = PointLightChordTable.ClampRows(value);
+				lookupTableRows = PointLightChordTable.ClampRows(value);
 				ApplyScattering();
 			}
 		}
 
 		/// <summary>
-		/// How the point light lookup table lays out its columns (<see cref="Rendering.Lookup.PointLightLookupAccuracy"/>):
+		/// How the lookup table lays out its columns (<see cref="Rendering.Lookup.PointLightLookupAccuracy"/>):
 		/// sqrt or asinh (accurate) chord columns. Applies from the next camera (every slice
 		/// rebakes; the shader variant follows).
 		/// </summary>
-		public PointLightLookupAccuracy PointLightLookupAccuracy
+		public PointLightLookupAccuracy LookupTableAccuracy
 		{
-			get => pointLightLookupAccuracy;
+			get => lookupTableAccuracy;
 			set
 			{
-				pointLightLookupAccuracy = value;
+				lookupTableAccuracy = value;
 				ApplyScattering();
 			}
 		}
 
 		/// <summary>
-		/// How the point light lookup table is baked (<see cref="LookupTableBaking"/>). Applies from the next camera (the texture is
+		/// How the lookup table is baked (<see cref="LookupTableBaking"/>). Applies from the next camera (the texture is
 		/// recreated and rebaked).
 		/// </summary>
-		public LookupTableBaking PointLightLookupBaking
+		public LookupTableBaking LookupTableBaking
 		{
-			get => pointLightLookupBaking;
+			get => lookupTableBaking;
 			set
 			{
-				pointLightLookupBaking = value;
+				lookupTableBaking = value;
 				ApplyScattering();
 			}
 		}
@@ -561,21 +565,21 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// Seconds a light profile's table slice stays after the last light using it is gone (0: freed at the next camera).
+		/// Seconds a table slice stays after the last light using it is gone (0: freed at the next frame).
 		/// Applies from the next camera.
 		/// </summary>
-		public float LightProfileReleaseDelay
+		public float LookupTableReleaseDelay
 		{
-			get => lightProfileReleaseDelay;
+			get => lookupTableReleaseDelay;
 			set
 			{
-				lightProfileReleaseDelay = ClampFinite(value, 0f, float.MaxValue, FulumaPointLightRenderPass.DefaultLightProfileReleaseDelay);
+				lookupTableReleaseDelay = ClampFinite(value, 0f, float.MaxValue, FulumaPointLightRenderPass.DefaultLightProfileReleaseDelay);
 				ApplyScattering();
 			}
 		}
 
 		/// <summary>
-		/// How the lookup table's slice count follows the light profiles in use (<see cref="Lookup.LookupTableStrategy"/>).
+		/// How the lookup table's slice count follows the slices in use (<see cref="Lookup.LookupTableStrategy"/>).
 		/// Applies from the next camera.
 		/// </summary>
 		public LookupTableStrategy LookupTableStrategy
@@ -589,41 +593,41 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// Frees, at the next camera, every light profile slice no light uses, without waiting for
-		/// <see cref="LightProfileReleaseDelay"/>, and shrinks the lookup table as far as its strategy allows.
+		/// Frees, at the next frame, every lookup table slice no light uses (in every feature), without waiting for
+		/// <see cref="LookupTableReleaseDelay"/>, and shrinks the lookup table as far as its strategy allows.
 		/// </summary>
-		public void ReleaseUnusedLightProfiles() => _pointLightRenderPass?.ReleaseUnusedLightProfiles();
+		public void ReleaseUnusedLookupSlices() => LookupTableRegistry.ReleaseUnused();
 
 		/// <summary>
-		/// The point light lookup table's compute bake (<see cref="LookupTableBaking.PreferGPUCompute"/>); null: that bake
+		/// The lookup table's compute bake (<see cref="LookupTableBaking.PreferGPUCompute"/>); null: that bake
 		/// falls back. Changing it recreates the passes.
 		/// </summary>
-		public ComputeShader PointLightLookupComputeShader
+		public ComputeShader LookupTableComputeShader
 		{
-			get => pointLightLookupComputeShader;
+			get => lookupTableComputeShader;
 			set
 			{
-				if (value == pointLightLookupComputeShader)
+				if (value == lookupTableComputeShader)
 					return;
 
-				pointLightLookupComputeShader = value;
+				lookupTableComputeShader = value;
 				RequestRecreate();
 			}
 		}
 
 		/// <summary>
-		/// The point light lookup table's full-screen triangle bake (<see cref="LookupTableBaking.GPURaster"/>,
+		/// The lookup table's full-screen triangle bake (<see cref="LookupTableBaking.GPURaster"/>,
 		/// <c>Hidden/Fuluma/PointChordTableBake</c>); null: that bake falls back. Changing it recreates the passes.
 		/// </summary>
-		public Shader PointLightLookupRasterShader
+		public Shader LookupTableRasterShader
 		{
-			get => pointLightLookupRasterShader;
+			get => lookupTableRasterShader;
 			set
 			{
-				if (value == pointLightLookupRasterShader)
+				if (value == lookupTableRasterShader)
 					return;
 
-				pointLightLookupRasterShader = value;
+				lookupTableRasterShader = value;
 				RequestRecreate();
 			}
 		}
@@ -765,6 +769,20 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		{
 			get => cameraLayers;
 			set => cameraLayers = value;
+		}
+
+		/// <summary>
+		/// Accurate spot lights integrate the inner cone's part of each ray from the shared lookup table
+		/// (<c>_FULUMA_SPOT_INNER_TABLE</c>) instead of their quadrature (default on). Applies from the next frame.
+		/// </summary>
+		public bool UseSpotLightLookupTable
+		{
+			get => spotLightLookupTable;
+			set
+			{
+				spotLightLookupTable = value;
+				_spotLightRenderPass?.SetInnerTable(spotLightLookupTable, LookupSettings());
+			}
 		}
 
 		/// <summary>
@@ -1194,11 +1212,19 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private void SetFidelityFeature(FidelityFeatures feature, bool enabled)
 			=> FidelityFeatures = enabled ? fidelityFeatures | feature : fidelityFeatures & ~feature;
 
+		/// <summary>
+		/// The Lookup Table settings as the consumer passes take them.
+		/// </summary>
+		private LookupTableSettings LookupSettings()
+			=> new(lookupTableRows, lookupTableAccuracy, lookupTableBaking, lookupTableStrategy, lookupTableReleaseDelay,
+				lookupTableComputeShader, lookupTableRasterShader);
+
 		private void ApplyScattering()
 		{
 			_spotLightRenderPass?.SetScattering(scatteringPhase, scatteringAnisotropy, distanceFalloff, lampGlare);
-			_pointLightRenderPass?.SetLookupTable(pointLightLookupRows, pointLightLookupBaking, pointLightProfiles, pointLightLookupAccuracy);
-			_pointLightRenderPass?.SetLightProfileSlots(lightProfileReleaseDelay, lookupTableStrategy);
+			_spotLightRenderPass?.SetInnerTable(spotLightLookupTable, LookupSettings());
+			_pointLightRenderPass?.SetLookupTable(lookupTableRows, lookupTableBaking, pointLightProfiles, lookupTableAccuracy);
+			_pointLightRenderPass?.SetLightProfileSlots(lookupTableReleaseDelay, lookupTableStrategy);
 			_pointLightRenderPass?.SetScattering(scatteringPhase, scatteringAnisotropy, distanceFalloff, lampGlare);
 		}
 
@@ -1228,15 +1254,17 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				gpuBufferType, pointLightBufferSize)
 			{
 				renderPassEvent = @event,
-				CompatibilityContext = _compatibilityContext
+				CompatibilityContext = _compatibilityContext,
+				Owner = this
 			};
 
 			_pointLightRenderPass = new FulumaPointLightRenderPass(Store, pointShader, pointLightBufferSize, pointLightDescriptor,
 				IsUsing(FidelityFeatures.PointLightLods), lightBuffer, useSceneDepth, spotLightBufferSize, clipBoxBufferSize,
-				dynamicBufferCount, gpuBufferType, pointLightLookupComputeShader, pointLightLookupRasterShader)
+				dynamicBufferCount, gpuBufferType, lookupTableComputeShader, lookupTableRasterShader)
 			{
 				renderPassEvent = @event,
 				CompatibilityContext = _compatibilityContext,
+				Owner = this,
 				MaxVisibleLights = maxPointLights,
 				ForceSmallConstantWindow = _forceSmallConstantWindow,
 				ForceGeneralClipVariant = _forceGeneralClipVariant
@@ -1295,18 +1323,18 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				changed |= pointLightShader != null;
 			}
 
-			if (pointLightLookupRasterShader == null)
+			if (lookupTableRasterShader == null)
 			{
-				pointLightLookupRasterShader = Shader.Find(PointLightChordTableGpuBaker.ShaderName);
-				changed |= pointLightLookupRasterShader != null;
+				lookupTableRasterShader = Shader.Find(PointLightChordTableGpuBaker.ShaderName);
+				changed |= lookupTableRasterShader != null;
 			}
 
-			if (pointLightLookupComputeShader == null)
+			if (lookupTableComputeShader == null)
 			{
 				foreach (var guid in UnityEditor.AssetDatabase.FindAssets(PointLightChordTableGpuBaker.ComputeShaderName + " t:ComputeShader"))
 				{
-					pointLightLookupComputeShader = UnityEditor.AssetDatabase.LoadAssetAtPath<ComputeShader>(UnityEditor.AssetDatabase.GUIDToAssetPath(guid));
-					changed |= pointLightLookupComputeShader != null;
+					lookupTableComputeShader = UnityEditor.AssetDatabase.LoadAssetAtPath<ComputeShader>(UnityEditor.AssetDatabase.GUIDToAssetPath(guid));
+					changed |= lookupTableComputeShader != null;
 					break;
 				}
 			}
@@ -1378,7 +1406,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			maxPointLights = math.max(1, maxPointLights);
 			spotLightBufferSize = math.max(1, spotLightBufferSize);
 			pointLightBufferSize = math.max(1, pointLightBufferSize);
-			pointLightLookupRows = PointLightChordTable.ClampRows(pointLightLookupRows);
+			lookupTableRows = PointLightChordTable.ClampRows(lookupTableRows);
 			pointLightProfiles ??= System.Array.Empty<LightProfile>();
 			clipBoxPieceLimit = math.clamp(clipBoxPieceLimit, FulumaSpotLightRenderPass.MinClipBoxPieces, FulumaSpotLightRenderPass.MaxClipBoxPieces);
 			clipBoxBufferSize = math.max(1, clipBoxBufferSize);
@@ -1397,13 +1425,13 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			if ((uint)gpuBufferType > (uint)GpuBufferType.Constant)
 				gpuBufferType = GpuBufferType.Auto;
 
-			if ((uint)pointLightLookupBaking > (uint)LookupTableBaking.CPU)
-				pointLightLookupBaking = LookupTableBaking.PreferGPUCompute;
+			if ((uint)lookupTableBaking > (uint)LookupTableBaking.CPU)
+				lookupTableBaking = LookupTableBaking.PreferGPUCompute;
 
-			if ((uint)pointLightLookupAccuracy > (uint)PointLightLookupAccuracy.AccurateChordColumns)
-				pointLightLookupAccuracy = PointLightLookupAccuracy.SqrtChordColumns;
+			if ((uint)lookupTableAccuracy > (uint)PointLightLookupAccuracy.AccurateChordColumns)
+				lookupTableAccuracy = PointLightLookupAccuracy.SqrtChordColumns;
 
-			lightProfileReleaseDelay = ClampFinite(lightProfileReleaseDelay, 0f, float.MaxValue,
+			lookupTableReleaseDelay = ClampFinite(lookupTableReleaseDelay, 0f, float.MaxValue,
 				FulumaPointLightRenderPass.DefaultLightProfileReleaseDelay);
 			lookupTableStrategy = Defined(lookupTableStrategy);
 		}

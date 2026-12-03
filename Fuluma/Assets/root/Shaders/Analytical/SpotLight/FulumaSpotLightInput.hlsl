@@ -39,7 +39,14 @@ CBUFFER_START(UnityPerMaterial)
     float _FulumaNearFadeDistance;  // _FULUMA_NEAR_FADE: eye-depth distance past the near plane over which the glow fades in
     float _FulumaClipPieceLimit;    // _FULUMA_CLIP_BOXES: most pieces of a ray integrated (3 to 5), the rest merge
     float4 _FulumaPhase;            // _FULUMA_PHASE_HG: (a, b, m) of the phase function, see FulumaSpotPhase
+    float4 _FulumaSpotChordScale;   // _FULUMA_SPOT_INNER_TABLE: the chord table's addressing (PointLightChordTable.ShaderScale)
+    float _FulumaSpotChordSlice;    // _FULUMA_SPOT_INNER_TABLE: the Scattering settings' slice of the shared table
 CBUFFER_END
+
+// _FULUMA_SPOT_INNER_TABLE: the shared chord table array Q(h, phi) (LookupTableRegistry.cs, PointLightChordTable.cs); the
+// slice baked from the Scattering settings is _FulumaSpotChordSlice. Bilinear, clamped.
+TEXTURE2D_ARRAY(_FulumaSpotChordTable);
+SAMPLER(sampler_FulumaSpotChordTable);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Decoded light

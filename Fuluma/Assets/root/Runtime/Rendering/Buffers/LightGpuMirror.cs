@@ -247,7 +247,12 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 			mirror.Dispose();
 
 			if (Mirrors.Count == 0)
+			{
 				Unsubscribe();
+
+				// The lookup tables settle from this hook: without it, tables the last passes let go of would stay.
+				Lookup.LookupTableRegistry.DisposeUnheld();
+			}
 		}
 
 #if FULUMA_LIFECYCLE_ATTRIBUTES
@@ -283,6 +288,11 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 
 			foreach (var mirror in Mirrors.Values)
 				mirror.Upload();
+
+			// The lookup tables settle once the stores are up to date (after the uploads, which apply the removals deferred
+			// last frame: a removed light's profile no longer counts) and before any camera prepares (their layouts change
+			// nowhere else).
+			Lookup.LookupTableRegistry.Settle();
 		}
 
 		private static void OnEndContextRendering(ScriptableRenderContext context, List<Camera> cameras)

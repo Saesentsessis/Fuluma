@@ -120,6 +120,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		private float _previousNearFadeDistance;
 		private bool _wideConesReplaced;
 		private bool _previousWideCones;
+		private bool _spotLookupTableReplaced;
+		private bool _previousSpotLookupTable;
 		private bool _lightsReplaced;
 		private LightBufferLights _previousLights;
 		private float _previousLargeScreenSize;
@@ -136,6 +138,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		private GpuBufferType _previousGpuBufferType;
 		private bool _previousSmallConstantWindow;
 		private UniversalRendererData _rendererData;
+		private readonly List<FulumaRenderFeature> _secondFeatures = new();
 		private bool _depthSettingsReplaced;
 		private bool _previousDepthTexture;
 		private CopyDepthMode _previousCopyDepthMode;
@@ -166,6 +169,10 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			_target = CreateTarget(_size);
 			_camera = CreateCamera(_target);
 
+			// The lookup tables are shared and keep unused slices for their delay: drop earlier tests' slices at this scene's
+			// first render, so slice counts and capacities are this scene's own.
+			LookupTableRegistry.ReleaseUnused();
+
 			// Tests start from full resolution and unit intensity whatever the project's renderer asset says (restored on
 			// Dispose).
 			if (Feature.LightBufferScale != LightBufferScaling.Full)
@@ -179,6 +186,10 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 
 			// The default cone intersection, whatever the renderer asset says (tests opt in to the wide-cone variant).
 			UseWideConePrecision(false);
+
+			// The spot lights' default inner cone (the shared lookup table), whatever the renderer asset says (tests opt out to
+			// check the quadrature).
+			UseSpotLightLookupTable(true);
 
 			// The default point light table columns, whatever the renderer asset says (tests opt in to the other layouts).
 			UsePointLightLookupAccuracy(LookupAccuracy);
@@ -355,25 +366,25 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		{
 			if (_pointLookupAccuracyReplaced == false)
 			{
-				_previousPointLookupAccuracy = Feature.PointLightLookupAccuracy;
+				_previousPointLookupAccuracy = Feature.LookupTableAccuracy;
 				_pointLookupAccuracyReplaced = true;
 			}
 
-			if (Feature.PointLightLookupAccuracy != accuracy)
-				Feature.PointLightLookupAccuracy = accuracy;
+			if (Feature.LookupTableAccuracy != accuracy)
+				Feature.LookupTableAccuracy = accuracy;
 		}
 
 		public void UsePointLightLookupTable(int rows = PointLightChordTable.Rows, LookupTableBaking baking = LookupTableBaking.PreferGPUCompute)
 		{
 			if (_pointLookupReplaced == false)
 			{
-				_previousPointLookupRows = Feature.PointLightLookupRows;
-				_previousPointLookupBaking = Feature.PointLightLookupBaking;
+				_previousPointLookupRows = Feature.LookupTableRows;
+				_previousPointLookupBaking = Feature.LookupTableBaking;
 				_pointLookupReplaced = true;
 			}
 
-			Feature.PointLightLookupRows = rows;
-			Feature.PointLightLookupBaking = baking;
+			Feature.LookupTableRows = rows;
+			Feature.LookupTableBaking = baking;
 		}
 
 		/// <summary>
@@ -397,12 +408,12 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		{
 			if (_profileSlotsReplaced == false)
 			{
-				_previousReleaseDelay = Feature.LightProfileReleaseDelay;
+				_previousReleaseDelay = Feature.LookupTableReleaseDelay;
 				_previousStrategy = Feature.LookupTableStrategy;
 				_profileSlotsReplaced = true;
 			}
 
-			Feature.LightProfileReleaseDelay = releaseDelay;
+			Feature.LookupTableReleaseDelay = releaseDelay;
 			Feature.LookupTableStrategy = strategy;
 		}
 
@@ -532,6 +543,19 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		}
 
 		/// <summary>
+		/// The spot lights' inner cone from the shared lookup table (on) or their quadrature (off) until <see cref="Dispose"/>
+		/// (on unless set, the feature's default).
+		/// </summary>
+		public void UseSpotLightLookupTable(bool enabled)
+		{
+			if (_spotLookupTableReplaced == false)
+				_previousSpotLookupTable = Feature.UseSpotLightLookupTable;
+
+			_spotLookupTableReplaced = true;
+			Feature.UseSpotLightLookupTable = enabled;
+		}
+
+		/// <summary>
 		/// Shades these lights in a downsampled light buffer until <see cref="Dispose"/> (recreates the feature's pass).
 		/// </summary>
 		public void UseLightBufferLights(LightBufferLights lights, float largeScreenSize = LightBufferScaling.DefaultLargeLightScreenSize)
@@ -599,11 +623,18 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		/// <param name="afterLitRender">Runs right after the render with the lights (the pass's culling state is that
 		/// render's then).</param>
 		public LightContribution RenderLightContribution(Action afterLitRender = null)
+			=> RenderContribution(AddLightsToStore, RemoveLightsFromStore, afterLitRender);
+
+		/// <summary>
+		/// Renders after <paramref name="addLights"/> and again after <paramref name="removeLights"/>: the difference is what
+		/// those lights add (say, lights of another store, <see cref="AddSecondFeature"/>).
+		/// </summary>
+		public LightContribution RenderContribution(Action addLights, Action removeLights, Action afterLitRender = null)
 		{
-			AddLightsToStore();
+			addLights();
 			var withLights = Render();
 			afterLitRender?.Invoke();
-			RemoveLightsFromStore();
+			removeLights();
 			var withoutLights = Render();
 
 			var difference = new Color[withLights.Length];
@@ -641,9 +672,44 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			}
 		}
 
+		/// <summary>
+		/// A second <see cref="FulumaRenderFeature"/> on the renderer, drawing <paramref name="store"/> with this scene's
+		/// feature's light model, intensity and near fade, until <see cref="Dispose"/> (rebuilds the renderer: re-read
+		/// <see cref="Feature"/>'s passes after rendering).
+		/// </summary>
+		public FulumaRenderFeature AddSecondFeature(LightStore store)
+		{
+			Assert.IsNotNull(_rendererData, "The renderer isn't a UniversalRendererData.");
+			var feature = ScriptableObject.CreateInstance<FulumaRenderFeature>();
+			feature.name = "Fuluma Second Test Feature";
+			feature.hideFlags = HideFlags.DontSave;
+			feature.OverrideStore = store;
+			feature.LightIntensity = Feature.LightIntensity;
+			feature.ScatteringPhase = Feature.ScatteringPhase;
+			feature.ScatteringAnisotropy = Feature.ScatteringAnisotropy;
+			feature.DistanceFalloff = Feature.DistanceFalloff;
+			feature.LampGlare = Feature.LampGlare;
+			feature.UseNearPlaneFade = Feature.UseNearPlaneFade;
+			feature.UseSpotLightLookupTable = Feature.UseSpotLightLookupTable;
+
+			_rendererData.rendererFeatures.Add(feature);
+			_rendererData.SetDirty();
+			_secondFeatures.Add(feature);
+			return feature;
+		}
+
 		public void Dispose()
 		{
 			RemoveLightsFromStore();
+
+			foreach (var feature in _secondFeatures)
+			{
+				_rendererData.rendererFeatures.Remove(feature);
+				_rendererData.SetDirty();
+				Object.DestroyImmediate(feature);
+			}
+
+			_secondFeatures.Clear();
 
 			for (var i = _objects.Count - 1; i >= 0; i--)
 				if (_objects[i] != null)
@@ -673,18 +739,18 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 
 			if (_profileSlotsReplaced)
 			{
-				Feature.LightProfileReleaseDelay = _previousReleaseDelay;
+				Feature.LookupTableReleaseDelay = _previousReleaseDelay;
 				Feature.LookupTableStrategy = _previousStrategy;
 			}
 
 			if (_pointLookupReplaced)
 			{
-				Feature.PointLightLookupRows = _previousPointLookupRows;
-				Feature.PointLightLookupBaking = _previousPointLookupBaking;
+				Feature.LookupTableRows = _previousPointLookupRows;
+				Feature.LookupTableBaking = _previousPointLookupBaking;
 			}
 
-			if (_pointLookupAccuracyReplaced && Feature.PointLightLookupAccuracy != _previousPointLookupAccuracy)
-				Feature.PointLightLookupAccuracy = _previousPointLookupAccuracy;
+			if (_pointLookupAccuracyReplaced && Feature.LookupTableAccuracy != _previousPointLookupAccuracy)
+				Feature.LookupTableAccuracy = _previousPointLookupAccuracy;
 
 			if (_scaleReplaced)
 				Feature.LightBufferScale = _previousScale;
@@ -700,6 +766,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 
 			if (_wideConesReplaced)
 				Feature.UseWideConePrecision = _previousWideCones;
+
+			if (_spotLookupTableReplaced)
+				Feature.UseSpotLightLookupTable = _previousSpotLookupTable;
 
 			if (_lightsReplaced)
 			{

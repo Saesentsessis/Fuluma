@@ -32,6 +32,17 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private DrawPassData _compatibilityDrawData;
 
 		/// <summary>
+		/// Before any pass of the camera executes (URP runs every enqueued pass's camera setup first): the shared chord
+		/// table's pending GPU bakes, so they precede the light buffer's early draws as well as this pass's (once per camera:
+		/// the point pass's setup may have recorded them).
+		/// </summary>
+		public override void OnCameraSetup(CommandBuffer cmd, ref RenderingData renderingData)
+		{
+			if (IsCreated && _innerTableEnabled)
+				_innerTable?.BakeOnGpu(cmd);
+		}
+
+		/// <summary>
 		/// Draws this camera's full-resolution lights: all of them without a light buffer, the small outside ones next to a
 		/// Large Only buffer, none when every light goes through the buffer.
 		/// </summary>

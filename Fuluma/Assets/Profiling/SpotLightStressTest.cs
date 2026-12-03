@@ -209,6 +209,12 @@ namespace Saesentsessis.Fuluma.Tests
 		public const string WideConePrecisionArgument = "-fulumaWideConePrecision";
 
 		/// <summary>
+		/// Player command-line switch: Accurate spot lights read the inner cone from the chord lookup table (prototype,
+		/// <see cref="FulumaRenderFeature.UseSpotLightLookupTable"/>).
+		/// </summary>
+		public const string SpotLutArgument = "-fulumaSpotLut";
+
+		/// <summary>
 		/// Player command-line switch: the lights follow GameObjects (the dynamic pool) whatever the scene says.
 		/// </summary>
 		public const string DynamicLightsArgument = "-fulumaDynamicLights";
@@ -279,7 +285,7 @@ namespace Saesentsessis.Fuluma.Tests
 
 		/// <summary>
 		/// Player command-line switch followed by a row count: the lookup table's rows
-		/// (<see cref="FulumaRenderFeature.PointLightLookupRows"/>).
+		/// (<see cref="FulumaRenderFeature.LookupTableRows"/>).
 		/// </summary>
 		public const string PointLutRowsArgument = "-fulumaPointLutRows";
 
@@ -298,7 +304,7 @@ namespace Saesentsessis.Fuluma.Tests
 
 		/// <summary>
 		/// Player command-line switch followed by a <see cref="PointLightLookupAccuracy"/> name: the lookup table's column
-		/// layout (<see cref="FulumaRenderFeature.PointLightLookupAccuracy"/>).
+		/// layout (<see cref="FulumaRenderFeature.LookupTableAccuracy"/>).
 		/// </summary>
 		public const string PointLutAccuracyArgument = "-fulumaPointLutAccuracy";
 
@@ -391,6 +397,9 @@ namespace Saesentsessis.Fuluma.Tests
 			if (_feature != null && System.Array.IndexOf(arguments, WideConePrecisionArgument) >= 0)
 				_feature.UseWideConePrecision = true;
 
+			if (_feature != null && System.Array.IndexOf(arguments, SpotLutArgument) >= 0)
+				_feature.UseSpotLightLookupTable = true;
+
 			if (_feature != null && TryGetArgumentValue(arguments, LightBufferTimingArgument, out var timingText)
 			    && System.Enum.TryParse(timingText, true, out LightBufferTiming timing))
 				_feature.LightBufferTiming = timing;
@@ -475,15 +484,15 @@ namespace Saesentsessis.Fuluma.Tests
 				UsePointFastFromLod(fastFromLod);
 
 			if (TryGetArgumentValue(arguments, PointLutRowsArgument, out var rowsText) && int.TryParse(rowsText, out var rows))
-				_feature.PointLightLookupRows = rows;
+				_feature.LookupTableRows = rows;
 
 			if (TryGetArgumentValue(arguments, PointLutBakingArgument, out var bakingText)
 			    && System.Enum.TryParse(bakingText, true, out LookupTableBaking baking))
-				_feature.PointLightLookupBaking = baking;
+				_feature.LookupTableBaking = baking;
 
 			if (TryGetArgumentValue(arguments, PointLutAccuracyArgument, out var accuracyText)
 			    && System.Enum.TryParse(accuracyText, true, out PointLightLookupAccuracy accuracy))
-				_feature.PointLightLookupAccuracy = accuracy;
+				_feature.LookupTableAccuracy = accuracy;
 
 			if (TryGetArgumentValue(arguments, PointProfilesArgument, out var profilesText))
 				UsePointProfiles(profilesText.ToLowerInvariant());
@@ -1280,7 +1289,7 @@ namespace Saesentsessis.Fuluma.Tests
 					?.GetValue(pass);
 				text.AppendFormat("Point scattering {0} g {1:0.##}, LODs {2}, {3}\n", feature.ScatteringPhase, feature.ScatteringAnisotropy,
 					feature.UsePointLightLods ? "on" : "off",
-					$"lookup table {feature.PointLightLookupRows}x{2 * feature.PointLightLookupRows}, {feature.PointLightLookupAccuracy}, baked by {baking} (requested {feature.PointLightLookupBaking})");
+					$"lookup table {feature.LookupTableRows}x{2 * feature.LookupTableRows}, {feature.LookupTableAccuracy}, baked by {baking} (requested {feature.LookupTableBaking})");
 			}
 
 			private string Format(int lightCount, bool dynamic, FulumaRenderFeature feature)
@@ -1288,8 +1297,9 @@ namespace Saesentsessis.Fuluma.Tests
 				var text = _builder.Clear();
 				var frameMs = _frame.Average;
 
-				text.AppendFormat("Fuluma spot lights: {0} {1}, {2} drawn by the last camera\n", lightCount,
-					dynamic ? "dynamic" : "static", FulumaProfiling.LastVisibleSpotLights);
+				text.AppendFormat("Fuluma spot lights: {0} {1}, {2} drawn by the last camera{3}\n", lightCount,
+					dynamic ? "dynamic" : "static", FulumaProfiling.LastVisibleSpotLights,
+					feature.UseSpotLightLookupTable ? ", inner cone from the lookup table" : "");
 				text.AppendFormat("Proxy triangles {0:N0}, lights per LOD ", FulumaProfiling.LastSpotLightTriangles);
 				var perLod = FulumaProfiling.LastSpotLightsPerLod;
 				var lastLod = perLod.Length - 1;

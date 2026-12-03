@@ -39,7 +39,7 @@ CBUFFER_START(UnityPerMaterial)
     float _FulumaPointProfileCount; // entries of the profile-to-slice remap (profile indices a light may hold)
 CBUFFER_END
 
-// Profile index to table slice (PointLightProfileSlots.cs): only profiles some light uses have a slice. One texel per
+// Profile index to table slice (FulumaPointLightRenderPass.UpdateRemap): only profiles some light uses have a slice. One texel per
 // profile index (R16_SFloat: exact integers up to 2048, the texture array's layer limit), read with a load.
 Texture2D<float> _FulumaPointProfileSlices;
 

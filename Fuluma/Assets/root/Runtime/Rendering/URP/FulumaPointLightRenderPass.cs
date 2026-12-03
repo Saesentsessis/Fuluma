@@ -48,7 +48,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 	// Immutable: shader property IDs.
 	[NoAutoStaticsCleanup]
 #endif
-	internal partial class FulumaPointLightRenderPass : ScriptableRenderPass, ILightBufferClient, IDisposable
+	internal partial class FulumaPointLightRenderPass : ScriptableRenderPass, ILightBufferClient, ILookupTableConsumer, IDisposable
 	{
 		/// <summary>
 		/// Default of <see cref="MaxVisibleLights"/>.
@@ -359,36 +359,55 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private int[] _lodTriangles;
 
 		/// <summary>
-		/// The chord lookup table (<see cref="PointLightChordTable"/>) every point light draws through: an array, one slice per
-		/// light profile (slice 0: the feature's Scattering settings). Created and kept up to date when a camera is prepared
-		/// (<see cref="RefreshLookupTable"/>), so the setters only describe it. The LODs' authored
-		/// <see cref="LightQuality"/> is unused (kept for a cheaper table mode later).
+		/// The chord lookup table (<see cref="PointLightChordTable"/>) every point light draws through and its two-color
+		/// gradient companion (<see cref="LightProfileColorMode.TwoColorGradient"/>: the integral with the profile's Blend
+		/// weight inside it), both held from the shared registry (<see cref="LookupTableRegistry"/>) for this pass's rows and
+		/// column layout: a slice per light profile some light uses (the feature's Scattering settings count as one), shared
+		/// with every pass and feature asking for the same one. This pass states its slices at each settle
+		/// (<see cref="CollectLookupRequests"/>) and reads where they landed when a camera is prepared
+		/// (<see cref="RefreshLookupBindings"/>). The LODs' authored <see cref="LightQuality"/> is unused (kept for a cheaper
+		/// table mode later).
 		/// </summary>
 		private int _lookupRows = PointLightChordTable.Rows;
 		private LookupTableBaking _lookupBaking;
-		private PointLightChordTableHolder _chordTable;
+		private LookupTable _chordTable;
+		private LookupTable _gradientTable;
 
 		/// <summary>
-		/// The scattering settings slice 0 is baked from, and the falloff, lamp and column layout every slice uses.
+		/// The scattering settings the Scattering slice is baked from, and the falloff and lamp every slice uses.
 		/// </summary>
 		private PointLightChordModel _lookupModel;
 
 		/// <summary>
-		/// The table's column layout (<see cref="PointLightLookupAccuracy"/>), kept for <see cref="SetScattering"/>.
+		/// The tables' column layout (<see cref="PointLightLookupAccuracy"/>), part of their key.
 		/// </summary>
 		private PointLightLookupAccuracy _lookupColumns;
 
 		/// <summary>
-		/// The feature's light profiles (a light's profile p is entry p - 1), which profiles have slices, and the slice
-		/// descriptions and use flags handed to the holder (reused).
+		/// The feature's light profiles (a light's profile p is entry p - 1), and how long a slice nothing uses is kept.
 		/// </summary>
 		private LightProfile[] _lookupProfiles = System.Array.Empty<LightProfile>();
-		private PointLightProfileSlots _profileSlots;
-		private PointLightChordSlice[] _lookupSlices = System.Array.Empty<PointLightChordSlice>();
-		private bool[] _lookupSliceUsed = System.Array.Empty<bool>();
 		private float _profileReleaseDelay = DefaultLightProfileReleaseDelay;
 		private LookupTableStrategy _lookupStrategy;
-		private bool _releaseUnusedProfiles;
+
+		/// <summary>
+		/// Profile index to chord table slice (indices whose profile has no slice yet map to 0), uploaded as
+		/// <see cref="_profileRemap"/>; and the tables' layout versions it was built for.
+		/// </summary>
+		private Unity.Collections.NativeList<ushort> _remap;
+		private int _remapChordLayout = -1;
+		private int _remapGradientLayout = -1;
+		private bool _remapStale = true;
+
+		/// <summary>
+		/// Whether some profile index of the remap has a gradient slice (<see cref="UpdateRemap"/>).
+		/// </summary>
+		private bool _drawsGradients;
+
+		/// <summary>
+		/// The keys this pass asked for at the last settle, hashed (<see cref="CollectLookupRequests"/>).
+		/// </summary>
+		private int _requestedKeysHash;
 
 		/// <summary>
 		/// Profile index to slice, as the shader reads it: an R16_SFloat texture, one texel per profile index (exact integers
@@ -397,16 +416,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// Fuluma/Assets/Archive/PointLightProfileRemapArray).
 		/// </summary>
 		private Texture2D _profileRemap;
-
-		/// <summary>
-		/// Two-color gradient profiles (<see cref="LightProfileColorMode.TwoColorGradient"/>): the gradient table array (the
-		/// integral with the profile's Blend weight inside it), one slice per colored profile some light uses, its slots and
-		/// slice descriptions; null / empty while no light uses one.
-		/// </summary>
-		private PointLightChordTableHolder _gradientTable;
-		private PointLightProfileSlots _gradientSlots;
-		private PointLightChordSlice[] _gradientSlices = System.Array.Empty<PointLightChordSlice>();
-		private bool[] _gradientSliceUsed = System.Array.Empty<bool>();
 
 		/// <summary>
 		/// Per profile index, as the vertex stage reads it (RGBA16F, 2 rows): the core color (linear) and the gradient slice
@@ -536,8 +545,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				CreateLowResolutionMaterial();
 
 			_culler = new PointLightCuller();
-			_profileSlots = new PointLightProfileSlots(Unity.Collections.Allocator.Persistent);
-			_gradientSlots = new PointLightProfileSlots(Unity.Collections.Allocator.Persistent, gradient: true);
+			_remap = new Unity.Collections.NativeList<ushort>(16, Unity.Collections.Allocator.Persistent);
+			// At construction, not lazily: a pass URP rebuilds mid-frame picks up the table its predecessor let go of, with
+			// its slices, before the next settle.
+			AcquireLookupTables();
+			LookupTableRegistry.Register(this);
 			_coloredProfiles = new Unity.Collections.NativeList<byte>(16, Unity.Collections.Allocator.Persistent);
 			_drawProperties = new MaterialPropertyBlock();
 			_lowResolutionDrawProperties = new MaterialPropertyBlock();
@@ -677,7 +689,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// <summary>
 		/// The chord table texture, once a camera was prepared (tests).
 		/// </summary>
-		internal Texture ChordTable => _chordTable?.Table;
+		internal Texture ChordTable => _chordTable?.Texture;
 
 		/// <summary>
 		/// What baked the table (the requested type, or the fallback the device needed), once a camera was prepared (tests).
@@ -708,6 +720,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			// Slice 0: the feature's own model (isotropic: g 0), in the table's column layout.
 			_lookupModel = new PointLightChordModel(phase == ScatteringPhase.HenyeyGreenstein ? anisotropy : 0f, falloff, glare,
 				_lookupColumns);
+			_remapStale = true;
 			ApplyModelKeywords(_material);
 			ApplyModelKeywords(_lowResolutionMaterial);
 			_holderVersion++;
@@ -731,24 +744,31 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			LookupTableBaking baking = LookupTableBaking.PreferGPUCompute, LightProfile[] profiles = null,
 			PointLightLookupAccuracy accuracy = PointLightLookupAccuracy.SqrtChordColumns)
 		{
-			_lookupRows = PointLightChordTable.ClampRows(rows);
+			rows = PointLightChordTable.ClampRows(rows);
+			var keyChanged = rows != _lookupRows || accuracy != _lookupColumns;
+			_lookupRows = rows;
 			_lookupBaking = baking;
 			_lookupProfiles = profiles ?? System.Array.Empty<LightProfile>();
+			_remapStale = true;
 
-			if (accuracy == _lookupColumns)
-				return;
+			if (accuracy != _lookupColumns)
+			{
+				_lookupColumns = accuracy;
+				_lookupModel = new PointLightChordModel(_lookupModel.Anisotropy, _lookupModel.Falloff, _lookupModel.Glare, accuracy);
+				ApplyModelKeywords(_material);
+				ApplyModelKeywords(_lowResolutionMaterial);
+				_holderVersion++;
+			}
 
-			_lookupColumns = accuracy;
-			_lookupModel = new PointLightChordModel(_lookupModel.Anisotropy, _lookupModel.Falloff, _lookupModel.Glare, accuracy);
-			ApplyModelKeywords(_material);
-			ApplyModelKeywords(_lowResolutionMaterial);
-			_holderVersion++;
+			// After the columns: the tables are keyed by them.
+			if (keyChanged && IsCreated)
+				AcquireLookupTables();
 		}
 
 		/// <summary>
-		/// How profile slices come and go (<see cref="PointLightProfileSlots"/>): a profile no light has used for
+		/// How profile slices come and go (<see cref="LookupTable"/>): a profile no light has used for
 		/// <paramref name="releaseDelay"/> seconds loses its slice, and the array's slice count follows
-		/// <paramref name="strategy"/>. Applies from the next camera.
+		/// <paramref name="strategy"/>. Applies from the next frame (the next settle).
 		/// </summary>
 		public void SetLightProfileSlots(float releaseDelay, LookupTableStrategy strategy)
 		{
@@ -757,44 +777,42 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// Frees every profile slice no light uses at the next camera, without waiting for the release delay, and shrinks the
-		/// array as far as the strategy allows.
-		/// </summary>
-		public void ReleaseUnusedLightProfiles() => _releaseUnusedProfiles = true;
-
-		/// <summary>
 		/// Slices the table array has (occupied or free), as of the last prepared camera (tests).
 		/// </summary>
-		internal int ProfileSliceCapacity => _profileSlots.Capacity;
+		internal int ProfileSliceCapacity => _chordTable?.Capacity ?? 0;
+
+		/// <summary>
+		/// The chord table's slices (test messages).
+		/// </summary>
+		internal string DescribeChordSlices() => _chordTable?.DescribeSlices() ?? "no table";
 
 		/// <summary>
 		/// Slices holding a profile some light uses (or used within the release delay), as of the last prepared camera
 		/// (tests).
 		/// </summary>
-		internal int OccupiedProfileSlices => _profileSlots.Occupied;
+		internal int OccupiedProfileSlices => _chordTable?.Occupied ?? 0;
 
 		/// <summary>
 		/// The slice profile index <paramref name="profile"/> draws with, as of the last prepared camera (tests).
 		/// </summary>
-		internal int SliceOfProfile(int profile) => _profileSlots.Remap[math.min(profile, _profileSlots.Remap.Length - 1)];
+		internal int SliceOfProfile(int profile) => _remap.Length > 0 ? _remap[math.min(profile, _remap.Length - 1)] : 0;
 
 		/// <summary>
 		/// The gradient table array, once a colored profile was used (tests).
 		/// </summary>
-		internal Texture GradientTable => _gradientTable?.Table;
+		internal Texture GradientTable => _gradientTable?.Texture;
 
 		/// <summary>
 		/// Gradient slices holding a colored profile some light uses (or used within the release delay), as of the last
 		/// prepared camera (tests).
 		/// </summary>
-		internal int OccupiedGradientSlices => _gradientSlots.Occupied;
+		internal int OccupiedGradientSlices => _gradientTable?.Occupied ?? 0;
 
 		/// <summary>
 		/// The gradient slice profile index <paramref name="profile"/> draws with, or -1 (monochrome), as of the last prepared
 		/// camera (tests).
 		/// </summary>
-		internal int GradientSliceOfProfile(int profile)
-			=> _gradientSlots.TryGetSlice(_lookupProfiles, profile, out var slice) ? slice : -1;
+		internal int GradientSliceOfProfile(int profile) => TryGetGradientSlice(profile, out var slice) ? slice : -1;
 
 		/// <summary>
 		/// Whether the last culling ordered the lights by color: some light's profile draws with a two-color gradient (tests).
@@ -844,8 +862,10 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		public void BeginCulling(Camera camera, Matrix4x4 view, Matrix4x4 projection, Vector3 position)
 		{
-			// Without point lights in the store's GPU copy (uploaded before any camera) there is nothing to cull.
-			if (IsCreated == false || camera == null || _mirror.PointLights.StaticCount + _mirror.PointLights.DynamicCount == 0)
+			// Without point lights in the store's GPU copy (uploaded before any camera), or a table to draw them through,
+			// there is nothing to cull.
+			if (IsCreated == false || camera == null || HasLookupTable == false ||
+			    _mirror.PointLights.StaticCount + _mirror.PointLights.DynamicCount == 0)
 				return;
 
 			ScheduleCulling(camera, view, projection, position);
@@ -860,14 +880,16 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_culler = null;
 
 			_clipBoxesEnabled = false;
-			_chordTable?.Dispose();
+			LookupTableRegistry.Unregister(this);
+			LookupTableRegistry.Release(_chordTable);
 			_chordTable = null;
-			_profileSlots.Dispose();
+			LookupTableRegistry.Release(_gradientTable);
+			_gradientTable = null;
+			if (_remap.IsCreated)
+				_remap.Dispose();
+
 			CoreUtils.Destroy(_profileRemap);
 			_profileRemap = null;
-			_gradientTable?.Dispose();
-			_gradientTable = null;
-			_gradientSlots.Dispose();
 			CoreUtils.Destroy(_profileColors);
 			_profileColors = null;
 			if (_coloredProfiles.IsCreated)
@@ -922,6 +944,25 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
+		/// The feature that created this pass (null: a pass made by hand, tests). While it is inactive
+		/// (<see cref="ScriptableRendererFeature.SetActive"/>) or destroyed, URP draws nothing with this pass, so it asks
+		/// the lookup tables for nothing either: its slices go after their release delay.
+		/// </summary>
+		internal ScriptableRendererFeature Owner { get; set; }
+
+		/// <summary>
+		/// Whether the owning feature draws (always, for a pass without one).
+		/// </summary>
+		private bool OwnerDraws => Owner is null || (Owner != null && Owner.isActive);
+
+		/// <summary>
+		/// Whether the chord table has slices (its texture is created when this pass's camera first reads it): point lights
+		/// draw only through it. It has none before the settle that gives this pass's lights their slices (a pass rebuilt
+		/// mid-frame with new table settings skips that frame instead of reading an unbound array).
+		/// </summary>
+		private bool HasLookupTable => _chordTable != null && _chordTable.Capacity > 0;
+
+		/// <summary>
 		/// Starts preparing a camera: takes the camera whose culling <see cref="BeginCulling"/> started (consumed whatever
 		/// happens next).
 		/// </summary>
@@ -930,7 +971,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		{
 			culledCamera = _cullingCamera;
 			_cullingCamera = null;
-			if (IsCreated && _mirror.PointLights.StaticCount + _mirror.PointLights.DynamicCount > 0)
+			if (IsCreated && HasLookupTable && _mirror.PointLights.StaticCount + _mirror.PointLights.DynamicCount > 0)
 				return true;
 
 			// Nothing drawn: the last camera's statistics are this one's zeros, not a previous camera's.
@@ -947,29 +988,38 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private void FinishPreparingCamera(int msaaSamples, Camera camera, Camera culledCamera, Matrix4x4 view,
 			Matrix4x4 projection, Vector3 position)
 		{
-			RefreshLookupTable();
+			RefreshLookupBindings();
 
 			SetDepthKeywords(msaaSamples);
 			_clipBoxesActive = _clipBoxesEnabled && _mirror.ClipBoxes.Active;
 			EnsureCullingStarted(camera, culledCamera, view, projection, position);
 			BindMaterials(msaaSamples);
-
-			// A CPU bake in flight is uploaded now; a GPU bake is recorded by the path's own hook (RecordLookupBake,
-			// OnCameraSetup).
-			_chordTable.BeforeCamera();
-			_gradientTable?.BeforeCamera();
 		}
 
 		/// <summary>
-		/// Creates the table on first use and re-describes its slices before a camera uses them: changed settings and
-		/// profiles edited since (their versions) rebake their slices; a recreated table goes to the holders before the
-		/// copies sync from them. Called when preparing a camera, and before that by the Compatibility path's bake
-		/// (OnCameraSetup runs before any pass prepares the camera).
+		/// Before a camera draws: uploads the tables' finished CPU bakes (GPU bakes are recorded by the path's own hook:
+		/// <see cref="LookupTableRegistry.Import"/>, OnCameraSetup), and, when a table's layout changed since (a slice moved,
+		/// appeared or went, or the texture was recreated) or the profiles or settings did, rebuilds the remap and binds the
+		/// tables on the holders before the copies sync from them. The per-profile colors are rewritten where they changed.
 		/// </summary>
-		private void RefreshLookupTable()
+		private void RefreshLookupBindings()
 		{
-			if (UpdateLookupTable() == false)
+			_chordTable?.BeforeCamera();
+			_gradientTable?.BeforeCamera();
+
+			var colorsRecreated = UploadProfileColors();
+			var chordLayout = _chordTable?.LayoutVersion ?? -1;
+			var gradientLayout = _gradientTable?.LayoutVersion ?? -1;
+			if (_remapStale == false && chordLayout == _remapChordLayout && gradientLayout == _remapGradientLayout &&
+			    _remap.Length == RemapLength && colorsRecreated == false)
 				return;
+
+			_remapStale = false;
+			_remapChordLayout = chordLayout;
+			_remapGradientLayout = gradientLayout;
+			UpdateRemap();
+			UploadProfileRemap();
+			UploadProfileColors();
 
 			ApplyLookupTable(_material);
 			ApplyLookupTable(_lowResolutionMaterial);
@@ -982,7 +1032,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		private void UploadProfileRemap()
 		{
-			var remap = _profileSlots.Remap;
+			var remap = _remap;
 
 			var width = math.ceilpow2(math.max(remap.Length, 1));
 			if (_profileRemap == null || _profileRemap.width < width)
@@ -1368,61 +1418,111 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// Brings the profile slots up to date with the store's lights (<see cref="PointLightProfileSlots"/>), describes
-		/// every slice (a profile's anisotropy with the feature's falloff and lamp, or the feature's own model) and hands them
-		/// to the holder, which recreates (copying the slices it keeps), rebakes changed slices (deferred to the next camera
-		/// that draws: BeforeCamera and the GPU bake passes) or does nothing. A changed remap is uploaded.
+		/// Holds the chord and gradient tables of this pass's rows and column layout from the registry (letting go of the
+		/// previous ones): the slices land in them from the next settle.
 		/// </summary>
-		/// <returns>Whether the holders must take new bindings (a new or resized table, or a new remap).</returns>
-		private bool UpdateLookupTable()
+		private void AcquireLookupTables()
 		{
-			var layoutChanged = _profileSlots.Update(_mirror?.Store, _lookupProfiles, Time.realtimeSinceStartupAsDouble,
-				_profileReleaseDelay, _lookupStrategy, _releaseUnusedProfiles);
-
-			var capacity = _profileSlots.Capacity;
-			if (_lookupSlices.Length != capacity)
-			{
-				_lookupSlices = new PointLightChordSlice[capacity];
-				_lookupSliceUsed = new bool[capacity];
-			}
-
-			_profileSlots.Describe(_lookupProfiles, _lookupModel, _lookupSlices, _lookupSliceUsed);
-			_chordTable ??= new PointLightChordTableHolder(_lookupCompute, _lookupRasterShader);
-			var recreated = _chordTable.Update(_lookupRows, _lookupSlices, _lookupSliceUsed, _lookupBaking);
-
-			if (layoutChanged || _profileRemap == null)
-				UploadProfileRemap();
-
-			var gradientChanged = UpdateGradientTable();
-			_releaseUnusedProfiles = false;
-			var colorsChanged = UploadProfileColors();
-			return recreated || layoutChanged || gradientChanged || colorsChanged;
+			LookupTableRegistry.Release(_chordTable);
+			LookupTableRegistry.Release(_gradientTable);
+			_chordTable = LookupTableRegistry.Acquire(new LookupTableKey(LookupTableKind.PointChord, _lookupRows, _lookupColumns));
+			_gradientTable = LookupTableRegistry.Acquire(new LookupTableKey(LookupTableKind.PointGradient, _lookupRows, _lookupColumns));
+			_remapStale = true;
 		}
 
 		/// <summary>
-		/// The gradient table array's slots and slices, like the chord table's: a slice per colored profile some light uses.
-		/// Created with the first one; kept (released by the slots' delay) afterwards.
+		/// At every settle: how this pass's tables are baked, and a slice for every profile index some point light of the
+		/// store uses (the Scattering settings for index 0, empty entries and indices past the list), plus a gradient slice
+		/// for each such profile drawn with a two-color gradient. The role is the profile index.
 		/// </summary>
-		/// <returns>Whether the materials must take new bindings.</returns>
-		private bool UpdateGradientTable()
+		public void CollectLookupRequests(LookupRequestList requests)
 		{
-			var layoutChanged = _gradientSlots.Update(_mirror?.Store, _lookupProfiles, Time.realtimeSinceStartupAsDouble,
-				_profileReleaseDelay, _lookupStrategy, _releaseUnusedProfiles);
+			if (IsCreated == false || _chordTable == null || OwnerDraws == false)
+				return;
 
-			var capacity = _gradientSlots.Capacity;
-			if (capacity == 0 && _gradientTable == null)
-				return layoutChanged;
+			requests.Configure(_chordTable, _lookupBaking, _lookupCompute, _lookupRasterShader, _lookupStrategy);
+			requests.Configure(_gradientTable, _lookupBaking, _lookupCompute, _lookupRasterShader, _lookupStrategy);
 
-			if (_gradientSlices.Length != capacity)
+			var store = _mirror?.Store;
+			var range = store != null ? store.PointLightProfileRange : 0;
+			var keysHash = 17;
+			for (var profile = 0; profile < range; profile++)
 			{
-				_gradientSlices = new PointLightChordSlice[capacity];
-				_gradientSliceUsed = new bool[capacity];
+				if (store.IsPointLightProfileUsed(profile) == false)
+					continue;
+
+				var entry = ProfileEntry(profile);
+				var key = SliceKeyOf(entry);
+				var gradient = entry != null && entry.HasTwoColorGradient;
+				requests.Add(_chordTable, profile, key, entry, _profileReleaseDelay);
+				if (gradient)
+					requests.Add(_gradientTable, profile, key, entry, _profileReleaseDelay);
+
+				keysHash = keysHash * 31 + profile;
+				keysHash = keysHash * 31 + key.GetHashCode() + (gradient ? 1 : 0);
 			}
 
-			_gradientSlots.Describe(_lookupProfiles, _lookupModel, _gradientSlices, _gradientSliceUsed);
-			_gradientTable ??= new PointLightChordTableHolder(_lookupCompute, _lookupRasterShader);
-			var recreated = _gradientTable.Update(_lookupRows, _gradientSlices, _gradientSliceUsed, _lookupBaking);
-			return recreated || layoutChanged;
+			// A key can change without the table's layout changing (an edited profile finds the slice its old anisotropy
+			// still holds): rebuild the remap whenever the keys asked for change.
+			if (keysHash != _requestedKeysHash)
+			{
+				_requestedKeysHash = keysHash;
+				_remapStale = true;
+			}
+		}
+
+		/// <summary>
+		/// The list entry profile index <paramref name="profile"/> stands for (entry p - 1), or null: the Scattering settings.
+		/// </summary>
+		private LightProfile ProfileEntry(int profile)
+		{
+			var entry = profile - 1;
+			return entry >= 0 && entry < _lookupProfiles.Length ? _lookupProfiles[entry] : null;
+		}
+
+		/// <summary>
+		/// The slice key of a profile (null: the Scattering settings): its identity and model, with the feature's falloff
+		/// and lamp.
+		/// </summary>
+		private LookupSliceKey SliceKeyOf(LightProfile profile)
+			=> new(UnityObjectId.Of(profile), profile != null ? profile.Anisotropy : _lookupModel.Anisotropy, _lookupModel.Falloff,
+				_lookupModel.Glare);
+
+		/// <summary>
+		/// The gradient slice profile index <paramref name="profile"/> draws with, if its profile has a two-color gradient
+		/// and the slice exists.
+		/// </summary>
+		private bool TryGetGradientSlice(int profile, out int slice)
+		{
+			slice = -1;
+			var entry = ProfileEntry(profile);
+			if (_gradientTable == null || entry == null || entry.HasTwoColorGradient == false)
+				return false;
+
+			slice = _gradientTable.SliceOf(SliceKeyOf(entry));
+			return slice >= 0;
+		}
+
+		/// <summary>
+		/// Profile indices the remap covers: up to the list's length and the store's range.
+		/// </summary>
+		private int RemapLength
+			=> math.max(math.max(1, _mirror?.Store != null ? _mirror.Store.PointLightProfileRange : 0), _lookupProfiles.Length + 1);
+
+		/// <summary>
+		/// Profile index to chord table slice, for every index a light may hold (0 for a profile without a slice yet).
+		/// </summary>
+		private void UpdateRemap()
+		{
+			var length = RemapLength;
+			_remap.Resize(length, Unity.Collections.NativeArrayOptions.UninitializedMemory);
+			_drawsGradients = false;
+			for (var profile = 0; profile < length; profile++)
+			{
+				var slice = _chordTable != null ? _chordTable.SliceOf(SliceKeyOf(ProfileEntry(profile))) : -1;
+				_remap[profile] = (ushort)math.max(slice, 0);
+				_drawsGradients |= TryGetGradientSlice(profile, out _);
+			}
 		}
 
 		/// <summary>
@@ -1434,13 +1534,14 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			var range = math.max(_mirror?.Store != null ? _mirror.Store.PointLightProfileRange : 0, _lookupProfiles.Length + 1);
 			_coloredProfiles.Resize(range, Unity.Collections.NativeArrayOptions.UninitializedMemory);
 			for (var profile = 0; profile < range; profile++)
-				_coloredProfiles[profile] = PointLightProfileSlots.IsGradientProfile(_lookupProfiles, profile) ? (byte)1 : (byte)0;
+				_coloredProfiles[profile] = ProfileEntry(profile) is { HasTwoColorGradient: true } ? (byte)1 : (byte)0;
 		}
 
 		/// <summary>
-		/// Colored draws while some profile draws with its two-color gradient (2: monochrome and colored), else 1.
+		/// Colored draws while some profile of this pass draws with its two-color gradient (2: monochrome and colored), else
+		/// 1 (the gradient table is shared: other features' colored profiles don't count).
 		/// </summary>
-		private int ColorCount => _gradientSlots.IsCreated && _gradientSlots.Occupied > 0 ? PointLightClassJob.ColorCount : 1;
+		private int ColorCount => _drawsGradients ? PointLightClassJob.ColorCount : 1;
 
 		/// <summary>
 		/// The per-profile colors and gradient slices (<see cref="_profileColors"/>), written when they changed: as many
@@ -1449,7 +1550,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// <returns>Whether the texture was recreated (the materials need it bound).</returns>
 		private bool UploadProfileColors()
 		{
-			var length = math.max(_profileSlots.Remap.Length, 1);
+			var length = math.max(_remap.Length, 1);
 			var width = math.ceilpow2(length);
 			var recreated = false;
 			if (_profileColors == null || _profileColors.width < width)
@@ -1473,7 +1574,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			{
 				var core = new float4(1f, 1f, 1f, -1f);
 				var edge = new float4(1f, 1f, 1f, 0f);
-				if (profile < length && _gradientSlots.TryGetSlice(_lookupProfiles, profile, out var slice))
+				if (profile < length && TryGetGradientSlice(profile, out var slice))
 				{
 					var entry = _lookupProfiles[profile - 1];
 					var coreColor = linear ? entry.CoreColor.linear : entry.CoreColor;
@@ -1509,16 +1610,16 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			if (material == null || _chordTable == null)
 				return;
 
-			material.SetTexture(ChordTableId, _chordTable.Table);
-			if (_chordTable.Table != null)
+			material.SetTexture(ChordTableId, _chordTable.Texture);
+			if (_chordTable.Texture != null)
 				material.SetVector(ChordScaleId, PointLightChordTable.ShaderScale(_chordTable.Rows));
 
-			material.SetFloat(ProfileCountId, _profileSlots.Remap.Length);
+			material.SetFloat(ProfileCountId, _remap.Length);
 			material.SetTexture(ProfileSlicesId, _profileRemap);
 
 			// Colored variants only: the gradient table and the per-profile colors.
-			if (_gradientTable != null && _gradientTable.Table != null)
-				material.SetTexture(GradientTableId, _gradientTable.Table);
+			if (_gradientTable != null && _gradientTable.Texture != null)
+				material.SetTexture(GradientTableId, _gradientTable.Texture);
 
 			if (_profileColors != null)
 				material.SetTexture(ProfileColorsId, _profileColors);

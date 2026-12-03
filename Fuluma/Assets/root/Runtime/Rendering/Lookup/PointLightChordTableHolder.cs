@@ -585,6 +585,21 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 				pixels[slice * LightProfile.CurveSamples + i] = samples[i];
 		}
 
+		/// <summary>
+		/// Finishes the CPU bakes in flight and drops their results, touching no texture (code unload: the textures may be
+		/// destroyed already, and no job may outlive the code that owns its memory). Their slices stay pending.
+		/// </summary>
+		internal void CompleteCpuBakes()
+		{
+			foreach (var cpuBake in _cpuBakes)
+			{
+				cpuBake.Bake.Complete();
+				cpuBake.Values.Dispose();
+			}
+
+			_cpuBakes.Clear();
+		}
+
 		private void CancelCpuBakes()
 		{
 			foreach (var cpuBake in _cpuBakes)

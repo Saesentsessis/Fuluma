@@ -35,7 +35,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		public override void RecordRenderGraph(RenderGraph renderGraph, ContextContainer frameData)
 		{
-			var context = frameData.GetOrCreate<FulumaCameraContext>();
+			var context = frameData.GetOrCreate<FulumaCameraContext>().LightBufferOf(this);
 			var resources = frameData.Get<UniversalResourceData>();
 
 			LastRecordedLowResolutionPasses = false;
@@ -76,7 +76,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		internal bool UsesLightBuffer(RenderGraph renderGraph, ContextContainer frameData)
 		{
-			var context = frameData.GetOrCreate<FulumaCameraContext>();
+			var context = frameData.GetOrCreate<FulumaCameraContext>().LightBufferOf(this);
 			if (context.DrawnEarly)
 				return true;
 
@@ -102,7 +102,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		internal void RecordBeforeOpaques(RenderGraph renderGraph, ContextContainer frameData)
 		{
-			var context = frameData.GetOrCreate<FulumaCameraContext>();
+			var context = frameData.GetOrCreate<FulumaCameraContext>().LightBufferOf(this);
 			var resources = frameData.Get<UniversalResourceData>();
 			var cameraData = frameData.Get<UniversalCameraData>();
 
@@ -129,7 +129,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		private bool WantsLightBuffer(RenderGraph renderGraph, ContextContainer frameData, int msaaSamples)
 		{
-			var context = frameData.GetOrCreate<FulumaCameraContext>();
+			var context = frameData.GetOrCreate<FulumaCameraContext>().LightBufferOf(this);
 			if (context.LightBufferWishKnown)
 				return context.WantsLightBuffer;
 

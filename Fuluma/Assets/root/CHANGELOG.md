@@ -147,9 +147,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The table has two 16-bit channels (RG16F), accumulated from either end of the view ray's angle; the shader
     subtracts in the one with the smaller values, so dim rays keep their precision (a camera inside a
     forward-scattering light, looking away from the lamp).
-  - **Point Light Lookup Rows** (8 to 512, default 128): the table is always twice as wide, 8 bytes per row squared
+  - **Lookup Table Rows** (`LookupTableRows`, 8 to 512, default 128): the table is always twice as wide, 8 bytes per row squared
     and slice (128 KB at 128 rows).
-  - **Point Light Lookup Baking** (`LookupTableBaking`): PreferGPUCompute (default), GPURaster (a full-screen triangle)
+  - **Lookup Table Baking** (`LookupTableBaking`): PreferGPUCompute (default), GPURaster (a full-screen triangle)
     or CPU (Burst jobs); a type the device can't do falls back to the next one (OpenGL ES and WebGL have no compute
     bake). Bakes are deferred to the first camera that draws and redo only the slices that changed; a GPU table that
     loses its content is rebaked. The CPU bake keeps no CPU copy of the table where the device copies textures on the
@@ -174,8 +174,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Lazy profile slices:** the table holds one slice per profile some light of the store uses (the Scattering settings
   count as one; no point lights, no table), keyed by the profile itself so reordering the list moves no slice; a
   light's profile reaches its slice through a remap texture (R16_SFloat, one texel per profile index, read once per
-  vertex). A slice no light uses stays for **Light Profile Release Delay** (`LightProfileReleaseDelay`, 15 s) and is
-  then freed; `ReleaseUnusedLightProfiles()` frees them at once. **Lookup Table Strategy** (`LookupTableStrategy`):
+  vertex). A slice no light uses stays for **Lookup Table Release Delay** (`LookupTableReleaseDelay`, 15 s) and is
+  then freed; `ReleaseUnusedLookupSlices()` frees them at once. **Lookup Table Strategy** (`LookupTableStrategy`):
   FewerRebuilds (default: doubles when full, reuses freed slices, shrinks at a quarter use) or LeastMemory (exactly the
   slices in use). When the slice count changes, kept slices are copied on the GPU instead of rebaked. Measured on a
   Mali-G52 and G77: the remap costs nothing measurable (a material-array remap measured the same and is archived).
@@ -187,6 +187,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   over the point lights' clip classes), so colored lights draw with their own variant (`_FULUMA_2COLOR_GRADIENT_PROFILE`,
   stripping group Point Light Profile Color: kept only when a feature's profile is colored) and every other light draws
   as before. Within 0.31% of a per-channel brute force on every baking type.
+- **One lookup table registry for every feature** (`LookupTableRegistry`, internal): tables are shared by kind, rows and
+  column layout, across passes and render features (like the light stores), with one slice per scattering model or
+  light profile some consumer asks for, counted per request: two features with the same Scattering settings bake one
+  slice. Lazy: no texture until a slice is asked for. Layouts change only once per frame, before any camera (after
+  the store-change callbacks and the stores' uploads), so every pass of a frame sees the same slices; a camera only uploads finished CPU
+  bakes and records pending GPU bakes, once per camera whatever the number of passes. A slice whose askers all change
+  to one new key (an anisotropy being dragged, by one feature or several sharing it) is rebaked in place instead of
+  taking a new slice. Tables live across play mode
+  switches and go on code reload. Features sharing a table: the best baking type and Fewer Rebuilds win. A deactivated
+  feature asks for no slices (they go after the release delay and come back when it is active again). A table's texture
+  is created, and its bakes started, by the first camera that reads it (a feature no camera draws never gets one), and
+  goes when no camera read it for its slices' release delay (the slices stay and rebake on the next read).
+- **Spot lights' inner cone from the lookup table** (feature setting **Spot Light Lookup Table**,
+  `UseSpotLightLookupTable`, **default on**): Accurate spot lights integrate the part of each ray inside the inner cone
+  from the shared table's Scattering slice (two fetches, shader keyword `_FULUMA_SPOT_INNER_TABLE`, fragment only,
+  stripping group Spot Light Lookup Table) instead of their quadrature; the penumbra keeps its quadrature and Fast its
+  one sample. Cheaper (Mali-G52 -5% isotropic, -7.5% at g 0.8; Mali-G77 -2.5% / -5.3%) and more accurate facing the
+  lamp at high anisotropy (g 0.9: 3.9% -> 0.2% worst pixel).
 - Profiler marker `Fuluma.PointLights.LookupBake`; samplers "Fuluma Bake PointLight Chord Table" and "Fuluma Bake
   PointLight Chord Segments" (`FulumaProfiling.PointLookupTableName`, `PointLookupSegmentsName`).
 
@@ -197,13 +215,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Mali-G77, +2% on a Mali-G52, within 0.5% of the brute force). The point shader keeps an eighth of its variants (the
   phase, Fast and lookup keywords are gone); the stripping schema's Point Light Shader loses its Scattering Phase and Point Light
   Quality groups.
+- The lookup table settings moved from Point Lights to their own **Lookup Table** header and lost their "Point Light"
+  prefix (Rows, Baking, Accuracy, Release Delay, Strategy and the bake shaders: `LookupTableRows`, `LookupTableBaking`,
+  `LookupTableAccuracy`, `LookupTableReleaseDelay`, `LookupTableStrategy`, `LookupTableComputeShader`,
+  `LookupTableRasterShader`); they apply to every table the feature asks for. No migration: features saved before keep
+  the defaults.
+- The light-buffer state a camera's passes share is kept per render feature, so two Fuluma features on one renderer no
+  longer read each other's light buffer decisions.
 - A point light proxy LOD's **Quality** is unused for now: every LOD draws through the table (kept for a cheaper table
   mode later). The point pass draws one material set per pool (no per-quality materials).
 - Point light softness (an inner and an outer radius) is dropped from the plans: a Curve profile gives it, a flat core
   to the inner radius and then the fade (Light Profile manual page). The point record's reserved half is plain spare.
 - `PointLightData` gains `Profile`. A point light's GPU data is 16 B (color, intensity, the profile and 8 spare bytes);
   through constant buffers (OpenGL ES 3) a visible point light takes three 16 B rows (was two).
-- **Point Light Lookup Accuracy** (`PointLightLookupAccuracy`, feature-wide): every row of the lookup table spans its
+- **Lookup Table Accuracy** (`LookupTableAccuracy`, enum `PointLightLookupAccuracy`, feature-wide): every row of the lookup table spans its
   own chord through the light, so a camera inside a light looking away from the lamp, or a surface inside a light, shows
   no rings (columns by the angle seen from the lamp crowded the outer half of rays passing near the lamp into 2-3
   columns: 90% off at 128 rows, 490% at 32). **Sqrt Chord Columns** (default: uniform in `sqrt(|u| / u_edge)`,

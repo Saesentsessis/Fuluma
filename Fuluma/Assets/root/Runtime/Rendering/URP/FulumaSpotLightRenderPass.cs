@@ -3,6 +3,7 @@ using Saesentsessis.Fuluma.Core;
 using Saesentsessis.Fuluma.Profiling;
 using Saesentsessis.Fuluma.Rendering.Buffers;
 using Saesentsessis.Fuluma.Rendering.Culling;
+using Saesentsessis.Fuluma.Rendering.Lookup;
 using Saesentsessis.Fuluma.Rendering.Proxy;
 using Saesentsessis.Fuluma.Utils;
 using Saesentsessis.Rendering.Buffers;
@@ -55,7 +56,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 	// Immutable: shader property IDs.
 	[NoAutoStaticsCleanup]
 #endif
-	internal partial class FulumaSpotLightRenderPass : ScriptableRenderPass, ILightBufferClient, IDisposable
+	internal partial class FulumaSpotLightRenderPass : ScriptableRenderPass, ILightBufferClient, ILookupTableConsumer, IDisposable
 	{
 		/// <summary>
 		/// Default of <see cref="MaxVisibleLights"/>.
@@ -120,6 +121,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private const string FalloffUnityKeywordName = "_FULUMA_FALLOFF_UNITY";
 		private const string PointLampKeywordName = "_FULUMA_POINT_LAMP";
 		private const string OneSampleKeywordName = "_FULUMA_ONE_SAMPLE";
+		private const string InnerTableKeywordName = "_FULUMA_SPOT_INNER_TABLE";
 
 		/// <summary>
 		/// Clip classes drawn with their own material (<see cref="ClipClassJob"/>): no boxes, one box, keep minus
@@ -148,6 +150,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private static readonly int IntensityId = Shader.PropertyToID("_Intensity");
 		private static readonly int NearFadeDistanceId = Shader.PropertyToID("_FulumaNearFadeDistance");
 		private static readonly int PhaseId = Shader.PropertyToID("_FulumaPhase");
+		private static readonly int ChordTableId = Shader.PropertyToID("_FulumaSpotChordTable");
+		private static readonly int ChordScaleId = Shader.PropertyToID("_FulumaSpotChordScale");
+		private static readonly int ChordSliceId = Shader.PropertyToID("_FulumaSpotChordSlice");
 		private static readonly int ProxyShapeId = Shader.PropertyToID("_FulumaSpotProxyShape");
 		private static readonly int VisibleLightsId = Shader.PropertyToID("_FulumaVisibleSpotLights");
 		private static readonly int RecordsId = Shader.PropertyToID("FulumaSpotLightRecords");
@@ -493,6 +498,26 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private LocalKeyword _falloffUnityKeyword;
 		private LocalKeyword _pointLampKeyword;
 		private LocalKeyword _oneSampleKeyword;
+		private LocalKeyword _innerTableKeyword;
+
+		/// <summary>
+		/// The shared chord table (<see cref="LookupTableRegistry"/>) Accurate lights read the inner cone's segment from
+		/// (<see cref="SetInnerTable"/>), held for the feature's Lookup Table settings; null while off. This pass asks for
+		/// the slice of the Scattering settings (<see cref="_innerTableKey"/>) while the store has spot lights, and binds it
+		/// when a camera is prepared (the keyword is on only while the slice exists).
+		/// </summary>
+		private LookupTable _innerTable;
+
+		private LookupTableSettings _innerTableSettings = new(PointLightChordTable.Rows, PointLightLookupAccuracy.SqrtChordColumns,
+			LookupTableBaking.PreferGPUCompute, LookupTableStrategy.FewerRebuilds, 15f, null, null);
+		private LookupSliceKey _innerTableKey = new(UnityObjectId.None, 0f, DistanceFalloff.RangeScaled, LampGlare.None);
+		private bool _innerTableEnabled;
+
+		/// <summary>
+		/// Whether the holders draw with the table (keyword on), and the table layout their bindings were made for.
+		/// </summary>
+		private bool _innerTableDrawing;
+		private int _innerTableLayout = -1;
 
 		/// <summary>
 		/// The downsampled light buffer this pass draws into; null at full resolution.
@@ -654,6 +679,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_lowResolutionDrawProperties = new MaterialPropertyBlock();
 
 			LightGpuMirror.TraceHolder(this, store);
+			LookupTableRegistry.Register(this);
 			_mirror =LightGpuMirror.Acquire(store, initialCapacity, initialClipBoxCapacity, dynamicBufferCount,
 				constantBuffers: BufferStorage == GpuBufferStorage.Constant, initialPointCapacity: initialPointCapacity);
 		}
@@ -835,8 +861,66 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			ApplyScattering(_material, phase, phaseConstants, falloff, glare);
 			ApplyScattering(_lowResolutionMaterial, phase, phaseConstants, falloff, glare);
+
+			// The inner cone's slice holds the same model (isotropic: g 0).
+			_innerTableKey = new LookupSliceKey(UnityObjectId.None, phase == ScatteringPhase.HenyeyGreenstein ? anisotropy : 0f, falloff,
+				glare);
+			_innerTableLayout = -1;
 			_holderVersion++;
 		}
+
+		/// <summary>
+		/// Accurate lights integrate the inner cone's segment of each ray from the shared chord lookup table (shader variant
+		/// <c>_FULUMA_SPOT_INNER_TABLE</c>: two fetches instead of its quadrature, exact with any phase), held for
+		/// <paramref name="settings"/> (the feature's Lookup Table settings). Off: the quadrature. Applies from the next settle
+		/// (the slice) and camera (the binding).
+		/// </summary>
+		public void SetInnerTable(bool enabled, in LookupTableSettings settings)
+		{
+			var key = new LookupTableKey(LookupTableKind.PointChord, settings.Rows, settings.Columns);
+			var tableChanged = enabled != (_innerTable != null) || (_innerTable != null && _innerTable.Key.Equals(key) == false);
+			_innerTableEnabled = enabled;
+			_innerTableSettings = settings;
+			if (tableChanged == false || IsCreated == false)
+				return;
+
+			LookupTableRegistry.Release(_innerTable);
+			_innerTable = enabled ? LookupTableRegistry.Acquire(key) : null;
+			_innerTableLayout = -1;
+			_holderVersion++;
+		}
+
+		/// <summary>
+		/// At every settle: while the inner cone table is on and the store has spot lights, the Scattering settings' slice
+		/// of it (role 0), and how it is baked.
+		/// </summary>
+		public void CollectLookupRequests(LookupRequestList requests)
+		{
+			if (_innerTableEnabled == false || _innerTable == null || IsCreated == false || OwnerDraws == false ||
+			    _mirror.Store == null || _mirror.Store.SpotLightCount == 0)
+				return;
+
+			var settings = _innerTableSettings;
+			requests.Configure(_innerTable, settings.Baking, settings.Compute, settings.RasterShader, settings.Strategy);
+			requests.Add(_innerTable, 0, _innerTableKey, null, settings.ReleaseDelay);
+		}
+
+		/// <summary>
+		/// The feature that created this pass (null: a pass made by hand, tests). While it is inactive
+		/// (<see cref="ScriptableRendererFeature.SetActive"/>) or destroyed, URP draws nothing with this pass, so it asks
+		/// the lookup tables for nothing either: its slices go after their release delay.
+		/// </summary>
+		internal ScriptableRendererFeature Owner { get; set; }
+
+		/// <summary>
+		/// Whether the owning feature draws (always, for a pass without one).
+		/// </summary>
+		private bool OwnerDraws => Owner is null || (Owner != null && Owner.isActive);
+
+		/// <summary>
+		/// The inner cone's table texture while lights draw with it (tests), or null.
+		/// </summary>
+		internal Texture InnerTable => _innerTableDrawing ? _innerTable?.Texture : null;
 
 		/// <summary>
 		/// Limits lights by their clip boxes (<see cref="Saesentsessis.Fuluma.Rendering.Components.FakeLightClipBox"/>).
@@ -895,6 +979,10 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		{
 			_culler?.Dispose();
 			_culler = null;
+
+			LookupTableRegistry.Unregister(this);
+			LookupTableRegistry.Release(_innerTable);
+			_innerTable = null;
 
 			_clipBoxesEnabled = false;
 			LightGpuMirror.UntraceHolder(this);
@@ -974,6 +1062,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			Matrix4x4 projection, Vector3 position)
 		{
 			SetDepthKeywords(msaaSamples);
+			RefreshInnerTableBinding();
 			_clipBoxesActive = _clipBoxesEnabled && _mirror.ClipBoxes.Active;
 			EnsureCullingStarted(camera, culledCamera, view, projection, position);
 			BindMaterials(msaaSamples);
@@ -1078,6 +1167,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_falloffUnityKeyword = new LocalKeyword(shader, FalloffUnityKeywordName);
 			_pointLampKeyword = new LocalKeyword(shader, PointLampKeywordName);
 			_oneSampleKeyword = new LocalKeyword(shader, OneSampleKeywordName);
+			_innerTableKeyword = new LocalKeyword(shader, InnerTableKeywordName);
 			SetBufferTypeKeyword(_material);
 		}
 
@@ -1333,6 +1423,45 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			Debug.LogWarning(StringUtils.PrependFulumaPrefix(DroppedLightsMessage));
 			_warnedDroppedLights = true;
+		}
+
+		/// <summary>
+		/// Before a camera draws: uploads the table's finished CPU bakes (GPU bakes are recorded by the path's own hook), and
+		/// switches the holders to the table (keyword, texture, addressing, slice) while the Scattering slice exists, or back
+		/// to the quadrature while it doesn't (not settled yet, or off); rebinds when the table's layout changed.
+		/// </summary>
+		private void RefreshInnerTableBinding()
+		{
+			var slice = -1;
+			if (_innerTableEnabled && _innerTable != null)
+			{
+				_innerTable.BeforeCamera();
+				slice = _innerTable.Texture != null ? _innerTable.SliceOf(_innerTableKey) : -1;
+			}
+
+			var drawing = slice >= 0;
+			if (drawing == _innerTableDrawing && (drawing == false || _innerTable.LayoutVersion == _innerTableLayout))
+				return;
+
+			_innerTableDrawing = drawing;
+			_innerTableLayout = drawing ? _innerTable.LayoutVersion : -1;
+			BindInnerTable(_material, slice);
+			BindInnerTable(_lowResolutionMaterial, slice);
+			_holderVersion++;
+		}
+
+		private void BindInnerTable(Material material, int slice)
+		{
+			if (material == null)
+				return;
+
+			material.SetKeyword(_innerTableKeyword, slice >= 0);
+			if (slice < 0)
+				return;
+
+			material.SetTexture(ChordTableId, _innerTable.Texture);
+			material.SetVector(ChordScaleId, PointLightChordTable.ShaderScale(_innerTable.Rows));
+			material.SetFloat(ChordSliceId, slice);
 		}
 
 		private void ApplyNearPlaneFade(Material material, bool enabled, float distance)

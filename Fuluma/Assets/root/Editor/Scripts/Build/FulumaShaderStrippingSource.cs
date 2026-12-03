@@ -55,6 +55,7 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			pattern = schema.WithValues(pattern, FulumaShaderKeywords.GpuBufferType,
 				KeywordValues(ReachableVariants(feature, context)));
 			pattern = schema.WithValues(pattern, FulumaShaderKeywords.SpotLightQuality, Qualities(feature));
+			pattern = schema.WithValue(pattern, FulumaShaderKeywords.SpotLightLookupTable, feature.UseSpotLightLookupTable ? 1 : 0);
 			return pattern;
 		}
 
@@ -85,7 +86,7 @@ namespace Saesentsessis.Fuluma.Editor.Build
 
 			// One column layout per feature (a runtime change of the setting needs Custom stripping).
 			pattern = schema.WithValue(pattern, FulumaShaderKeywords.PointLightLookupAccuracy,
-				(int)feature.PointLightLookupAccuracy);
+				(int)feature.LookupTableAccuracy);
 
 			return pattern;
 		}

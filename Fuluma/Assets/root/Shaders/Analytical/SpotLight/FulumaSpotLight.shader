@@ -25,6 +25,11 @@ Shader "Hidden/Fuluma/Analytical/SpotLight"
         [Enum(UnityEngine.Rendering.CompareFunction)] _FulumaOutsideZTest("Outside Pass Depth Test", Float) = 4
         _FulumaClipPieceLimit("Clip Box Piece Limit", Float) = 3
         _FulumaPhase("Phase Constants", Vector) = (1, 1, 0, 0)
+        // _FULUMA_SPOT_INNER_TABLE: the chord table (PointLightChordTable.cs, one slice: the scattering settings) and its
+        // addressing; declared so material copies carry them.
+        [NoScaleOffset] _FulumaSpotChordTable("Chord Table", 2DArray) = "" {}
+        _FulumaSpotChordScale("Chord Table Addressing", Vector) = (1, 0, 1, 0)
+        _FulumaSpotChordSlice("Chord Table Slice", Float) = 0
     }
 
     SubShader
@@ -89,6 +94,10 @@ Shader "Hidden/Fuluma/Analytical/SpotLight"
             // Shading quality of the drawn LOD (SpotLightProxyDescriptor.Quality): Fast = one sample per ray.
             #pragma multi_compile_local _ _FULUMA_ONE_SAMPLE
 
+            // Feature setting Spot Light Lookup Table: Accurate integrates the inner cone's segment from the shared chord
+            // lookup table (two fetches) instead of its quadrature.
+            #pragma multi_compile_local_fragment _ _FULUMA_SPOT_INNER_TABLE
+
             // The one-sample variant's ray ends differ per pass (back faces here).
             #define FULUMA_INSIDE_PASS
 
@@ -140,6 +149,10 @@ Shader "Hidden/Fuluma/Analytical/SpotLight"
 
             // Shading quality of the drawn LOD (SpotLightProxyDescriptor.Quality): Fast = one sample per ray.
             #pragma multi_compile_local _ _FULUMA_ONE_SAMPLE
+
+            // Feature setting Spot Light Lookup Table: Accurate integrates the inner cone's segment from the shared chord
+            // lookup table (two fetches) instead of its quadrature.
+            #pragma multi_compile_local_fragment _ _FULUMA_SPOT_INNER_TABLE
 
             #include "FulumaSpotLightInput.hlsl"
             #include "FulumaSpotLightForwardPass.hlsl"

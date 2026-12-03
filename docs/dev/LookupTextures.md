@@ -978,6 +978,130 @@ So the angle columns would keep rings on geometry inside outside lights; a chord
 Sqrt is cheaper than the angle columns and the most accurate in both cases; its one weak spot is the peak of rays very
 close to a Point lamp glare (random chords 0.7% of the brightest ray, the others 0.1%).
 
+### Spot lights: the inner cone from the chord table (prototype, user, 2026-12-03)
+
+Inside the inner cone a spot light's integrand is exactly the point light's: the same window, padding of h, phase
+(cos = -s / d) and change of variable to the airlight angle, the angular falloff being 1. So the inner cone's segment of a
+ray is Q(h, phi1) - Q(h, phi0) from the point lights' chord table, the same quantity `FulumaSpotQuadratureSegment`
+returned for it (the caller scales it by `FulumaSpotScale`). Section 3 ruled out a whole spot table (five or more
+parameters); this only needs the two the point table has.
+
+**Prototype:** feature setting **Spot Light Lookup Table** (`UseSpotLightLookupTable`, default off at first; now on and
+on the shared table, next section), fragment-only keyword
+`_FULUMA_SPOT_INNER_TABLE` (stripping group Spot Light Lookup Table; spot schema 8640 -> 17280 variants), Accurate only:
+`FulumaSpotInnerTableSegment` (two fetches, the two-sided difference, sqrt columns) replaces the inner segment's
+quadrature in `FulumaSpotQuadrature` and `FulumaSpotQuadraturePiece` (clip boxes); the penumbra keeps its quadrature,
+Fast its one sample. The spot pass owns its own `PointLightChordTableHolder` (one slice from the scattering settings,
+baked on the CPU, `Point Light Lookup Rows` rows); sharing the point pass's table is open (its slices are lazy: no point
+lights, no table). Stress switch `-fulumaSpotLut`; phone script `Builds/Profiling/spot_lut_matrix.sh`.
+
+**Accuracy** (`Render_InnerConeTable_AgainstQuadrature`, render vs brute force, worst / mean per pixel): equal where the
+quadrature was already exact (side and along-the-beam views, g 0-0.9: 1-2.3% worst, from the penumbra); facing the lamp
+the quadrature's inner cone was off and the table isn't: g 0.9 from outside 3.9% -> 0.2%, from inside the cone 2.0% ->
+0.2%, g 0.7 0.5% -> 0.2%.
+
+**Cost** (DXBC, 6000.0, FXC, fragment; vertex unchanged): default 509 -> 487 instructions (mobile model -7%), Henyey-
+Greenstein 539 -> 508 (-12%), one clip box 552 -> 530 (-6%), general clip boxes 661 -> 637 (-4%), low-resolution depth
+502 -> 480 (-7%). Phones (1024 static spot lights, 433 drawn, 300 occluders, full resolution, no MSAA, Accurate LODs;
+GPU Mcycles per frame, two rounds each):
+
+| | Xiaomi 15C (Mali-G52) | Xiaomi 11T (Mali-G77) |
+|---|---|---|
+| isotropic: quadrature / table | 38.20 / 36.29 (-5.0%) | 10.56 / 10.30 (-2.5%) |
+| Henyey-Greenstein g 0.8: quadrature / table | 43.40 / 40.16 (-7.5%) | 11.49 / 10.88 (-5.3%) |
+
+Cheaper and more accurate. Open: share the point pass's table (and its profiles: spot lights with light profiles,
+colored ones too), GPU baking for this table, Fast (table inner part + one penumbra sample, direction 3), the penumbra
+basis tables (direction 2, precision), and whether to keep the quadrature variant at all.
+
+### One registry for every lookup table (user, 2026-12-03)
+
+The user's picks: a single shared registry instead of one table per pass or feature ("I would rather have a single
+registry, than multiple with duplicates"), shared like `LightStore`, lazy (no texture until a slice is asked for,
+generation as late as possible), table kinds planned for future circle / rect area / shaped lights, spot lights share it
+and it is their default, tables kept across play mode switches, per-material binding (not global textures: two features
+or a test renderer would overwrite each other's globals, and a pass recorded before a rebind would read the wrong slice).
+The architecture was audited by Fable 5.2 before the implementation; its findings are in the design below.
+
+- `Runtime/Rendering/Lookup/LookupTableRegistry` (static, `[NoAutoStaticsCleanup]`, released on code unload):
+  `Acquire(LookupTableKey)` / `Release` hold a table by key (Kind, Rows, Columns; `LookupTableKind` PointChord,
+  PointGradient, room for more), `Register` / `Unregister` an `ILookupTableConsumer`.
+- **Three phases.** Request: at every settle each consumer adds its slices to a `LookupRequestList` (table, role, slice
+  key, profile, release delay) and configures each table it uses (baking, bake shaders, strategy). Settle: once per
+  rendering context from `LightGpuMirror`'s `beginContextRendering` hook, after `GpuUploadEvents.BeforeUpload` (pending
+  feature rebuilds applied) and the mirrors' uploads (which apply light removals deferred last frame: settling before
+  them counted a removed light's profile one more frame, found by a test); the only place a layout or texture changes, so every pass of a
+  frame sees the same slices. Prepare: per camera, `BeforeCamera` uploads finished CPU bakes; RenderGraph imports the
+  table and records its GPU bakes once per camera (`LookupTableRegistry.Import`, memoized in `FulumaCameraContext`),
+  Compatibility records them from the first pass's `OnCameraSetup` (`LookupTable.BakeOnGpu`).
+- **Slices** (`LookupTable`): keyed by `LookupSliceKey` (profile `UnityObjectId` or none, anisotropy, falloff, glare), ids
+  from an `UnsafeSlotAllocator`, state in a `NativeList`, key lookup in a `NativeHashMap`. Each settle counts the requests
+  per slice; a slice nothing asked for stays for the largest delay of its last askers, then goes (`ReleaseUnused`: at
+  once). A key no slice holds takes, in order: the slice its asker (consumer and role) was counted on at the last settle
+  when every asker of that slice moved to this one key (re-keyed and rebaked in place: dragging the anisotropy doesn't
+  fill the array, also with several features sharing the slice; the user's pick after Fable's review), a free slice, a
+  new one. The askers per slice are two native maps swapped each settle (they follow a pack).
+  Capacity per strategy (FewerRebuilds wins between consumers), compacted in place when it shrinks below the highest
+  occupied slice. Baking is the table's (best requested type), not part of its key. `LayoutVersion` tells consumers to
+  rebind.
+- **Consumers.** The point pass asks for its profiles' chord slices (role = profile index) and colored profiles'
+  gradient slices, and keeps its own remap (profile index to slice) and colors. The spot pass asks for the Scattering
+  slice while the store has spot lights and binds keyword, texture, addressing and `_FulumaSpotChordSlice`. Feature
+  settings moved to a **Lookup Table** header (`LookupTableRows`, `LookupTableBaking`, `LookupTableAccuracy`,
+  `LookupTableReleaseDelay`, `LookupTableStrategy`, bake shaders), no migration; `UseSpotLightLookupTable` defaults on.
+- **Camera context per feature.** `FulumaCameraContext` (RenderGraph `ContextItem`) was one per camera for every feature:
+  two Fuluma features on a renderer read each other's light buffer decisions. The light-buffer state is now kept per
+  owner (`LightBufferOf(pass)` -> `LightBufferCameraState`); the imported tables are per camera on purpose (shared).
+- **Allocations:** none per frame. Requests go into reused lists; `Pack` compacts in place (a new slot allocator only
+  then: `UnsafeSlotAllocator.Clear` doesn't reissue IDs in order).
+- Tests `LookupTableRegistryTests` (sharing, ref counts, re-key, delays, strategies, pack),
+  `Render_TwoFeatures_ShareTheTable_EachWithItsOwnLightBuffer`, the store's profile counts in `PointLightStoreTests`.
+  `RenderScene` pins the spot table on (the default) and releases earlier tests' unused slices.
+
+### Features that draw nothing (user, 2026-12-03)
+
+Fable's review: a feature whose passes ask for slices gets textures and CPU bakes at the settle even when nothing draws
+with it. Two causes, two answers:
+
+- **A deactivated feature** (`ScriptableRendererFeature.SetActive(false)`): its passes (`Owner` = the feature) ask for
+  nothing while it is inactive or destroyed, so its slices go after their release delay and come back on reactivation
+  (test `Render_InactiveFeature_HoldsNoSlices`). Done.
+- **An active feature no camera draws** (no camera matches its Camera Layers): option B, keep the slice bookkeeping at the
+  settle but create the texture and start the bakes at the first camera that reads the table. Implemented after the
+  measurement (user, 2026-12-03): a table some camera read since the last settle is still updated at the settle (its CPU
+  bakes start with the frame); any other is updated by its first reader (`LookupTable.BeforeCamera`, which `Import`,
+  `BakeOnGpu` and the consumers' bindings go through; `LayoutVersion` changes when the texture is new); a table no
+  camera read for its slices' largest release delay drops its texture and keeps its slices (the next reader rebakes).
+  The point pass draws while its table has slices (`Capacity > 0`), not only a texture. Tests
+  `Texture_CreatedByTheFirstReader_KeptWhileRead_DroppedAfterTheDelay`, `Texture_UnreadWithinTheDelay_IsKept`.
+  Measured before it (`LookupTableFirstUseBenchmarks`, i5-11400F + RTX 3060, D3D12, 6000.7.0b4, median of 8 cold tables, Accurate columns):
+
+| Baking, table | Settle (texture + bakes started), ms | First camera (wait + upload / GPU bake recorded), ms |
+|---|---|---|
+| CPU 64x128, 1 / 4 / 16 slices | 0.19 / 1.0 / 1.1 | 0.41 / 1.4 / 5.1 |
+| CPU 128x256, 1 / 4 / 16 | 0.85 / 1.0 / 1.2 | 1.5 / 5.2 / 19.7 |
+| CPU 256x512, 1 / 4 / 16 | 0.68 / 2.5 / 6.5 | 4.8 / 18.5 / 71 |
+| CPU 512x1024, 1 / 4 / 16 | 2.0 / 8.4 / 27 | 19 / 72 / 333 |
+| GPU raster, every size, 1-16 slices | 0.35-1.7 | 0.05-0.25 |
+| GPU compute, every size, 1-16 slices | 0.32-1.6 | 0.02-0.07 |
+
+  (one compute settle of 378 ms among the runs: a one-off hitch, likely a shader or allocator warm-up.)
+
+  The time a real frame leaves between the settle and its first camera's start, which is all a bake started at the
+  settle gets to run in before that camera, is **0.023 ms median, 0.17 ms max** (`Benchmark_FrameGap_SettleToFirstCamera`;
+  the camera's own culling and setup before the light pass add some, not measured). So today a cold CPU bake already
+  stalls the first camera by nearly its whole time; option B would move the settle's part (0.2-27 ms CPU, 0.3-1.7 ms GPU)
+  into that camera too and lose only the gap. GPU bakes are recorded at the camera in both schemes. Option B's gain: a
+  feature no camera draws pays neither the settle part nor the memory (8 bytes x rows x 2 rows per slice: 256 KB at 128
+  rows, 4 MB at 512).
+
+  **After it** (same benchmark, cold tables, so updated by their first reader): the settle is 0.003-0.02 ms for every
+  baking type and size, and the first camera pays what both halves cost before, within noise: CPU 128x256 1 / 4 / 16
+  slices 2.1 / 5.6 / 21 ms (was 2.4 / 6.2 / 21 in total), 512x1024 x16 321 ms (was 360); GPU raster 0.38-1.8 ms, compute
+  0.31-1.6 ms (was 0.40-1.95 / 0.35-1.64). The compute 128x256 x4 case had one 372 ms run again (before: in the settle,
+  now in the first camera): the same configuration both times, so likely a one-time compile or allocation there, not
+  investigated. The frame gap measured 0.030 ms median this time.
+
 ### Not done / open
 
 - Steps 3-4 of section 7 (spot tables, composite LUT).

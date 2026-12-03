@@ -291,11 +291,13 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			float orthographicSize = 0f, System.Func<RenderScene, ClipBoxReference[]> clipBoxes = null,
 			ClipRegion region = default, int clipBoxPieceLimit = FulumaSpotLightRenderPass.MinClipBoxPieces,
 			bool forceGeneralClipVariant = false, float innerAngle = 30f, float outerAngle = 60f, bool wideConePrecision = false,
-			LightModel model = default, float featureIntensity = 1f, float meanTolerance = float.PositiveInfinity)
+			LightModel model = default, float featureIntensity = 1f, float meanTolerance = float.PositiveInfinity,
+			bool innerTable = true)
 		{
 			const int size = 48;
 			using var scene = new RenderScene(size: size);
 			scene.UseWideConePrecision(wideConePrecision);
+			scene.UseSpotLightLookupTable(innerTable);
 			scene.UseScattering(model.Phase, model.Anisotropy, model.Falloff, model.Glare);
 			scene.Feature.LightIntensity = featureIntensity;
 
@@ -1691,6 +1693,42 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		{
 			CompareWithBruteForce(lx, ly, lz, dx, dy, dz, 60f, tolerance: 0.08f,
 				model: new LightModel(phase, anisotropy, falloff, glare), featureIntensity: featureIntensity);
+		}
+
+		// ---------- Prototype: the inner cone from the chord lookup table ----------
+
+		/// <summary>
+		/// The views of the light model tests with Henyey-Greenstein up to g 0.9 (and isotropic), drawn with the quadrature
+		/// and with the inner cone from the chord table (<c>_FULUMA_SPOT_INNER_TABLE</c>), both against the brute force. Logs
+		/// both; the table must stay within 3% per pixel (measured 2026-12-03: worst 2.3%, from the penumbra's quadrature;
+		/// the quadrature's inner cone was up to 3.9% off at g 0.9 facing the lamp, the table 0.2%).
+		/// </summary>
+		[TestCase(0f, -3f, 0f, 6f, 1f, 0f, 0f, 4f)]
+		[TestCase(0.7f, -3f, 0f, 6f, 1f, 0f, 0f, 4f)]
+		[TestCase(0.9f, -3f, 0f, 6f, 1f, 0f, 0f, 4f)]
+		[TestCase(0.7f, 0f, 0.8f, 2.9f, 0f, -0.42f, 0.9f, 4f)]
+		[TestCase(0.7f, 0.6f, 0.3f, 7f, -0.15f, -0.05f, -1f, 1f)]
+		[TestCase(0.9f, 0.6f, 0.3f, 7f, -0.15f, -0.05f, -1f, 1f)]
+		[TestCase(0.8f, 0f, 0f, 4f, 0f, 0f, -1f, 1f)]                  // camera inside the cone, facing the lamp
+		[TestCase(0.9f, 0f, 0f, 4f, 0f, 0f, -1f, 1f)]
+		[TestCase(0.9f, 0.3f, 0.2f, 3f, -0.1f, -0.05f, -1f, 1f)]       // inside, the lamp off the view axis
+		[TestCase(0f, 0f, 0f, 4f, 0f, 0f, -1f, 1f)]
+		public void Render_InnerConeTable_AgainstQuadrature(float anisotropy, float lx, float ly, float lz, float dx, float dy,
+			float dz, float featureIntensity)
+		{
+			var phase = anisotropy > 0f ? ScatteringPhase.HenyeyGreenstein : ScatteringPhase.Isotropic;
+			var model = new LightModel(phase, anisotropy, DistanceFalloff.RangeScaled, LampGlare.None);
+			foreach (var innerTable in new[] { false, true })
+			{
+				TestContext.WriteLine(innerTable ? "INNER TABLE" : "QUADRATURE");
+				CompareWithBruteForce(lx, ly, lz, dx, dy, dz, 60f, tolerance: innerTable ? 0.03f : 1f, model: model,
+					featureIntensity: featureIntensity,
+					innerTable: innerTable, afterLitRender: pass =>
+					{
+						if (innerTable)
+							Assert.IsNotNull(pass.InnerTable, "The table wasn't created.");
+					});
+			}
 		}
 
 		// ---------- Spot light quality ----------

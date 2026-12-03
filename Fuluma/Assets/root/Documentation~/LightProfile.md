@@ -18,8 +18,8 @@ table today; spot lights will bake the same description later.
 
 A profile takes one slice of the lookup table, rows × rows × 8 bytes (128 KB at the default 128 rows), only while some
 light uses it: profiles in the list that no light picks cost nothing. When the last light using a profile is gone, its
-slice stays for the feature's **Light Profile Release Delay** (15 s by default), so a light that comes back reuses it,
-then it is freed (`FulumaRenderFeature.ReleaseUnusedLightProfiles()` frees unused slices at once). How the table grows
+slice stays for the feature's **Lookup Table Release Delay** (15 s by default), so a light that comes back reuses it,
+then it is freed (`FulumaRenderFeature.ReleaseUnusedLookupSlices()` frees unused slices at once). How the table grows
 and shrinks is the feature's **Lookup Table Strategy**. Editing a profile rebakes its slice on the next frame; reordering
 the list moves no slice.
 
@@ -80,7 +80,7 @@ coordinate `x`. The glow of a ray's piece between two points is `Q(h, x₁) − 
 | **Value** | the texture's red channel, in a float format (R32F keeps the precision it needs, see below); not sRGB |
 | **Size** | any; resampled bilinearly (texel centers to texel centers) into the feature's table size |
 | **Rows** (bottom to top) | uniform in `√(h / range)`: the first row is a ray through the lamp, the last one grazes the range |
-| **Columns** (left to right) | uniform in `x` from −1 to 1, in the layout of the render feature's **Point Light Lookup Accuracy** (below) |
+| **Columns** (left to right) | uniform in `x` from −1 to 1, in the layout of the render feature's **Lookup Table Accuracy** (below) |
 | **Each row** | cumulative: 0 in the first column, growing to the whole chord's integral in the last |
 | **Units** | range units: the light's range is 1, so one table serves every range |
 
@@ -88,7 +88,7 @@ The angle `φ` is measured at the lamp: `tan φ = u = s / H`, where `s` is the d
 closest to the lamp, and `H² = h² + (0.02 × range)²`. With the feature's **Lamp Glare** set to **Point**,
 `H = max(h, 10⁻⁴ × range)` instead. A column's point on the ray depends on the layout:
 
-| Point Light Lookup Accuracy | Column `x` |
+| Lookup Table Accuracy | Column `x` |
 |---|---|
 | **Sqrt Chord Columns** (default) | `u = sign(x) · x² · u_edge`, with `u_edge = √(range² − h²) / H`: every row spans exactly its chord through the sphere (`u_edge`: where the ray leaves it), more columns toward its ends |
 | **Accurate Chord Columns** | `u = sinh(x · A) / 4`, with `A = asinh(4 · u_edge)`: densest at the ray's closest point to the lamp |

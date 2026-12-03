@@ -91,9 +91,9 @@ namespace Saesentsessis.Fuluma.Editor.Build
 		});
 
 		/// <summary>
-		/// The point light lookup table's column layout (<c>FulumaRenderFeature.PointLightLookupAccuracy</c>).
+		/// The point light lookup table's column layout (<c>FulumaRenderFeature.LookupTableAccuracy</c>).
 		/// </summary>
-		public static readonly KeywordGroup PointLightLookupAccuracy = new("pointLightLookupAccuracy", "Point Light Lookup Accuracy", new[]
+		public static readonly KeywordGroup PointLightLookupAccuracy = new("lookupTableAccuracy", "Point Light Lookup Accuracy", new[]
 		{
 			KeywordValue.None("Sqrt Chord Columns"),
 			KeywordValue.Of("_FULUMA_ACCURATE_CHORD_COLUMNS", "Accurate Chord Columns")
@@ -109,6 +109,15 @@ namespace Saesentsessis.Fuluma.Editor.Build
 		{
 			KeywordValue.None("Accurate"),
 			KeywordValue.Of("_FULUMA_ONE_SAMPLE", "Fast")
+		});
+
+		/// <summary>
+		/// Prototype: the spot lights' inner cone from the chord table (<c>FulumaRenderFeature.UseSpotLightLookupTable</c>).
+		/// </summary>
+		public static readonly KeywordGroup SpotLightLookupTable = new("spotLightLookupTable", "Spot Light Lookup Table", new[]
+		{
+			KeywordValue.None("Off"),
+			KeywordValue.Of("_FULUMA_SPOT_INNER_TABLE", "Inner Cone")
 		});
 
 		public static readonly KeywordGroup Upsample = new("upsample", "Light Buffer Upsample", new[]
@@ -129,7 +138,7 @@ namespace Saesentsessis.Fuluma.Editor.Build
 		public static readonly ShaderKeywordSchema SpotLight = new("spotLight", SpotLightShaderName, "Spot Light Shader", new[]
 		{
 			DepthSource, NearPlaneFade, ClipClass, WideConePrecision, ScatteringPhase, DistanceFalloff, LampGlare, GpuBufferType,
-			SpotLightQuality
+			SpotLightQuality, SpotLightLookupTable
 		});
 
 		public static readonly ShaderKeywordSchema PointLight = new("pointLight", PointLightShaderName, "Point Light Shader", new[]
