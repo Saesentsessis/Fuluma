@@ -3,6 +3,7 @@ using NUnit.Framework;
 using Saesentsessis.Fuluma.Rendering.Lookup;
 using Saesentsessis.Fuluma.Rendering.URP;
 using Saesentsessis.Fuluma.Utils;
+using UnityEngine;
 
 namespace Saesentsessis.Fuluma.Tests.Editor
 {
@@ -115,6 +116,56 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			table.BeforeCamera();
 			Assert.IsNotNull(table.Texture, "The next reader creates it again.");
 			AssertSlicesMatchTheirKeys(table, 0.3f);
+		}
+
+		[Test]
+		public void ReadTable_UpdatedOnlyWhenSomethingChanged()
+		{
+			var profile = ScriptableObject.CreateInstance<LightProfile>();
+			try
+			{
+				var table = Acquire(Key);
+				var consumer = Register(table);
+				var profileKey = new LookupSliceKey(UnityObjectId.Of(profile), profile.Anisotropy, DistanceFalloff.RangeScaled,
+					LampGlare.None);
+				consumer.Ask(table, 0, Model(0.3f), Kept);
+				consumer.Asks.Add((table, 1, profileKey, Kept));
+				consumer.Profile = profile;
+				LookupTableRegistry.Settle();
+				table.BeforeCamera();
+				var updates = table.HolderUpdates;
+
+				// Read every frame, nothing changed: no update (the holder would compare every slice).
+				for (var frame = 0; frame < 3; frame++)
+				{
+					LookupTableRegistry.Settle();
+					table.BeforeCamera();
+				}
+
+				Assert.AreEqual(updates, table.HolderUpdates, "An unchanged table is not updated.");
+
+				// A profile edit (its version), a re-key and a new slice each update it once.
+				profile.MarkChanged();
+				LookupTableRegistry.Settle();
+				table.BeforeCamera();
+				Assert.AreEqual(updates + 1, table.HolderUpdates, "A profile edit updates it.");
+
+				consumer.Asks[0] = (table, 0, Model(0.4f), Kept);
+				LookupTableRegistry.Settle();
+				table.BeforeCamera();
+				Assert.AreEqual(updates + 2, table.HolderUpdates, "A re-key updates it.");
+				AssertSlicesMatchTheirKeys(table, 0.4f);
+
+				consumer.Ask(table, 2, Model(0.6f), Kept);
+				LookupTableRegistry.Settle();
+				table.BeforeCamera();
+				Assert.AreEqual(updates + 3, table.HolderUpdates, "A new slice updates it.");
+				AssertSlicesMatchTheirKeys(table, 0.4f, 0.6f);
+			}
+			finally
+			{
+				Object.DestroyImmediate(profile);
+			}
 		}
 
 		[Test]
@@ -475,13 +526,18 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				_strategy = strategy;
 			}
 
+			/// <summary>
+			/// The profile every request with a profile key carries (null: none).
+			/// </summary>
+			public LightProfile Profile;
+
 			public void Ask(LookupTable table, int role, LookupSliceKey key, float delay) => Asks.Add((table, role, key, delay));
 
 			public void CollectLookupRequests(LookupRequestList requests)
 			{
 				requests.Configure(_table, LookupTableBaking.CPU, null, null, _strategy);
 				foreach (var ask in Asks)
-					requests.Add(ask.Table, ask.Role, ask.Key, null, ask.Delay);
+					requests.Add(ask.Table, ask.Role, ask.Key, ask.Key.Profile.IsNone ? null : Profile, ask.Delay);
 			}
 		}
 	}

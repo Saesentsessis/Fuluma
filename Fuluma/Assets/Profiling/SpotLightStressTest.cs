@@ -209,10 +209,16 @@ namespace Saesentsessis.Fuluma.Tests
 		public const string WideConePrecisionArgument = "-fulumaWideConePrecision";
 
 		/// <summary>
-		/// Player command-line switch: Accurate spot lights read the inner cone from the chord lookup table (prototype,
-		/// <see cref="FulumaRenderFeature.UseSpotLightLookupTable"/>).
+		/// Player command-line switch: Accurate spot lights read the inner cone from the shared lookup table
+		/// (<see cref="FulumaRenderFeature.UseSpotLightLookupTable"/>, the default; for renderer assets saved with it off).
 		/// </summary>
 		public const string SpotLutArgument = "-fulumaSpotLut";
+
+		/// <summary>
+		/// Player command-line switch: Accurate spot lights integrate the inner cone with their quadrature
+		/// (<see cref="FulumaRenderFeature.UseSpotLightLookupTable"/> off).
+		/// </summary>
+		public const string NoSpotLutArgument = "-fulumaNoSpotLut";
 
 		/// <summary>
 		/// Player command-line switch: the lights follow GameObjects (the dynamic pool) whatever the scene says.
@@ -399,6 +405,9 @@ namespace Saesentsessis.Fuluma.Tests
 
 			if (_feature != null && System.Array.IndexOf(arguments, SpotLutArgument) >= 0)
 				_feature.UseSpotLightLookupTable = true;
+
+			if (_feature != null && System.Array.IndexOf(arguments, NoSpotLutArgument) >= 0)
+				_feature.UseSpotLightLookupTable = false;
 
 			if (_feature != null && TryGetArgumentValue(arguments, LightBufferTimingArgument, out var timingText)
 			    && System.Enum.TryParse(timingText, true, out LightBufferTiming timing))
@@ -1036,21 +1045,43 @@ namespace Saesentsessis.Fuluma.Tests
 		private sealed class Timing
 		{
 			private readonly string _label;
+			private readonly bool _showMax;
 			private double _sum;
+			private double _max;
 
-			public Timing(string label) => _label = label;
+			/// <param name="showMax">Also print the interval's largest frame (a one-frame hitch vanishes in an average).</param>
+			public Timing(string label, bool showMax = false)
+			{
+				_label = label;
+				_showMax = showMax;
+			}
 
 			public double Average { get; private set; }
 
-			public void Add(double milliseconds) => _sum += milliseconds;
+			public double Max { get; private set; }
+
+			public void Add(double milliseconds)
+			{
+				_sum += milliseconds;
+				_max = System.Math.Max(_max, milliseconds);
+			}
 
 			public void Close(int frames)
 			{
 				Average = frames > 0 ? _sum / frames : 0.0;
+				Max = _max;
 				_sum = 0.0;
+				_max = 0.0;
 			}
 
-			public void Append(StringBuilder text) => text.Append("  ").Append(_label.PadRight(30)).AppendFormat("{0,8:F3} ms\n", Average);
+			public void Append(StringBuilder text)
+			{
+				text.Append("  ").Append(_label.PadRight(30)).AppendFormat("{0,8:F3} ms", Average);
+				if (_showMax)
+					text.AppendFormat(" (max {0:F3})", Max);
+
+				text.Append('\n');
+			}
 		}
 
 		/// <summary>
@@ -1062,9 +1093,9 @@ namespace Saesentsessis.Fuluma.Tests
 			private readonly string _marker;
 			private ProfilerRecorder _recorder;
 
-			public MarkerTiming(string label, string marker)
+			public MarkerTiming(string label, string marker, bool showMax = false)
 			{
-				Timing = new Timing(label);
+				Timing = new Timing(label, showMax);
 				_marker = marker;
 			}
 
@@ -1108,6 +1139,8 @@ namespace Saesentsessis.Fuluma.Tests
 			private readonly MarkerTiming _cullingWait = new("Wait (main)", FulumaProfiling.CullingWaitName);
 			private readonly MarkerTiming _cullingUpload = new("Index upload (main)", FulumaProfiling.CullingUploadName);
 			private readonly MarkerTiming _materialBinding = new("Material binding (main)", FulumaProfiling.MaterialBindingName);
+			private readonly MarkerTiming _lookupSettle = new("Lookup settle (main)", FulumaProfiling.LookupSettleName, true);
+			private readonly MarkerTiming _lookupBake = new("Lookup texture/bake (main)", FulumaProfiling.PointLookupBakeName, true);
 
 			private readonly Timing _drawCpu = new("Draw pass CPU");
 			private readonly Timing _drawGpu = new("Draw pass GPU");
@@ -1161,13 +1194,17 @@ namespace Saesentsessis.Fuluma.Tests
 
 			public LightStats()
 			{
-				_markers = new[] { _mirrorUpload, _mirrorComplete, _cullingSchedule, _cullingJob, _cullingWait, _cullingUpload, _materialBinding };
+				_markers = new[]
+				{
+					_mirrorUpload, _mirrorComplete, _cullingSchedule, _cullingJob, _cullingWait, _cullingUpload, _materialBinding,
+					_lookupSettle, _lookupBake
+				};
 				_timings = new[]
 				{
 					MoveSchedule, MoveWait, StoreUpdate,
 					_mirrorUpload.Timing, _mirrorComplete.Timing,
 					_cullingSchedule.Timing, _cullingJob.Timing, _cullingWait.Timing, _cullingUpload.Timing,
-					_materialBinding.Timing, _drawCpu, _drawGpu, _drawLowResolutionGpu, _downsampleGpu, _compositeGpu, _frame
+					_materialBinding.Timing, _lookupSettle.Timing, _lookupBake.Timing, _drawCpu, _drawGpu, _drawLowResolutionGpu, _downsampleGpu, _compositeGpu, _frame
 				};
 			}
 
@@ -1340,6 +1377,8 @@ namespace Saesentsessis.Fuluma.Tests
 
 				text.Append("Rendering\n");
 				_materialBinding.Timing.Append(text);
+				_lookupSettle.Timing.Append(text);
+				_lookupBake.Timing.Append(text);
 				_drawCpu.Append(text);
 				if (SystemInfo.supportsGpuRecorder)
 				{

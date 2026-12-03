@@ -140,6 +140,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		/// </summary>
 		public static void Settle()
 		{
+			using var profilerScope = Profiling.FulumaProfiling.LookupSettle.Auto();
 			var now = Time.realtimeSinceStartupAsDouble;
 
 			Requests.Clear();

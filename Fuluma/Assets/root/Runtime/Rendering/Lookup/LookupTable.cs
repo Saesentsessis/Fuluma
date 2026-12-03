@@ -147,9 +147,10 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		private bool _keysMoved;
 
 		/// <summary>
-		/// The settle left the texture to the first reader (<see cref="BeforeCamera"/>).
+		/// Something the texture is baked from changed since the holder last took it: a slice's layout or description (its
+		/// model, profile or profile version), the baking type. Set by the settle, cleared by the holder update.
 		/// </summary>
-		private bool _holderStale;
+		private bool _holderDirty;
 
 		/// <summary>
 		/// A camera read the table since the last settle, and when it last did (seconds).
@@ -246,9 +247,9 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		{
 			_readSinceSettle = true;
 			_lastRead = Time.realtimeSinceStartupAsDouble;
-			if (_holderStale)
+			if (HolderOutOfDate)
 			{
-				_holderStale = false;
+				_holderDirty = false;
 				if (UpdateHolder())
 					LayoutVersion++;
 			}
@@ -470,6 +471,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		{
 			if (_configured)
 			{
+				_holderDirty |= _requestedBaking != _settleBaking;
 				_requestedBaking = _settleBaking;
 				_strategy = _settleStrategy;
 			}
@@ -478,20 +480,24 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			_keysMoved = false;
 			changed |= ReleaseUnused(now, releaseUnused);
 			changed |= SettleCapacity(releaseUnused);
+			_holderDirty |= changed;
 
-			// A table a camera read since the last settle is brought up to date now, so its CPU bakes run while the frame
-			// starts; any other waits for its first reader (no texture for a feature no camera draws), and one unread for
-			// its slices' release delay lets its texture go (the slices stay: the next reader rebakes them).
+			// A table a camera read since the last settle is brought up to date now (only when something changed), so its
+			// CPU bakes run while the frame starts; any other waits for its first reader (no texture for a feature no camera
+			// draws), and one unread for its slices' release delay lets its texture go (the slices stay: the next reader
+			// rebakes them).
 			var read = _readSinceSettle;
 			_readSinceSettle = false;
 			if (read || _capacity == 0)
 			{
-				_holderStale = false;
-				changed |= UpdateHolder();
+				if (HolderOutOfDate)
+				{
+					_holderDirty = false;
+					changed |= UpdateHolder();
+				}
 			}
 			else
 			{
-				_holderStale = true;
 				changed |= DropIdleTexture(now);
 			}
 
@@ -533,7 +539,12 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			_askers[new int2(request.Consumer, request.Role)] = slice;
 
 			EnsureDescriptions(slice + 1);
-			_descriptions[slice] = Describe(request);
+			var description = Describe(request);
+			if (_descriptions[slice].Equals(description) == false)
+			{
+				_descriptions[slice] = description;
+				_holderDirty = true;
+			}
 		}
 
 		/// <summary>
@@ -701,6 +712,8 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			if (_capacity == 0 && _holder == null)
 				return false;
 
+			HolderUpdates++;
+
 			EnsureDescriptions(_capacity);
 			for (var slice = 0; slice < _capacity; slice++)
 				_used[slice] = IsOccupied(slice);
@@ -714,9 +727,29 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			}
 
 			using var profilerScope = FulumaProfiling.PointLookupBake.Auto();
-			return _holder.Update(_key.Rows, new ReadOnlySpan<PointLightChordSlice>(_descriptions, 0, _capacity),
+			var textureChanged = _holder.Update(_key.Rows, new ReadOnlySpan<PointLightChordSlice>(_descriptions, 0, _capacity),
 				UsedSpan(), _requestedBaking);
+
+			// No slice left: the texture is gone, and the holder with it (the next slice creates one).
+			if (_capacity == 0)
+			{
+				_holder.Dispose();
+				_holder = null;
+			}
+
+			return textureChanged;
 		}
+
+		/// <summary>
+		/// Whether the holder must take the slices again: they changed, bake shaders it lacks arrived, or it has no texture
+		/// for slices (never read yet, or dropped while idle) or one without slices.
+		/// </summary>
+		private bool HolderOutOfDate => _holderDirty || (_holder == null ? _capacity > 0 : _capacity == 0 || HolderLacksShaders());
+
+		/// <summary>
+		/// Holder updates so far (tests: an unchanged table is not updated).
+		/// </summary>
+		internal int HolderUpdates { get; private set; }
 
 		private unsafe ReadOnlySpan<bool> UsedSpan() => new(_used.GetUnsafeReadOnlyPtr(), _capacity);
 

@@ -69,6 +69,35 @@ public static class FulumaProfilingBuild
 		("spotLightQuality", 0)
 	};
 
+	/// <summary>
+	/// The registry build (<see cref="BuildAndroidRegistryPlayer"/>).
+	/// </summary>
+	private static bool _registryVariants;
+
+	// What registry_matrix.sh draws: no clip boxes (none in the scene), range-scaled falloff, no glare, structured buffers
+	// (Vulkan), Accurate LODs, near fade on (the dev renderer asset; inside pass only), the depth texture or the depth input
+	// attachment (whichever the phone's Vulkan driver gets: full resolution, no MSAA); spot lights in both phases with and
+	// without the inner table; point lights monochrome with sqrt columns (they have no phase keyword).
+	private static readonly (string group, int[] keep)[] RegistrySpotVariants =
+	{
+		("depthSource", new[] { 0, 1 }), ("nearPlaneFade", new[] { 1 }), ("clipClass", new[] { 0 }),
+		("wideConePrecision", new[] { 0 }), ("scatteringPhase", new[] { 0, 1 }), ("distanceFalloff", new[] { 0 }),
+		("lampGlare", new[] { 0 }), ("gpuBufferType", new[] { 0 }), ("spotLightQuality", new[] { 0 }),
+		("spotLightLookupTable", new[] { 0, 1 })
+	};
+
+	private static readonly (string group, int[] keep)[] RegistryPointVariants =
+	{
+		("depthSource", new[] { 0, 1 }), ("nearPlaneFade", new[] { 1 }), ("clipClass", new[] { 0 }),
+		("distanceFalloff", new[] { 0 }), ("lampGlare", new[] { 0 }), ("gpuBufferType", new[] { 0 }),
+		("pointLightProfileColor", new[] { 0 }), ("lookupTableAccuracy", new[] { 0 })
+	};
+
+	private static readonly (string group, int[] keep)[] RegistryLightBufferVariants =
+	{
+		("upsample", new[] { 0 }), ("lightBufferDepth", new[] { 0 })
+	};
+
 	private static readonly (string group, int keep)[] PointLutPointVariants =
 	{
 		("clipClass", 0), ("distanceFalloff", 0), ("lampGlare", 0), ("gpuBufferType", 0)
@@ -181,6 +210,27 @@ public static class FulumaProfilingBuild
 	public static bool BuildAndroidVulkanPlayer() => BuildAndroidPlayerWithApi(GraphicsDeviceType.Vulkan, AndroidVulkanPlayerPath);
 
 	/// <summary>
+	/// The lookup table registry measurement (<c>Builds/Profiling/registry_matrix.sh</c>): Vulkan only, exactly the variants
+	/// it draws (<see cref="RegistrySpotVariants"/>, <see cref="RegistryPointVariants"/>, the light buffer pinned: unused at
+	/// full resolution), at <c>Builds/Profiling/Fuluma_lut.apk</c> (the script installs it).
+	/// </summary>
+	[MenuItem("Tools/Fuluma/Profiling/Build Android Player (Lookup Registry)")]
+	public static bool BuildAndroidRegistryPlayer()
+	{
+		_registryVariants = true;
+		try
+		{
+			return BuildAndroidPlayerWithApi(GraphicsDeviceType.Vulkan, AndroidLutPlayerPath);
+		}
+		finally
+		{
+			_registryVariants = false;
+		}
+	}
+
+	public static void BuildAndroidRegistryFromCommandLine() => RunFromCommandLine(BuildAndroidRegistryPlayer);
+
+	/// <summary>
 	/// The point light lookup table showcase: Vulkan only, the variants of <see cref="_pointLutVariants"/>, at
 	/// <c>Builds/Profiling/Fuluma_lut.apk</c> (same application id as the other profiling players).
 	/// </summary>
@@ -280,7 +330,9 @@ public static class FulumaProfilingBuild
 			locationPathName = path,
 			target = target,
 			targetGroup = group,
-			options = BuildOptions.Development
+			// A variant selection that differs from the last build's needs the shaders compiled again: an incremental build
+			// reuses its cached shader programs without running the stripper.
+			options = BuildOptions.Development | (_registryVariants ? BuildOptions.CleanBuildCache : BuildOptions.None)
 		};
 
 		// The stress test switches variant settings at run time: keep every Fuluma shader variant (Custom stripping with
@@ -292,12 +344,22 @@ public static class FulumaProfilingBuild
 		var pointSchema = Schema("PointLight");
 		var changed = new System.Collections.Generic.List<(int group, int value)>();
 		var pointChanged = new System.Collections.Generic.List<(int group, int value)>();
+		var lightBufferSchema = Schema("LightBuffer");
+		var lightBufferChanged = new System.Collections.Generic.List<(int group, int value)>();
 		BuildReport report;
 		try
 		{
 			stripping.Mode = StrippingMode.Custom;
 			if (_matrixVariants)
 				DenyAllBut(stripping, schema, MatrixVariants, changed);
+
+			if (_registryVariants)
+			{
+				DenyAllBut(stripping, schema, RegistrySpotVariants, changed);
+				DenyAllBut(stripping, pointSchema, RegistryPointVariants, pointChanged);
+				DenyAllBut(stripping, lightBufferSchema, RegistryLightBufferVariants, lightBufferChanged);
+				AssignPointLightShaders();
+			}
 
 			if (_pointLutVariants)
 			{
@@ -321,6 +383,9 @@ public static class FulumaProfilingBuild
 
 			foreach (var (deniedGroup, deniedValue) in pointChanged)
 				stripping.SetDenied(pointSchema, deniedGroup, deniedValue, false);
+
+			foreach (var (deniedGroup, deniedValue) in lightBufferChanged)
+				stripping.SetDenied(lightBufferSchema, deniedGroup, deniedValue, false);
 
 			stripping.Mode = mode;
 		}
@@ -416,6 +481,31 @@ public static class FulumaProfilingBuild
 	/// Denies every value of <paramref name="variants"/>' groups but the kept one, recording what it changed so the
 	/// caller can undo it (the settings are the project's, never saved by this tool).
 	/// </summary>
+	/// <summary>
+	/// The single-value DenyAllBut below with several kept values per group.
+	/// </summary>
+	private static void DenyAllBut(ShaderStrippingSettings stripping, ShaderKeywordSchema schema, (string group, int[] keep)[] variants,
+		System.Collections.Generic.List<(int group, int value)> changed)
+	{
+		foreach (var (groupId, keep) in variants)
+		{
+			var group = schema.IndexOf(groupId);
+			if (group < 0)
+				throw new InvalidOperationException($"No keyword group '{groupId}' in {schema.Id}.");
+
+			for (var value = 0; value < schema.Groups[group].Count; value++)
+			{
+				if (Array.IndexOf(keep, value) >= 0 || stripping.IsDenied(schema, group, value))
+					continue;
+
+				stripping.SetDenied(schema, group, value, true);
+				changed.Add((group, value));
+			}
+		}
+
+		Debug.Log($"[Fuluma] Profiling build keeps only the listed {schema.Id} variants ({changed.Count} values denied so far).");
+	}
+
 	private static void DenyAllBut(ShaderStrippingSettings stripping, ShaderKeywordSchema schema, (string group, int keep)[] variants,
 		System.Collections.Generic.List<(int group, int value)> changed)
 	{

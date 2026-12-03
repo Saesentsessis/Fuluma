@@ -1102,6 +1102,29 @@ with it. Two causes, two answers:
   now in the first camera): the same configuration both times, so likely a one-time compile or allocation there, not
   investigated. The frame gap measured 0.030 ms median this time.
 
+### On device with the registry (2026-12-03, commit 4257af9)
+
+`Builds/Profiling/registry_matrix.sh` (git-ignored), Vulkan player with only the variants it draws
+(`FulumaProfilingBuild.BuildAndroidRegistryPlayer`: spot 16 programs, point 4, light buffer 6; it cleans the build cache,
+since an incremental build reused the previous build's shaders without running the stripper). 1024 static spot lights,
+300 occluders, full resolution, no MSAA, frozen lights, 2 interleaved rounds; GPU Mcycles per frame (last 3 s):
+
+| | Xiaomi 15C (Mali-G52) | Xiaomi 11T (Mali-G77) |
+|---|---|---|
+| isotropic: quadrature / table (default) | 38.04 / 36.42 (-4.3%) | 10.58 / 10.31 (-2.6%) |
+| Henyey-Greenstein g 0.8: quadrature / table | 43.22 / 39.80 (-7.9%) | 11.50 / 10.83 (-5.8%) |
+| g 0.8, + 1024 point lights sharing the table | 87.0 | 28.4 |
+
+The same as the prototype's own table (-5.0 / -7.5%, -2.5 / -5.3%). Main thread per frame (profiler markers through
+`ProfilerRecorder`, steady state, development player): the settle `Fuluma.Lookup.Settle` 0.058 ms on the 15C, 0.044 ms
+on the 11T with the spot table (0.022-0.030 ms with no slice asked for: the quadrature runs), 0.065-0.081 / 0.047 ms
+with spot and point lights; the texture update `Fuluma.PointLights.LookupBake` 0.016-0.021 / 0.011 ms (a read table was
+brought up to date at every settle: the holder compared every slice's description even when nothing changed). Since
+then a dirty flag (user, 2026-12-03) skips that: the settle updates a read table's texture only when a slice's layout or
+description (model, profile, profile version) or the baking type changed, bake shaders it lacked arrived, or it has no
+texture for its slices; a holder left without slices is disposed. Test `ReadTable_UpdatedOnlyWhenSomethingChanged`. Single frames up to ~1 ms on the 15C (also in the quadrature runs: scheduling noise). The first
+use (texture creation and compute bake) happened before the overlay's recorders started, so it was not captured.
+
 ### Not done / open
 
 - Steps 3-4 of section 7 (spot tables, composite LUT).

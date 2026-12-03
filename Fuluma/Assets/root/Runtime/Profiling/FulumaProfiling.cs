@@ -115,6 +115,13 @@ namespace Saesentsessis.Fuluma.Profiling
 		public const string PointLookupBakeName = "Fuluma.PointLights.LookupBake";
 
 		/// <summary>
+		/// The lookup table registry's settle on the main thread, once per rendering context: every consumer's requests,
+		/// the slices' counts, re-keying, releases and capacities (a table's texture and bakes are under
+		/// <see cref="PointLookupBakeName"/>).
+		/// </summary>
+		public const string LookupSettleName = "Fuluma.Lookup.Settle";
+
+		/// <summary>
 		/// The chord lookup table's GPU bake pass: the compute dispatch, or the raster path's second draw (sampler, GPU
 		/// timing like <see cref="DrawName"/>).
 		/// </summary>
@@ -155,6 +162,7 @@ namespace Saesentsessis.Fuluma.Profiling
 		internal static readonly ProfilerMarker PointCullingWait = new(ProfilerCategory.Render, PointCullingWaitName);
 		internal static readonly ProfilerMarker PointCullingUpload = new(ProfilerCategory.Render, PointCullingUploadName);
 		internal static readonly ProfilerMarker PointLookupBake = new(ProfilerCategory.Render, PointLookupBakeName);
+		internal static readonly ProfilerMarker LookupSettle = new(ProfilerCategory.Render, LookupSettleName);
 
 		/// <summary>
 		/// Written by the pass: lights per proxy LOD of the last culled camera (see <see cref="LastSpotLightsPerLod"/>).
