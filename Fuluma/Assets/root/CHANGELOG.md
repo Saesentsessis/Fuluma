@@ -289,7 +289,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   other lights: on OpenGL ES 3 (constant buffers) the record upload read past the light list, elsewhere later cameras
   of that frame drew some lights with another's data or a dynamic light at another's position. Once the frame's upload
   has read the store, a removal now waits for the next frame's upload (the handle is dead and the counts drop at once;
-  the light stays drawn until then, like an added light appears from the next frame).
+  the light stays drawn until then, as a dynamic light added mid-frame appears from the next frame at the latest).
 - `Placement` rotations that aren't unit length (built by hand, interpolated without normalizing, read from saved data)
   turned the light's axis and culling sphere (and a clip box placed with one) the wrong way; they are normalized when
   written to the store (see the define above).

@@ -61,6 +61,7 @@ namespace Saesentsessis.Fuluma.Tests
 		private readonly List<Object> _created = new();
 		private readonly List<LightHandle> _lights = new();
 		private LightStore _store;
+		private FulumaRenderFeature _feature;
 		private Camera _firstCamera;
 		private Camera _secondCamera;
 		private Texture2D _readback;
@@ -75,10 +76,14 @@ namespace Saesentsessis.Fuluma.Tests
 				Assert.Ignore("Needs the Universal Render Pipeline.");
 
 			_store = null;
+			_feature = null;
 			foreach (var feature in Resources.FindObjectsOfTypeAll<FulumaRenderFeature>())
 			{
 				if (feature.isActive)
+				{
+					_feature = feature;
 					_store = feature.Store;
+				}
 			}
 
 			if (_store == null)
@@ -152,10 +157,13 @@ namespace Saesentsessis.Fuluma.Tests
 		}
 
 		/// <summary>
-		/// A dynamic light added after the frame's first render (from a script's late update, a coroutine) has no
-		/// transform on the GPU for that frame, since the frame's snapshot is already written: later cameras of that
-		/// frame must draw exactly what the first one drew (not the new light at a stale or zero transform), and the
-		/// light appears in the next frame. Another dynamic light is there from the start, so the frame's snapshot exists.
+		/// A dynamic light added after the frame's first render (from a script's late update, a coroutine). With structured
+		/// buffers it has no transform on the GPU for that frame, since the frame's snapshot is already written: later
+		/// cameras of that frame must draw exactly what the first one drew (not the new light at a stale or zero
+		/// transform), and the light appears in the next frame. With constant buffers (OpenGL ES, WebGL, GPU-less CI
+		/// runners) every camera gathers its records from the store's CPU copy, where the light got its Transform's place
+		/// when it was added: later cameras of that frame already draw it, at that place. Another dynamic light is there
+		/// from the start, so the frame's snapshot exists.
 		/// <para>Guards a new light flashing at the world origin or at another light's place for one frame, and a light
 		/// that never appears because the frame guard stays set.</para>
 		/// </summary>
@@ -178,7 +186,16 @@ namespace Saesentsessis.Fuluma.Tests
 			Assert.AreEqual(0, sameFrame.BadPixels);
 			Debug.Log($"ADDED MID-FRAME first: {first}; same frame after the add: {sameFrame}");
 			AssertSame(first.Left, sameFrame.Left, "The resident light is unchanged in the same frame");
-			AssertDark(sameFrame.Right, sameFrame.Left, "The new light isn't drawn in the frame it was added in", sameFrame);
+			if (_feature.ActiveGpuBufferType == GpuBufferStorage.Constant)
+			{
+				// Drawn already, at its own place: the resident light mirrored about the view axis.
+				AssertLit(sameFrame.Right, "Constant buffers: the new light draws in the frame it was added in", sameFrame);
+				AssertSame(sameFrame.Left, sameFrame.Right, "Constant buffers: the new light draws at its own place");
+			}
+			else
+			{
+				AssertDark(sameFrame.Right, sameFrame.Left, "Structured buffers: the new light isn't drawn in the frame it was added in", sameFrame);
+			}
 
 			yield return null;
 			var nextFrame = Render(_firstCamera);

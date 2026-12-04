@@ -112,7 +112,8 @@ Walk the chain in this order; stop at the first break and report it.
   Transform alone does nothing in play mode or a player. Inspector and Scene view edits apply automatically.
 - **Linked light set to Editor Only** (`syncMode: 1`): in play mode and players it ignores changes to its Light,
   including switching it on or off, until `Refresh()` is called.
-- **Added from code after the frame's first render:** a dynamic light appears from the next frame (one frame late).
+- **Added from code after the frame's first render:** a dynamic light appears from the next frame at the latest
+  (one frame late with structured buffers; with constant buffers, on OpenGL ES and WebGL, already in that frame).
   0.4.0+: a removal (or `ClearSpotLights` / `ClearPointLights` / `Clear`) made after the frame's lights were uploaded
   (from a camera callback, for example) also waits for the next frame: the handle dies at once, the light stays drawn
   for the rest of that frame. Expected.
