@@ -85,7 +85,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A light profile's colors and color mode no longer rebake its lookup slices:** the profile keeps a version per kind of
   input (table: source, anisotropy, radial profile, raw table; gradient: Blend curve, raw gradient table; colors), and
   an Inspector edit bumps only the versions whose fields changed. Recoloring a profile only rewrites its colors; a Blend
-  edit rebakes only its gradient slice; a spot light profile's angular curve only refits its rows.
+  edit rebakes only its colored slice; a spot light profile's angular curve only refits its rows.
+- **Colored profiles draw through one RGBA16F table** (`LookupTableKind.PointColored`, replacing the gradient table): each
+  colored profile takes one slice holding the chord integral (RG) and its Blend-weighted part (BA), baked together
+  (compute kernel `BakeColored`, raster keyword `FULUMA_BAKE_COLORED`, CPU and raw tables alike) and no chord slice, so a
+  colored light reads both in one fetch instead of two. Memory per colored profile is unchanged (8 bytes per texel).
+  Phones (Mali-G52 / G77): colored point lights 6-8% and colored spot lights 3-4% less GPU time; spot lights' colors are
+  exact at every Simpson read again. RGBA16F is a core, filterable format on OpenGL ES 3.0, like RG16F.
 - `LightStore.SetClipBoxes(light, boxes)` returns false, and changes nothing, for a list that names the same box twice
   (with either role). A component's clip box slots still count a repeated box once (the first slot's role).
 - Shader keywords `_DEPTH_AS_INPUT_ATTACHMENT` and `_DEPTH_AS_INPUT_ATTACHMENT_MSAA` are renamed
@@ -214,7 +220,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   brightness from the inner cone (0) to the outer cone (1), default `(1 - x)^2` (the penumbra of spot lights without a
   profile); a plain Light Profile in the list draws with that default. Fast LODs of profiled lights take one table
   difference times a weighted mean of the angular profile. A profile's two-color gradient colors spot lights as it does
-  point lights (the gradient table's integral alongside the chord table's at every read, same estimate per channel).
+  point lights (the colored table's two integrals at every read, same estimate per channel).
   Culling orders each region unprofiled, profiled, then profiled two-color, so unprofiled lights draw as before; shader
   keywords `_FULUMA_SPOT_PROFILE`, `_FULUMA_SPOT_PROFILE_2COLOR` (stripping group Spot Light Profile: profiled kept only
   when a feature has a spot light profile, two-color only when one is set to a two-color gradient).

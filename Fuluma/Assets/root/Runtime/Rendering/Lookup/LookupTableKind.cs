@@ -14,8 +14,9 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		PointChord = 0,
 
 		/// <summary>
-		/// Its Blend-weighted companion for two-color gradient profiles (<see cref="LightProfileColorMode.TwoColorGradient"/>).
+		/// The chord table of two-color gradient profiles (<see cref="LightProfileColorMode.TwoColorGradient"/>), RGBA16F: the
+		/// chord integral (RG) and its Blend-weighted part (BA) in one slice, so a colored light reads both in one fetch.
 		/// </summary>
-		PointGradient = 1
+		PointColored = 1
 	}
 }

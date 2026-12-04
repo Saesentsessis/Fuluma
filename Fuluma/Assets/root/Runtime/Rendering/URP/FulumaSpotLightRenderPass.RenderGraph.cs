@@ -25,7 +25,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// graph orders them after its bake.
 		/// </summary>
 		private TextureHandle _chordTableTexture;
-		private TextureHandle _gradientTableTexture;
+		private TextureHandle _coloredTableTexture;
 
 		private static void ExecutePass(RasterPassData data, RasterGraphContext context)
 		{
@@ -111,8 +111,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			if (_chordTableTexture.IsValid())
 				builder.UseTexture(_chordTableTexture);
 
-			if (_gradientTableTexture.IsValid())
-				builder.UseTexture(_gradientTableTexture);
+			if (_coloredTableTexture.IsValid())
+				builder.UseTexture(_coloredTableTexture);
 
 			FillPassData(data, lowResolution: true, frameData.Get<UniversalCameraData>().camera,
 				SplitsLargeLights ? DrawSet.Large : DrawSet.All);
@@ -124,7 +124,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			UniversalCameraData cameraData)
 		{
 			_chordTableTexture = TextureHandle.nullHandle;
-			_gradientTableTexture = TextureHandle.nullHandle;
+			_coloredTableTexture = TextureHandle.nullHandle;
 			if (TryBeginPreparingCamera(out var culledCamera) == false)
 				return false;
 
@@ -148,7 +148,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				_chordTableTexture = LookupTableRegistry.Import(renderGraph, frameData, _chordTable);
 
 			if (_profilesDrawing && _drawsGradients)
-				_gradientTableTexture = LookupTableRegistry.Import(renderGraph, frameData, _gradientTable);
+				_coloredTableTexture = LookupTableRegistry.Import(renderGraph, frameData, _coloredTable);
 
 			return true;
 		}
@@ -165,8 +165,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			if (_chordTableTexture.IsValid())
 				builder.UseTexture(_chordTableTexture);
 
-			if (_gradientTableTexture.IsValid())
-				builder.UseTexture(_gradientTableTexture);
+			if (_coloredTableTexture.IsValid())
+				builder.UseTexture(_coloredTableTexture);
 
 			FillPassData(data, lowResolution: false, camera, drawSet);
 			data.LowResDepth = TextureHandle.nullHandle;

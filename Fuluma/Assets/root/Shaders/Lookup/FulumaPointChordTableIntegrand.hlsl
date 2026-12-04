@@ -17,14 +17,17 @@
 float4 _FulumaBakeModel;
 
 // x: rows, y: columns (PointLightChordTable: columns = 2 x rows), z: the slice being baked (its row of
-// _FulumaBakeCurves, and the compute output's slice). The axes are PointLightChordTable.RowToDistance and ColumnToU (per row).
+// _FulumaBakeCurves, two rows with FULUMA_BAKE_COLORED, and the compute output's slice). The axes are
+// PointLightChordTable.RowToDistance and ColumnToU (per row).
 float4 _FulumaBakeSize;
 
 // Curve profiles' radial profiles (LightProfile.CurveSamples per row, one row per slice), over the distance 0 to the range.
+// A colored table (FULUMA_BAKE_COLORED, LookupTableKind.PointColored) has two rows per slice: the chord's radial profile
+// (2 slice) and the Blend-weighted one (2 slice + 1, LightProfile.SampleGradientWeight).
 Texture2D<float> _FulumaBakeCurves;
 
-// The radial profile at distance d (range units), linearly interpolated; 0 past the range.
-float FulumaBakeCurve(float d)
+// Row row of the radial profiles at distance d (range units), linearly interpolated; 0 past the range.
+float FulumaBakeCurveRow(float d, uint row)
 {
     // No early return: FXC warned of a potentially uninitialized result where the integrand inlines this into the
     // Simpson loop.
@@ -32,11 +35,27 @@ float FulumaBakeCurve(float d)
     _FulumaBakeCurves.GetDimensions(width, height);
     float position = min(d, 1.0) * (width - 1);
     uint i0 = min((uint)position, width - 2);
-    uint row = (uint)_FulumaBakeSize.z;
     float v0 = _FulumaBakeCurves.Load(int3(i0, row, 0));
     float v1 = _FulumaBakeCurves.Load(int3(i0 + 1, row, 0));
     return d < 1.0 ? lerp(v0, v1, position - i0) : 0.0;
 }
+
+// The slice's radial profile at distance d (its chord row in a colored table).
+float FulumaBakeCurve(float d)
+{
+#if defined(FULUMA_BAKE_COLORED)
+    return FulumaBakeCurveRow(d, 2u * (uint)_FulumaBakeSize.z);
+#else
+    return FulumaBakeCurveRow(d, (uint)_FulumaBakeSize.z);
+#endif
+}
+
+// The bake's value per texel: the chord integral, or with FULUMA_BAKE_COLORED the chord and the Blend-weighted integrals.
+#if defined(FULUMA_BAKE_COLORED)
+#define FULUMA_BAKE_VALUE float2
+#else
+#define FULUMA_BAKE_VALUE float
+#endif
 
 float FulumaBakeRowDistance(uint row)
 {
@@ -67,8 +86,8 @@ uint FulumaBakeColumnLayout()
 
 // The integrand at column coordinate x: the radial weight times the phase times dphi/dx, as the CPU jobs
 // (PointLightChordIntegrand, each layout job's ToU). Sqrt: u = span x^2 (span = the sphere's edge). Asinh:
-// u = k sinh(x span).
-float FulumaBakeIntegrand(float x, float h2, float H, float span)
+// u = k sinh(x span). Colored: the chord's and the Blend-weighted radial weights, same phase and dphi/dx.
+FULUMA_BAKE_VALUE FulumaBakeIntegrand(float x, float h2, float H, float span)
 {
     float u, dUDx;
     uint layout = FulumaBakeColumnLayout();
@@ -89,6 +108,11 @@ float FulumaBakeIntegrand(float x, float h2, float H, float span)
     float d2 = h2 + s * s;
     float window = _FulumaBakeModel.y > 0.5 ? saturate(1.0 - d2 * d2) : saturate(1.0 - d2);
     float radial = _FulumaBakeModel.w > 0.5 ? FulumaBakeCurve(sqrt(d2)) : window * window;
+#if defined(FULUMA_BAKE_COLORED)
+    FULUMA_BAKE_VALUE weight = float2(radial, FulumaBakeCurveRow(sqrt(d2), 2u * (uint)_FulumaBakeSize.z + 1u));
+#else
+    FULUMA_BAKE_VALUE weight = radial;
+#endif
 
     float phase = 1.0;
     float g = _FulumaBakeModel.x;
@@ -99,7 +123,7 @@ float FulumaBakeIntegrand(float x, float h2, float H, float span)
         phase = (1.0 - g * g) / (denominator * sqrt(denominator));
     }
 
-    return radial * phase * dPhiDx;
+    return weight * (phase * dPhiDx);
 }
 
 float FulumaBakePaddedH(float h2)
@@ -112,7 +136,7 @@ float FulumaBakePaddedH(float h2)
 
 // The integral of the segment between column - 1 and column of a row: Simpson's rule in the column coordinate, as the
 // CPU job. A row grazing the sphere (span 0) has none.
-float FulumaBakeSegment(uint row, uint column)
+FULUMA_BAKE_VALUE FulumaBakeSegment(uint row, uint column)
 {
     float h = FulumaBakeRowDistance(row);
     float h2 = h * h;
@@ -127,7 +151,7 @@ float FulumaBakeSegment(uint row, uint column)
     float x1 = FulumaBakeColumnX(column);
     float step = (x1 - x0) / FULUMA_SEGMENT_INTERVALS;
 
-    float sum = FulumaBakeIntegrand(x0, h2, H, span) + FulumaBakeIntegrand(x1, h2, H, span);
+    FULUMA_BAKE_VALUE sum = FulumaBakeIntegrand(x0, h2, H, span) + FulumaBakeIntegrand(x1, h2, H, span);
     for (uint i = 1; i < FULUMA_SEGMENT_INTERVALS; i++)
         sum += FulumaBakeIntegrand(x0 + i * step, h2, H, span) * ((i & 1) == 1 ? 4.0 : 2.0);
 

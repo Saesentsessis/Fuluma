@@ -30,9 +30,9 @@ struct Varyings
                                                                     // axis), z = |camera - light|^2 (no inner cone)
 #endif
 #if defined(_FULUMA_SPOT_PROFILE_2COLOR)
-    // Two-color gradient: xyz the edge minus the core color times the radiance (the core color is in
-    // lightRadianceAngleScale), w the gradient slice (negative: none). One row more: 14 of GLES's 15 at most.
-    nointerpolation float4 gradientRadianceSlice : TEXCOORD12;
+    // Two-color gradient: the edge minus the core color times the radiance (the core color is in lightRadianceAngleScale).
+    // One row more: 14 of GLES's 15 at most.
+    nointerpolation float3 gradientRadiance : TEXCOORD12;
 #endif
 #if defined(_FULUMA_CLIP_BOX_SINGLE) || defined(_FULUMA_CLIP_BOXES)
     nointerpolation uint2 clipBoxReferences : TEXCOORD5;            // the light's packed clip box references
@@ -78,11 +78,9 @@ FulumaSpotLight FulumaUnpackSpotLightVaryings(Varyings input)
     light.slice = 0.0;
 #endif
 #if defined(_FULUMA_SPOT_PROFILE_2COLOR)
-    light.gradientRadiance = input.gradientRadianceSlice.xyz;
-    light.gradientSlice = input.gradientRadianceSlice.w;
+    light.gradientRadiance = input.gradientRadiance;
 #else
     light.gradientRadiance = 0.0;
-    light.gradientSlice = -1.0;
 #endif
     return light;
 }
@@ -174,10 +172,10 @@ Varyings FulumaSpotLightVertex(Attributes input)
     // glow = core * Q + (edge - core) * Q_blend: both colors scaled here, once per vertex (the slice's row of the profile
     // data holds them).
     int dataRow = (int)max(sliceOrNone, 0.0);
-    float4 coreSlice = _FulumaSpotProfileData.Load(int3(FULUMA_SPOT_PROFILE_CORE_TEXEL, dataRow, 0));
+    float3 core = _FulumaSpotProfileData.Load(int3(FULUMA_SPOT_PROFILE_CORE_TEXEL, dataRow, 0)).rgb;
     float3 edge = _FulumaSpotProfileData.Load(int3(FULUMA_SPOT_PROFILE_CORE_TEXEL + 1, dataRow, 0)).rgb;
-    output.gradientRadianceSlice = float4(light.radiance * (edge - coreSlice.rgb), coreSlice.w);
-    output.lightRadianceAngleScale.xyz = light.radiance * coreSlice.rgb;
+    output.gradientRadiance = light.radiance * (edge - core);
+    output.lightRadianceAngleScale.xyz = light.radiance * core;
 #endif
 
     FulumaSetClipBoxVaryings(output, clipBoxReferences, cameraPosition);

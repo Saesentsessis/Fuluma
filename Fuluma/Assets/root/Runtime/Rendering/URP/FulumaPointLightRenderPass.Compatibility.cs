@@ -41,7 +41,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			// may have recorded them), for the tables this camera draws.
 			SwitchToSettledTables();
 			_chordTable?.BakeOnGpu(cmd);
-			_gradientTable?.BakeOnGpu(cmd);
+			_coloredTable?.BakeOnGpu(cmd);
 		}
 
 		/// <summary>

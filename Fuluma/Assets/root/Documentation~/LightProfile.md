@@ -23,8 +23,8 @@ light uses it: profiles in the list that no light picks cost nothing. When the l
 slice stays for the feature's **Lookup Table Release Delay** (15 s by default), so a light that comes back reuses it,
 then it is freed (`FulumaRenderFeature.ReleaseUnusedLookupSlices()` frees unused slices at once). How the table grows
 and shrinks is the feature's **Lookup Table Strategy**. Editing a profile rebakes its slice on the next frame (the Blend
-curve or the raw gradient table: only its gradient slice); its colors and color mode rebake nothing, the lights take
-them on the next frame. Reordering the list moves no slice.
+curve or the raw gradient table: only a colored profile's slice); its colors and color mode rebake nothing, the lights
+take them on the next frame. Reordering the list moves no slice.
 
 ## Sources
 
@@ -63,7 +63,7 @@ one table difference over the whole ray times a mean of the angular profile alon
   fetches (fewer on rays that miss the inner cone). Measured on two Mali phones with every light profiled: 5-25% more GPU
   time than unprofiled Accurate. Each profiled light's profile takes a lookup table slice, as for point lights.
 - **Color:** a Two-Color Gradient colors profiled spot lights as it does point lights: their own variant (keyword
-  `_FULUMA_SPOT_PROFILE_2COLOR`), the gradient table read at every chord table read (twice the table reads), the same
+  `_FULUMA_SPOT_PROFILE_2COLOR`), the colored table read in place of the chord table (one fetch, both integrals), the same
   accuracy per channel.
 - A curve edited in place (not through `AngularProfile`'s setter) needs `MarkChanged()` to rebake.
 
@@ -82,13 +82,14 @@ one table difference over the whole ray times a mean of the angular profile alon
 | **Two-Color Gradient** | **Core Color** mixed into **Edge Color** by the **Blend** curve over the distance from the lamp (0 at the lamp, 1 at the range; values clamped to 0..1), times the light's color. |
 
 - The mix is exact along every view ray, not one color per ray: the glow is
-  `core · ∫ weight · phase + (edge − core) · ∫ weight · phase · blend`, and the second integral comes from a second lookup
-  table baked from the profile (its radial weight times the Blend curve).
+  `core · ∫ weight · phase + (edge − core) · ∫ weight · phase · blend`. A colored profile's lookup table slice holds both
+  integrals (an RGBA16F slice in its own table: the first in RG, the second, baked from its radial weight times the Blend
+  curve, in BA), so one fetch gives both.
 - Colors are HDR and picked as the Inspector shows them (sRGB), converted to linear like any color in a linear project.
 - **Cost:** only lights whose profile is colored pay. Culling draws them apart from the others, with their own shader
-  variant (two table fetches per chord end instead of one, and one flat value more per vertex); every other light draws
-  exactly as it would without colored profiles. A colored profile in use takes one slice of the gradient table too, the
-  same size as its lookup table slice, freed like it.
+  variant (one fetch of a twice as wide texel per chord end, and one flat value more per vertex); every other light draws
+  exactly as it would without colored profiles. A colored profile in use takes one slice of the colored table instead of
+  a lookup table slice: twice its size (8 bytes per texel), freed like it.
 - **Raw Table** profiles need their **Raw Gradient Table**: the Raw Table's integral with the Blend weight inside it, in
   the same format (below). Without it the profile draws uncolored.
 

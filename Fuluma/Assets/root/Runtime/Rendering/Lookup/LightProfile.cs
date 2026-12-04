@@ -79,8 +79,8 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		internal int TableVersion { get; private set; }
 
 		/// <summary>
-		/// Bumped when what only the gradient table adds changes (Blend curve, raw gradient table; <see cref="MarkChanged"/>):
-		/// the profile's gradient slice rebakes, its chord slice stays.
+		/// Bumped when what only a colored slice adds changes (Blend curve, raw gradient table; <see cref="MarkChanged"/>): the
+		/// profile's colored slice rebakes (<see cref="LookupTableKind.PointColored"/>), a chord slice of it stays.
 		/// </summary>
 		internal int GradientVersion { get; private set; }
 

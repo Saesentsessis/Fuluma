@@ -117,7 +117,7 @@ struct FulumaSpotSampleConstants
     float inverseRange2;
     float angleScale;
     float falloffBias;      // cosOuter * angleScale: the angular falloff is saturate(cos * angleScale - falloffBias)
-    float slice;            // _FULUMA_SPOT_PROFILE: the light's chord table slice
+    float slice;            // _FULUMA_SPOT_PROFILE: the light's table slice (chord, or colored with _FULUMA_SPOT_PROFILE_2COLOR)
 #if defined(_FULUMA_SPOT_PROFILE)
     // The light's slice's rows (FulumaSpotLightRenderPass.UploadProfileData): its row of the angular texture, and for the
     // weighted Fast path the radial proxy coefficients, the phase constants and 1 / range.
@@ -126,7 +126,6 @@ struct FulumaSpotSampleConstants
     float4 profilePhase;
     float inverseRange;
     float angularRow;       // the slice's row of the angular texture (v coordinate)
-    float gradientSlice;    // _FULUMA_SPOT_PROFILE_2COLOR: the profile's gradient table slice (-1: none)
 #endif
 };
 
@@ -228,7 +227,12 @@ FulumaSpotSampleConstants FulumaMakeSpotSampleConstants(FulumaSpotRay ray, Fulum
     constants.inverseRange2 = rcp(range2);
     constants.angleScale = light.angleScale;
     constants.falloffBias = light.cosOuter * light.angleScale;
+#if defined(_FULUMA_SPOT_PROFILE_2COLOR)
+    // A colored profile's row is past the chord slices' rows (FulumaSpotLightRenderPass.UpdateRemap).
+    constants.slice = light.slice - _FulumaSpotProfileParams.z;
+#else
     constants.slice = light.slice;
+#endif
 #if defined(_FULUMA_SPOT_PROFILE)
     int row = (int)light.slice;
     constants.radialLow = _FulumaSpotProfileData.Load(int3(0, row, 0));
@@ -236,7 +240,6 @@ FulumaSpotSampleConstants FulumaMakeSpotSampleConstants(FulumaSpotRay ray, Fulum
     constants.profilePhase = _FulumaSpotProfileData.Load(int3(2, row, 0));
     constants.inverseRange = rcp(light.range);
     constants.angularRow = (light.slice + 0.5) * _FulumaSpotProfileParams.y;
-    constants.gradientSlice = light.gradientSlice;
 #endif
     return constants;
 }
@@ -317,29 +320,22 @@ float FulumaSpotInnerTableSegment(FulumaSpotRay ray, FulumaSpotSampleConstants c
 // the weighted Gauss-Legendre mean of P (defined) or times the profile's mean M(x) along the segment (candidate A).
 #define FULUMA_SPOT_PROFILE_FAST_WEIGHTED
 
-// Measurement switch (temporary): two-color Accurate reads the gradient table only at the penumbra parts' ends (defined) or
-// at every chord table read.
-#define FULUMA_SPOT_GRADIENT_AT_PART_ENDS
-
 // Profiled spot lights (_FULUMA_SPOT_PROFILE; docs/dev/LookupTextures.md, "Spot light profiles"): the chord table slice of
 // the light's profile gives the integral of the table weight (window(d)^2 * phase, or the profile's radial curve * phase)
 // between any two points of the ray exactly (two fetches); only the angular profile P(x) is estimated, read from the
 // profile's row of the angular texture. Estimators that evaluate P in ALU cost more on phones than the fetches they save
 // (archived: Assets/Archive/SpotLightProfileEstimators).
 
-// A profiled light's table read at t: the chord table in its slice and, with a two-color gradient, the gradient table at the
-// same coordinates in its gradient slice (0 without one).
+// A profiled light's table read at t: the chord table in its slice, or with a two-color gradient the colored table (one
+// fetch: the chord sides in xy, the Blend-weighted ones in zw).
 FULUMA_SPOT_TABLE_SAMPLE FulumaSpotTableAt(FulumaSpotRay ray, FulumaSpotTableRow tableRow, float t,
     FulumaSpotSampleConstants constants)
 {
     float2 uv = FulumaSpotTableUV(ray, tableRow, t);
-    float2 chord = SAMPLE_TEXTURE2D_ARRAY_LOD(_FulumaSpotChordTable, sampler_FulumaSpotChordTable, uv, constants.slice, 0.0).rg;
 #if defined(_FULUMA_SPOT_PROFILE_2COLOR)
-    float2 gradient = SAMPLE_TEXTURE2D_ARRAY_LOD(_FulumaSpotGradientTable, sampler_FulumaSpotChordTable, uv,
-        max(constants.gradientSlice, 0.0), 0.0).rg;
-    return float4(chord, constants.gradientSlice < 0.0 ? 0.0 : gradient);
+    return SAMPLE_TEXTURE2D_ARRAY_LOD(_FulumaSpotColoredTable, sampler_FulumaSpotColoredTable, uv, constants.slice, 0.0);
 #else
-    return chord;
+    return SAMPLE_TEXTURE2D_ARRAY_LOD(_FulumaSpotChordTable, sampler_FulumaSpotChordTable, uv, constants.slice, 0.0).rg;
 #endif
 }
 
@@ -399,20 +395,9 @@ FULUMA_SPOT_VALUE FulumaSpotPenumbra(FulumaSpotRay ray, FulumaSpotSampleConstant
         float fMiddle = FulumaSpotAngularProfile(FulumaSpotFalloffArgument(ray, constants, sMiddle), constants);
         float fQuarter0 = FulumaSpotAngularProfile(FulumaSpotFalloffArgument(ray, constants, sQuarter.x), constants);
         float fQuarter1 = FulumaSpotAngularProfile(FulumaSpotFalloffArgument(ray, constants, sQuarter.y), constants);
-#if defined(_FULUMA_SPOT_PROFILE_2COLOR) && defined(FULUMA_SPOT_GRADIENT_AT_PART_ENDS)
-        // The gradient table only at the part's ends: both halves take the part's gradient-to-chord ratio (the mean blend
-        // over the part), so the middle reads the chord table alone.
-        float2 chordMiddle = FulumaSpotChordAt(ray, tableRow, ray.tClosest + sMiddle, constants.slice);
-        float x = (FulumaSpotChordDifference(q0.xy, chordMiddle) * (f0 + 4.0 * fQuarter0 + fMiddle)
-                 + FulumaSpotChordDifference(chordMiddle, q1.xy) * (fMiddle + 4.0 * fQuarter1 + f1)) * (1.0 / 6.0);
-        float chordPart = FulumaSpotChordDifference(q0.xy, q1.xy);
-        float gradientPart = FulumaSpotChordDifference(q0.zw, q1.zw);
-        result = float2(x, x * (chordPart > 0.0 ? saturate(gradientPart / chordPart) : 0.0));
-#else
         FULUMA_SPOT_TABLE_SAMPLE qMiddle = FulumaSpotTableAt(ray, tableRow, ray.tClosest + sMiddle, constants);
         result = (FulumaSpotTableDifference(q0, qMiddle) * (f0 + 4.0 * fQuarter0 + fMiddle)
                 + FulumaSpotTableDifference(qMiddle, q1) * (fMiddle + 4.0 * fQuarter1 + f1)) * (1.0 / 6.0);
-#endif
     }
 
     return result;

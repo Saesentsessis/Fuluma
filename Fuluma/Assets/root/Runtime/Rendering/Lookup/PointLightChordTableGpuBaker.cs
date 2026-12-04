@@ -19,7 +19,9 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 	/// buffers, one slice of the table array at a time, straight into the render texture the light shader samples: a
 	/// compute shader (one thread group per row, a prefix sum over the columns), or two draws of a full-screen triangle
 	/// (column segments into a float target, then their row sums) for devices without compute; a Raw Table profile's texture
-	/// is resampled into its slice by a third draw. <see cref="PointLightChordTableHolder"/> picks the path; the point light
+	/// is resampled into its slice by a third draw. A colored table (<see cref="LookupTableKind.PointColored"/>) bakes the
+	/// chord and the Blend-weighted integrals together into one RGBA16F slice (kernel BakeColored, raster keyword
+	/// <see cref="ColoredKeyword"/>). <see cref="PointLightChordTableHolder"/> picks the path; the point light
 	/// pass records it before its draws (render graph passes, or the Compatibility path's camera setup). Costs in
 	/// docs/dev/LookupTextures.md.
 	/// </summary>
@@ -50,7 +52,19 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		/// </summary>
 		public const GraphicsFormat SegmentsFormat = GraphicsFormat.R32_SFloat;
 
+		/// <summary>
+		/// <see cref="SegmentsFormat"/> of a colored table (both integrals per texel).
+		/// </summary>
+		public const GraphicsFormat ColoredSegmentsFormat = GraphicsFormat.R32G32_SFloat;
+
+		/// <summary>
+		/// The raster bake's keyword for a colored table (<see cref="LookupTableKind.PointColored"/>), set on the holder's
+		/// material.
+		/// </summary>
+		public const string ColoredKeyword = "FULUMA_BAKE_COLORED";
+
 		private const string KernelName = "Bake";
+		private const string ColoredKernelName = "BakeColored";
 		private const int SegmentsPass = 0;
 		private const int CumulativePass = 1;
 		private const int ResamplePass = 2;
@@ -61,23 +75,37 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		private static readonly int SegmentsId = Shader.PropertyToID("_FulumaBakeSegments");
 		private static readonly int CurvesId = Shader.PropertyToID("_FulumaBakeCurves");
 		private static readonly int RawId = Shader.PropertyToID("_FulumaBakeRaw");
+		private static readonly int RawGradientId = Shader.PropertyToID("_FulumaBakeRawGradient");
 
 		/// <summary>
 		/// Whether <paramref name="shader"/>'s kernel runs on this device's API: it exists only on the APIs its
 		/// <c>only_renderers</c> line lists (see FulumaPointChordTableBake.compute). Whether the device runs compute at all
 		/// is <c>GpuCapabilities.SupportsComputeShaders</c>.
 		/// </summary>
-		public static bool KernelSupported(ComputeShader shader)
-			=> shader != null && shader.HasKernel(KernelName) && shader.IsSupported(shader.FindKernel(KernelName));
+		public static bool KernelSupported(ComputeShader shader, bool colored = false)
+		{
+			var name = colored ? ColoredKernelName : KernelName;
+			return shader != null && shader.HasKernel(name) && shader.IsSupported(shader.FindKernel(name));
+		}
 
 		/// <summary>
-		/// A created table array (RG16F, bilinear, clamped; <paramref name="slices"/> slices of the table's size) the bakes
-		/// write. <paramref name="randomWrite"/> for the compute path; the triangle path renders into it.
+		/// The table's format: RG16F, or RGBA16F for a colored table (chord RG, Blend-weighted BA).
 		/// </summary>
-		public static RenderTexture CreateTable(int rows, int slices, bool randomWrite)
+		public static GraphicsFormat TableFormat(bool colored) => colored ? GraphicsFormat.R16G16B16A16_SFloat : GraphicsFormat.R16G16_SFloat;
+
+		/// <summary>
+		/// The raster path's intermediate format for a table (<see cref="SegmentsFormat"/>, <see cref="ColoredSegmentsFormat"/>).
+		/// </summary>
+		public static GraphicsFormat SegmentsFormatFor(bool colored) => colored ? ColoredSegmentsFormat : SegmentsFormat;
+
+		/// <summary>
+		/// A created table array (<see cref="TableFormat"/>, bilinear, clamped; <paramref name="slices"/> slices of the table's
+		/// size) the bakes write. <paramref name="randomWrite"/> for the compute path; the triangle path renders into it.
+		/// </summary>
+		public static RenderTexture CreateTable(int rows, int slices, bool randomWrite, bool colored = false)
 		{
 			rows = PointLightChordTable.ClampRows(rows);
-			var descriptor = new RenderTextureDescriptor(PointLightChordTable.ColumnsFor(rows), rows, GraphicsFormat.R16G16_SFloat, 0, 1)
+			var descriptor = new RenderTextureDescriptor(PointLightChordTable.ColumnsFor(rows), rows, TableFormat(colored), 0, 1)
 			{
 				dimension = TextureDimension.Tex2DArray,
 				volumeDepth = Mathf.Max(1, slices),
@@ -87,7 +115,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 
 			var texture = new RenderTexture(descriptor)
 			{
-				name = "Fuluma Point Light Chord Table (GPU)",
+				name = colored ? "Fuluma Point Light Colored Table (GPU)" : "Fuluma Point Light Chord Table (GPU)",
 				hideFlags = HideFlags.HideAndDontSave,
 				filterMode = FilterMode.Bilinear,
 				wrapMode = TextureWrapMode.Clamp
@@ -103,9 +131,9 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		/// <paramref name="curves"/>: the holder's radial profiles (<see cref="PointLightChordTableHolder.Curves"/>).
 		/// </summary>
 		public static void BakeCompute(CommandBuffer commands, ComputeShader shader, RenderTexture table, int slice,
-			in PointLightChordModel model, Texture curves, bool useCurve)
+			in PointLightChordModel model, Texture curves, bool useCurve, bool colored = false)
 		{
-			var kernel = shader.FindKernel(KernelName);
+			var kernel = shader.FindKernel(colored ? ColoredKernelName : KernelName);
 			commands.SetComputeVectorParam(shader, ModelId, ModelVector(model, useCurve));
 			commands.SetComputeVectorParam(shader, SizeId, SizeVector(table.height, slice, model.Columns));
 			commands.SetComputeTextureParam(shader, kernel, OutputId, table);
@@ -137,9 +165,9 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		/// of <paramref name="table"/> (any baking type that renders), into a plain command buffer.
 		/// </summary>
 		public static void Resample(CommandBuffer commands, Material material, MaterialPropertyBlock properties, RenderTexture table,
-			int slice, Texture raw)
+			int slice, Texture raw, Texture rawGradient)
 		{
-			SetResampleProperties(properties, table.height, slice, raw);
+			SetResampleProperties(properties, table.height, slice, raw, rawGradient);
 			commands.SetRenderTarget(table, 0, CubemapFace.Unknown, slice);
 			commands.DrawProcedural(Matrix4x4.identity, material, ResamplePass, MeshTopology.Triangles, 3, 1, properties);
 		}
@@ -150,9 +178,9 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		/// and <paramref name="curves"/> read.
 		/// </summary>
 		public static void BakeCompute(ComputeCommandBuffer commands, ComputeShader shader, TextureHandle table, TextureHandle curves,
-			int rows, int slice, in PointLightChordModel model, bool useCurve)
+			int rows, int slice, in PointLightChordModel model, bool useCurve, bool colored = false)
 		{
-			var kernel = shader.FindKernel(KernelName);
+			var kernel = shader.FindKernel(colored ? ColoredKernelName : KernelName);
 			commands.SetComputeVectorParam(shader, ModelId, ModelVector(model, useCurve));
 			commands.SetComputeVectorParam(shader, SizeId, SizeVector(rows, slice, model.Columns));
 			commands.SetComputeTextureParam(shader, kernel, OutputId, table);
@@ -186,9 +214,9 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		/// A Raw Table profile's resampling, inside a render graph raster pass whose attachment is the table's slice.
 		/// </summary>
 		public static void DrawResample(RasterCommandBuffer commands, Material material, MaterialPropertyBlock properties, int rows,
-			int slice, Texture raw)
+			int slice, Texture raw, Texture rawGradient)
 		{
-			SetResampleProperties(properties, rows, slice, raw);
+			SetResampleProperties(properties, rows, slice, raw, rawGradient);
 			commands.DrawProcedural(Matrix4x4.identity, material, ResamplePass, MeshTopology.Triangles, 3, 1, properties);
 		}
 #endif
@@ -201,10 +229,13 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			properties.SetTexture(CurvesId, curves);
 		}
 
-		private static void SetResampleProperties(MaterialPropertyBlock properties, int rows, int slice, Texture raw)
+		/// <param name="rawGradient">A colored slice's raw gradient table (read with the material's colored keyword), or
+		/// null.</param>
+		private static void SetResampleProperties(MaterialPropertyBlock properties, int rows, int slice, Texture raw, Texture rawGradient)
 		{
 			properties.SetVector(SizeId, SizeVector(rows, slice, PointLightLookupAccuracy.SqrtChordColumns));
 			properties.SetTexture(RawId, raw);
+			properties.SetTexture(RawGradientId, rawGradient != null ? rawGradient : raw);
 		}
 
 		private static Vector4 ModelVector(in PointLightChordModel model, bool useCurve)

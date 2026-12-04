@@ -56,7 +56,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		}
 
 		private (PointLightChordSlice chord, PointLightChordSlice gradient, int color, int angular) Snapshot()
-			=> (new PointLightChordSlice(Model, _profile), new PointLightChordSlice(Model, _profile, gradient: true), _profile.ColorVersion,
+			=> (new PointLightChordSlice(Model, _profile), new PointLightChordSlice(Model, _profile, colored: true), _profile.ColorVersion,
 				((SpotLightProfile)_profile).AngularVersion);
 
 		[Test]

@@ -107,7 +107,7 @@ close it otherwise). Editor: `C:/Program Files/Unity/Hub/Editor/6000.7.0b4/Edito
 - Desktop GPU detail: Nsight Graphics traces via `Fuluma/Builds/Profiling/gpu_trace.ps1` / `compare_light_buffer.ps1`
   (run long commands through a script file in the user's Terminal panel).
 
-**Shaders.** `SpotLightShaderDump` + `fxc` + `docs/dev/Scripts/dxbc_cost.py` for instruction cost per variant
+**Shaders.** `SpotLightShaderDump` + `fxc` + `~/.claude/docs/scripts/dxbc_cost.py` for instruction cost per variant
 (`docs/dev/ShaderInspection.md`). On OpenGL ES the light data goes through constant buffers (GPU Buffer Type Auto)
 since 0.3.0, so a driver link error in logcat such as "GLSL link error: The number of vertex shader storage blocks (5)
 is greater than the maximum number allowed (0)" now means a **structured** variant ran there. The pass never picks

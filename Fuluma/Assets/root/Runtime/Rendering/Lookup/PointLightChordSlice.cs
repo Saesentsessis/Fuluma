@@ -23,30 +23,31 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		public readonly int ProfileVersion;
 
 		/// <summary>
-		/// A gradient slice's <see cref="LightProfile.GradientVersion"/> (0 for a chord slice).
+		/// A colored slice's <see cref="LightProfile.GradientVersion"/> (0 for a chord slice).
 		/// </summary>
 		public readonly int GradientVersion;
 
 		/// <summary>
-		/// A slice of the gradient table array (<see cref="LightProfileColorMode.TwoColorGradient"/>): the integral with the
-		/// profile's Blend weight inside it, from the composed radial weight (<see cref="LightProfile.SampleGradientWeight"/>)
-		/// or the profile's <see cref="LightProfile.RawGradientTable"/>.
+		/// A slice of the colored table array (<see cref="LookupTableKind.PointColored"/>, a profile with a two-color gradient):
+		/// the chord integral (RG) and the integral with the profile's Blend weight inside it (BA), from the profile's source
+		/// and the composed radial weight (<see cref="LightProfile.SampleGradientWeight"/>), or from its two raw tables.
 		/// </summary>
-		public readonly bool Gradient;
+		public readonly bool Colored;
 
-		public PointLightChordSlice(in PointLightChordModel model, LightProfile profile, bool gradient = false)
+		public PointLightChordSlice(in PointLightChordModel model, LightProfile profile, bool colored = false)
 		{
 			Model = model;
 			Profile = profile;
 			ProfileVersion = profile != null ? profile.TableVersion : 0;
-			Gradient = gradient && profile != null;
-			GradientVersion = Gradient ? profile.GradientVersion : 0;
+			Colored = colored && profile != null;
+			GradientVersion = Colored ? profile.GradientVersion : 0;
 		}
 
 		/// <summary>
 		/// What the slice is really baked from: the profile's source, or the model when there is no profile or a Raw
-		/// Table profile has no texture. A gradient slice is a Curve bake of the composed weight, or its Raw Table profile's
-		/// gradient texture.
+		/// Table profile has no texture. A colored slice is resampled (<see cref="LightProfileSource.RawTable"/>) only when its
+		/// profile has both raw tables; otherwise its chord half integrates the model or the curve, its Blend-weighted half the
+		/// composed weight.
 		/// </summary>
 		public LightProfileSource Source
 		{
@@ -56,38 +57,46 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 					return LightProfileSource.Model;
 
 				var source = Profile.Source;
-				if (Gradient)
-					return source == LightProfileSource.RawTable && Profile.RawGradientTable != null ? LightProfileSource.RawTable : LightProfileSource.Curve;
+				if (source != LightProfileSource.RawTable)
+					return source;
 
-				return source == LightProfileSource.RawTable && Profile.RawTable == null ? LightProfileSource.Model : source;
+				return Profile.RawTable == null || (Colored && Profile.RawGradientTable == null) ? LightProfileSource.Model : source;
 			}
 		}
 
 		/// <summary>
-		/// The texture a <see cref="LightProfileSource.RawTable"/> slice resamples: the profile's raw table, or its gradient
-		/// table for a gradient slice.
+		/// Whether an integrated slice needs its rows of the curves texture: a Curve profile's radial profile, and every
+		/// colored slice's composed Blend weight.
 		/// </summary>
-		public UnityEngine.Texture2D RawTexture => Profile == null ? null : Gradient ? Profile.RawGradientTable : Profile.RawTable;
+		public bool UsesCurves => Source == LightProfileSource.Curve || (Colored && Source != LightProfileSource.RawTable);
 
 		/// <summary>
-		/// A <see cref="LightProfileSource.Curve"/> slice's radial weight: the profile's curve, or the gradient's composed
-		/// weight (<see cref="LightProfile.SampleGradientWeight"/>).
+		/// The texture a <see cref="LightProfileSource.RawTable"/> slice resamples: the profile's raw table.
 		/// </summary>
-		public void SampleCurve(Span<float> destination)
-		{
-			if (Gradient)
-				Profile.SampleGradientWeight(destination, Model);
-			else
-				Profile.SampleRadialProfile(destination);
-		}
+		public UnityEngine.Texture2D RawTexture => Profile != null ? Profile.RawTable : null;
+
+		/// <summary>
+		/// A colored <see cref="LightProfileSource.RawTable"/> slice's second texture: the profile's raw gradient table.
+		/// </summary>
+		public UnityEngine.Texture2D RawGradientTexture => Colored ? Profile.RawGradientTable : null;
+
+		/// <summary>
+		/// A <see cref="LightProfileSource.Curve"/> slice's radial weight: the profile's curve.
+		/// </summary>
+		public void SampleCurve(Span<float> destination) => Profile.SampleRadialProfile(destination);
+
+		/// <summary>
+		/// A colored slice's Blend-weighted radial weight (<see cref="LightProfile.SampleGradientWeight"/>).
+		/// </summary>
+		public void SampleGradientCurve(Span<float> destination) => Profile.SampleGradientWeight(destination, Model);
 
 		public bool Equals(PointLightChordSlice other)
 			=> Model == other.Model && ReferenceEquals(Profile, other.Profile) && ProfileVersion == other.ProfileVersion &&
-			   Gradient == other.Gradient && GradientVersion == other.GradientVersion;
+			   Colored == other.Colored && GradientVersion == other.GradientVersion;
 
 		public override bool Equals(object obj) => obj is PointLightChordSlice other && Equals(other);
 
 		public override int GetHashCode()
-			=> HashCode.Combine(Model, Profile != null ? Profile.GetHashCode() : 0, ProfileVersion, Gradient, GradientVersion);
+			=> HashCode.Combine(Model, Profile != null ? Profile.GetHashCode() : 0, ProfileVersion, Colored, GradientVersion);
 	}
 }

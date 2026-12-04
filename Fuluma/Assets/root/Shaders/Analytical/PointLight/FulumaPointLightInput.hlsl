@@ -62,18 +62,19 @@ TEXTURE2D_ARRAY(_FulumaPointChordTable);
 SAMPLER(sampler_FulumaPointChordTable);
 
 #if defined(_FULUMA_2COLOR_GRADIENT_PROFILE)
-// Two-color gradient profiles: the gradient table array (the chord integral with the profile's Blend weight inside it, one
-// slice per colored profile; same layout, sampled with the chord table's sampler) and, per profile index, the core color
-// with the gradient slice (row 0: rgb, a; -1: none) and the edge color (row 1), linear (PointLightChordTableHolder.cs,
-// FulumaPointLightRenderPass.UploadProfileColors).
-TEXTURE2D_ARRAY(_FulumaPointGradientTable);
+// Two-color gradient profiles: the colored table array (LookupTableKind.PointColored, RGBA16F: the chord table's two sides
+// in RG, the integral with the profile's Blend weight inside it in BA; one slice per colored profile, the chord table's
+// layout, the light's slice from the remap) and, per profile index, the core color (row 0) and the edge color (row 1),
+// linear (FulumaPointLightRenderPass.UploadProfileColors).
+TEXTURE2D_ARRAY(_FulumaPointColoredTable);
+SAMPLER(sampler_FulumaPointColoredTable);
 Texture2D<float4> _FulumaPointProfileColors;
 
-// A light's core color and gradient slice (w), and its edge color, by profile index (an index past the list reads 0's).
-void FulumaPointProfileColors(uint profile, out float4 coreSlice, out float3 edge)
+// A light's core and edge colors by profile index (an index past the list reads 0's).
+void FulumaPointProfileColors(uint profile, out float3 core, out float3 edge)
 {
     profile = profile < (uint)_FulumaPointProfileCount ? profile : 0u;
-    coreSlice = _FulumaPointProfileColors.Load(int3(profile, 0, 0));
+    core = _FulumaPointProfileColors.Load(int3(profile, 0, 0)).rgb;
     edge = _FulumaPointProfileColors.Load(int3(profile, 1, 0)).rgb;
 }
 #endif

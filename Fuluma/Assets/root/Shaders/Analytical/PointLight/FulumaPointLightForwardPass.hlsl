@@ -74,9 +74,9 @@ struct Varyings
     float4 clipBoxRayC : TEXCOORD9;
 #endif
 #if defined(_FULUMA_2COLOR_GRADIENT_PROFILE)
-    // Two-color gradient: xyz the edge minus the core color times the radiance (the core color is in
-    // radianceInverseRange2), w the gradient slice (negative: none). One row more: 12 of 15 at most (general clip boxes).
-    nointerpolation float4 gradientRadianceSlice : TEXCOORD10;
+    // Two-color gradient: the edge minus the core color times the radiance (the core color is in radianceInverseRange2).
+    // One row more: 12 of 15 at most (general clip boxes).
+    nointerpolation float3 gradientRadiance : TEXCOORD10;
 #endif
 };
 
@@ -145,11 +145,11 @@ Varyings FulumaPointLightVertex(Attributes input)
     float3 radiance = light.radiance * FulumaPointLightScale(light.range);
 #if defined(_FULUMA_2COLOR_GRADIENT_PROFILE)
     // glow = core * Q + (edge - core) * Q_blend: both colors scaled here, once per vertex.
-    float4 coreSlice;
+    float3 core;
     float3 edge;
-    FulumaPointProfileColors(light.profile, coreSlice, edge);
-    output.gradientRadianceSlice = float4(radiance * (edge - coreSlice.rgb), coreSlice.w);
-    radiance *= coreSlice.rgb;
+    FulumaPointProfileColors(light.profile, core, edge);
+    output.gradientRadiance = radiance * (edge - core);
+    radiance *= core;
 #endif
     output.radianceInverseRange2 = float4(radiance, rcp(range2));
 #if defined(FULUMA_POINT_SLICE_OWN_ROW)
@@ -223,9 +223,6 @@ FULUMA_POINT_VALUE FulumaPointLightScatteringInRegion(FulumaPointRay ray, float 
 half4 FulumaPointLightGlow(Varyings input)
 {
     s_FulumaPointChordSlice = FulumaPointChordSliceOf(input);
-#if defined(_FULUMA_2COLOR_GRADIENT_PROFILE)
-    s_FulumaPointGradientSlice = input.gradientRadianceSlice.w;
-#endif
 
     float inverseViewLength = rsqrt(dot(input.viewVectorWS, input.viewVectorWS));
     float3 rayToLight, rayDirection;
@@ -285,7 +282,7 @@ half4 FulumaPointLightGlow(Varyings input)
 #if defined(_FULUMA_2COLOR_GRADIENT_PROFILE)
     // The two colors' mix along the ray; never negative (the blend-weighted integral is at most the whole one, up to the
     // tables' rounding).
-    float3 glow = input.radianceInverseRange2.xyz * scattering.x + input.gradientRadianceSlice.xyz * scattering.y;
+    float3 glow = input.radianceInverseRange2.xyz * scattering.x + input.gradientRadiance * scattering.y;
     return half4(max(glow, 0.0) * fade, 0.0);
 #else
     return half4(input.radianceInverseRange2.xyz * (scattering * fade), 0.0);

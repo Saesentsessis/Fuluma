@@ -254,7 +254,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				var rendered = Render(new LightProfile[] { profile }, 1, out var rays, afterLitRender: pass =>
 				{
 					Assert.IsTrue(pass.ProfilesDrawing);
-					Assert.GreaterOrEqual(pass.GradientSliceOfProfile(1), 0, "The profile has a gradient slice.");
+					Assert.GreaterOrEqual(pass.ColoredSliceOfProfile(1), 0, "The profile has a gradient slice.");
 					var material = pass.StaticMaterial(LightQuality.Accurate, ClipClasses.NoBoxes, LightClasses.ProfiledTwoColor);
 					Assert.IsNotNull(material, "No two-color material drew.");
 					Assert.IsTrue(material.IsKeywordEnabled("_FULUMA_SPOT_PROFILE_2COLOR"));

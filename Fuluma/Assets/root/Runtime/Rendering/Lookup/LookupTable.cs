@@ -178,6 +178,11 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		public int Rows => _key.Rows;
 
 		/// <summary>
+		/// Whether this is a colored table (<see cref="LookupTableKind.PointColored"/>): RGBA16F, chord and Blend-weighted halves.
+		/// </summary>
+		public bool Colored => _key.Kind == LookupTableKind.PointColored;
+
+		/// <summary>
 		/// The texture array the light shaders sample, or null while no slice exists or no camera has read the table yet
 		/// (<see cref="BeforeCamera"/> creates it) or for its release delay. Its content may still be on the way: a camera
 		/// reading it uploads or records the bakes first.
@@ -288,18 +293,19 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 					if (description.Source == LightProfileSource.RawTable)
 					{
 						PointLightChordTableGpuBaker.Resample(cmd, holder.RasterMaterial, holder.Properties, table, slice,
-							description.RawTexture);
+							description.RawTexture, description.RawGradientTexture);
 					}
 					else if (compute)
 					{
-						PointLightChordTableGpuBaker.BakeCompute(cmd, holder.Compute, table, slice, description.Model, holder.Curves, curve);
+						PointLightChordTableGpuBaker.BakeCompute(cmd, holder.Compute, table, slice, description.Model, holder.Curves, curve,
+							holder.Colored);
 					}
 					else
 					{
 						if (segmentsAllocated == false)
 						{
 							cmd.GetTemporaryRT(CompatibilitySegmentsId, table.width, table.height, 0, FilterMode.Point,
-								PointLightChordTableGpuBaker.SegmentsFormat);
+								PointLightChordTableGpuBaker.SegmentsFormatFor(holder.Colored));
 							segmentsAllocated = true;
 						}
 
@@ -554,7 +560,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		{
 			var key = request.Key;
 			var model = new PointLightChordModel(key.Anisotropy, key.Falloff, key.Glare, _key.Columns);
-			return new PointLightChordSlice(model, request.Profile, _key.Kind == LookupTableKind.PointGradient);
+			return new PointLightChordSlice(model, request.Profile, Colored);
 		}
 
 		private void EnsureDescriptions(int length)
@@ -721,7 +727,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			if (_holder == null || HolderLacksShaders())
 			{
 				_holder?.Dispose();
-				_holder = new PointLightChordTableHolder(_compute, _rasterShader);
+				_holder = new PointLightChordTableHolder(_compute, _rasterShader, Colored);
 				_holderCompute = _compute;
 				_holderRasterShader = _rasterShader;
 			}

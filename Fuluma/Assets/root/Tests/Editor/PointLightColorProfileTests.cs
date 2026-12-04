@@ -225,9 +225,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			{
 				var rendered = Render(new[] { profile }, 1, baking, out var rays, afterLitRender: pass =>
 				{
-					Assert.IsNotNull(pass.GradientTable, "A colored profile in use has a gradient table.");
-					Assert.GreaterOrEqual(pass.GradientSliceOfProfile(1), 0, "The colored profile has a gradient slice.");
-					Assert.AreEqual(-1, pass.GradientSliceOfProfile(0), "The Scattering settings never do.");
+					Assert.IsNotNull(pass.ColoredTable, "A colored profile in use has a gradient table.");
+					Assert.GreaterOrEqual(pass.ColoredSliceOfProfile(1), 0, "The colored profile has a gradient slice.");
+					Assert.AreEqual(-1, pass.ColoredSliceOfProfile(0), "The Scattering settings never do.");
 					Assert.IsTrue(pass.LastCullingPartitionedByColor, "Culling orders the lights by color.");
 				});
 

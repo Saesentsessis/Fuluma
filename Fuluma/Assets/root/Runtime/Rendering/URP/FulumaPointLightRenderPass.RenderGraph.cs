@@ -27,9 +27,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private TextureHandle _lookupTexture;
 
 		/// <summary>
-		/// The gradient table array (two-color gradient profiles), imported like <see cref="_lookupTexture"/>.
+		/// The colored table array (two-color gradient profiles), imported like <see cref="_lookupTexture"/>.
 		/// </summary>
-		private TextureHandle _gradientTexture;
+		private TextureHandle _coloredTexture;
 
 		private static void ExecutePass(RasterPassData data, RasterGraphContext context)
 		{
@@ -114,8 +114,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			if (_lookupTexture.IsValid())
 				builder.UseTexture(_lookupTexture);
 
-			if (_gradientTexture.IsValid())
-				builder.UseTexture(_gradientTexture);
+			if (_coloredTexture.IsValid())
+				builder.UseTexture(_coloredTexture);
 
 			FillPassData(data, lowResolution: true, frameData.Get<UniversalCameraData>().camera,
 				SplitsLargeLights ? DrawSet.Large : DrawSet.All);
@@ -127,7 +127,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			UniversalCameraData cameraData)
 		{
 			_lookupTexture = TextureHandle.nullHandle;
-			_gradientTexture = TextureHandle.nullHandle;
+			_coloredTexture = TextureHandle.nullHandle;
 			if (TryBeginPreparingCamera(out var culledCamera) == false)
 				return false;
 
@@ -147,7 +147,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				cameraData.GetProjectionMatrix(), cameraData.worldSpaceCameraPos);
 			// Once per table and camera, whichever consumer asks first (the spot pass may have).
 			_lookupTexture = LookupTableRegistry.Import(renderGraph, frameData, _chordTable);
-			_gradientTexture = LookupTableRegistry.Import(renderGraph, frameData, _gradientTable);
+			_coloredTexture = LookupTableRegistry.Import(renderGraph, frameData, _coloredTable);
 			return true;
 		}
 
@@ -163,8 +163,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			if (_lookupTexture.IsValid())
 				builder.UseTexture(_lookupTexture);
 
-			if (_gradientTexture.IsValid())
-				builder.UseTexture(_gradientTexture);
+			if (_coloredTexture.IsValid())
+				builder.UseTexture(_coloredTexture);
 
 			FillPassData(data, lowResolution: false, camera, drawSet);
 			data.LowResDepth = TextureHandle.nullHandle;

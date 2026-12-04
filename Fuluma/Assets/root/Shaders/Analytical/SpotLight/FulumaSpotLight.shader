@@ -35,7 +35,7 @@ Shader "Hidden/Fuluma/Analytical/SpotLight"
         [NoScaleOffset] _FulumaSpotProfileSlices("Profile Slices", 2D) = "black" {}
         [NoScaleOffset] _FulumaSpotAngularTable("Angular Profiles", 2D) = "white" {}
         [NoScaleOffset] _FulumaSpotProfileData("Profile Data", 2D) = "black" {}
-        [NoScaleOffset] _FulumaSpotGradientTable("Gradient Table", 2DArray) = "" {}
+        [NoScaleOffset] _FulumaSpotColoredTable("Colored Table", 2DArray) = "" {}
         _FulumaSpotProfileParams("Profile Addressing", Vector) = (0, 1, 0, 0)
     }
 

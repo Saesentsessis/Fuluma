@@ -47,7 +47,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var before = LookupTableRegistry.TableCount;
 			var a = Acquire(Key);
 			var b = Acquire(Key);
-			var other = Acquire(new LookupTableKey(LookupTableKind.PointGradient, Key.Rows, Key.Columns));
+			var other = Acquire(new LookupTableKey(LookupTableKind.PointColored, Key.Rows, Key.Columns));
 
 			Assert.AreSame(a, b, "One table per key.");
 			Assert.AreNotSame(a, other, "Another kind is another table.");
@@ -69,7 +69,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		{
 			var before = LookupTableRegistry.TableCount;
 			var held = Acquire(Key);
-			var released = LookupTableRegistry.Acquire(new LookupTableKey(LookupTableKind.PointGradient, Key.Rows, Key.Columns));
+			var released = LookupTableRegistry.Acquire(new LookupTableKey(LookupTableKind.PointColored, Key.Rows, Key.Columns));
 			LookupTableRegistry.Release(released);
 
 			// What the last GPU mirror going does (no settle runs after it).

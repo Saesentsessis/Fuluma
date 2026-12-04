@@ -33,10 +33,9 @@ float FulumaPointLampPadding(float range2)
     return _FulumaPointLightModel.x * range2;
 }
 
-// Two-color gradient profiles: the drawn light's slice of the gradient table array (negative: none), set with the chord
-// slice. A piece then integrates two values (FULUMA_POINT_VALUE): the chord integral (x) and its Blend-weighted part (y).
+// Two-color gradient profiles: the drawn light's slice is in the colored table, and a piece integrates two values
+// (FULUMA_POINT_VALUE): the chord integral (x) and its Blend-weighted part (y).
 #if defined(_FULUMA_2COLOR_GRADIENT_PROFILE)
-static float s_FulumaPointGradientSlice;
 #define FULUMA_POINT_VALUE float2
 #else
 #define FULUMA_POINT_VALUE float
@@ -132,15 +131,11 @@ float2 FulumaSamplePointChordTable(FulumaPointRay ray, FulumaPointConstants cons
 }
 
 #if defined(_FULUMA_2COLOR_GRADIENT_PROFILE)
-// The chord table and the gradient table at the ray's t: the same coordinates, two fetches (xy: the chord table's two
-// sides, zw: the gradient table's). A light without a gradient slice reads 0 there.
+// The colored table at the ray's t: one fetch (xy: the chord table's two sides, zw: the Blend-weighted ones).
 float4 FulumaSamplePointTables(FulumaPointRay ray, FulumaPointConstants constants, float t)
 {
     float2 uv = float2(FulumaPointChordColumn(ray, constants, t), constants.tableRow);
-    float2 chord = SAMPLE_TEXTURE2D_ARRAY_LOD(_FulumaPointChordTable, sampler_FulumaPointChordTable, uv, constants.tableSlice, 0.0).rg;
-    float2 gradient = SAMPLE_TEXTURE2D_ARRAY_LOD(_FulumaPointGradientTable, sampler_FulumaPointChordTable, uv,
-        max(s_FulumaPointGradientSlice, 0.0), 0.0).rg;
-    return float4(chord, s_FulumaPointGradientSlice < 0.0 ? 0.0 : gradient);
+    return SAMPLE_TEXTURE2D_ARRAY_LOD(_FulumaPointColoredTable, sampler_FulumaPointColoredTable, uv, constants.tableSlice, 0.0);
 }
 #endif
 

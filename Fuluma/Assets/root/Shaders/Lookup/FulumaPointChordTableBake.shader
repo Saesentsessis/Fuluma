@@ -16,6 +16,9 @@ Shader "Hidden/Fuluma/PointChordTableBake"
         HLSLINCLUDE
         #pragma target 3.5
         #pragma vertex Vertex
+        // A colored table (LookupTableKind.PointColored, RGBA16F): the chord (RG) and the Blend-weighted integrals (BA);
+        // the segments target is then RG32F.
+        #pragma multi_compile_local _ FULUMA_BAKE_COLORED
         #include "FulumaPointChordTableIntegrand.hlsl"
 
         struct Varyings
@@ -40,10 +43,10 @@ Shader "Hidden/Fuluma/PointChordTableBake"
             HLSLPROGRAM
             #pragma fragment FragmentSegments
 
-            float FragmentSegments(Varyings input) : SV_Target
+            FULUMA_BAKE_VALUE FragmentSegments(Varyings input) : SV_Target
             {
                 uint2 texel = (uint2)input.positionCS.xy;
-                return texel.x == 0 ? 0.0 : FulumaBakeSegment(texel.y, texel.x);
+                return texel.x == 0 ? (FULUMA_BAKE_VALUE)0.0 : FulumaBakeSegment(texel.y, texel.x);
             }
             ENDHLSL
         }
@@ -54,8 +57,23 @@ Shader "Hidden/Fuluma/PointChordTableBake"
             HLSLPROGRAM
             #pragma fragment FragmentCumulative
 
-            Texture2D<float> _FulumaBakeSegments;
+            Texture2D<FULUMA_BAKE_VALUE> _FulumaBakeSegments;
 
+#if defined(FULUMA_BAKE_COLORED)
+            float4 FragmentCumulative(Varyings input) : SV_Target
+            {
+                uint2 texel = (uint2)input.positionCS.xy;
+                uint columns = (uint)_FulumaBakeSize.y;
+                float4 sums = 0.0;
+                for (uint column = 1; column < columns; column++)
+                {
+                    float2 segment = _FulumaBakeSegments.Load(int3(column, texel.y, 0));
+                    sums += column <= texel.x ? float4(segment.x, 0.0, segment.y, 0.0) : float4(0.0, segment.x, 0.0, segment.y);
+                }
+
+                return sums;
+            }
+#else
             float2 FragmentCumulative(Varyings input) : SV_Target
             {
                 uint2 texel = (uint2)input.positionCS.xy;
@@ -69,6 +87,7 @@ Shader "Hidden/Fuluma/PointChordTableBake"
 
                 return sums;
             }
+#endif
             ENDHLSL
         }
 
@@ -81,21 +100,36 @@ Shader "Hidden/Fuluma/PointChordTableBake"
             #pragma fragment FragmentResample
 
             Texture2D<float4> _FulumaBakeRaw;
+            Texture2D<float4> _FulumaBakeRawGradient;
             SamplerState sampler_linear_clamp;
 
-            float2 FragmentResample(Varyings input) : SV_Target
+            // A raw table resampled at this texel: (Q from -90 degrees, Q from +90 degrees).
+            float2 FulumaResampleRaw(Texture2D<float4> raw, float2 position)
             {
                 // Texel centers to texel centers: both tables span the same axes, first texel to last (inline sampler:
                 // bilinear, clamped, whatever the user's import settings).
-                float2 coordinate = (input.positionCS.xy - 0.5) / max(_FulumaBakeSize.yx - 1.0, 1.0);
+                float2 coordinate = (position - 0.5) / max(_FulumaBakeSize.yx - 1.0, 1.0);
                 float width, height;
-                _FulumaBakeRaw.GetDimensions(width, height);
+                raw.GetDimensions(width, height);
                 float2 size = float2(width, height);
                 float2 uv = (coordinate * (size - 1.0) + 0.5) / size;
-                float fromStart = _FulumaBakeRaw.SampleLevel(sampler_linear_clamp, uv, 0).r;
-                float total = _FulumaBakeRaw.SampleLevel(sampler_linear_clamp, float2((size.x - 0.5) / size.x, uv.y), 0).r;
+                float fromStart = raw.SampleLevel(sampler_linear_clamp, uv, 0).r;
+                float total = raw.SampleLevel(sampler_linear_clamp, float2((size.x - 0.5) / size.x, uv.y), 0).r;
                 return float2(fromStart, total - fromStart);
             }
+
+#if defined(FULUMA_BAKE_COLORED)
+            // A colored Raw Table profile: its raw table (RG) and its raw gradient table (BA).
+            float4 FragmentResample(Varyings input) : SV_Target
+            {
+                return float4(FulumaResampleRaw(_FulumaBakeRaw, input.positionCS.xy), FulumaResampleRaw(_FulumaBakeRawGradient, input.positionCS.xy));
+            }
+#else
+            float2 FragmentResample(Varyings input) : SV_Target
+            {
+                return FulumaResampleRaw(_FulumaBakeRaw, input.positionCS.xy);
+            }
+#endif
             ENDHLSL
         }
     }

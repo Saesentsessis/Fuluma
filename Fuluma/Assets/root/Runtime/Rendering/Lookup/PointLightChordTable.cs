@@ -191,14 +191,15 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 
 		/// <summary>
 		/// An empty table array of <paramref name="rows"/> rows (clamped) and <paramref name="slices"/> slices, one per light
-		/// profile: RG16F, bilinear, clamped, readable. The caller destroys it.
+		/// profile: RG16F (RGBA16F <paramref name="colored"/>: chord RG, Blend-weighted BA), bilinear, clamped, readable. The
+		/// caller destroys it.
 		/// </summary>
-		public static Texture2DArray CreateTextureArray(int rows, int slices)
+		public static Texture2DArray CreateTextureArray(int rows, int slices, bool colored = false)
 		{
 			rows = ClampRows(rows);
-			return new Texture2DArray(ColumnsFor(rows), rows, math.max(1, slices), TextureFormat.RGHalf, false, true)
+			return new Texture2DArray(ColumnsFor(rows), rows, math.max(1, slices), colored ? TextureFormat.RGBAHalf : TextureFormat.RGHalf, false, true)
 			{
-				name = "Fuluma Point Light Chord Table",
+				name = colored ? "Fuluma Point Light Colored Table" : "Fuluma Point Light Chord Table",
 				hideFlags = HideFlags.HideAndDontSave,
 				filterMode = FilterMode.Bilinear,
 				wrapMode = TextureWrapMode.Clamp

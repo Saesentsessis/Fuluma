@@ -1503,6 +1503,60 @@ Against mono in the same APK (B always ran second): -4.6% (11T), -2.2% (15C); th
 -> 2.3 / 0.53%, g 0.7 x^2 2.2 / 0.36% -> 4.4 / 0.64%, g 0.5 x 1.5 / 0.22% -> 2.7 / 0.41%. Next candidate: one RGBA16F
 table for colored profiles (one fetch per read, no accuracy loss).
 
+**One RGBA16F read, prototype (user, 2026-12-04; `FULUMA_PROTOTYPE_RGBA_TABLE`, `ColoredTablePrototype.cs`, the bake
+shader's PrototypeCombine pass):** an RGBA16F render texture array the chord table's size, indexed by chord slice, whose
+colored profiles' slices hold the chord table (RG) and the profile's gradient slice (BA), copied by immediate blits for
+240 frames after each binding (GPU bakes land in the graph after them; the measured frames have no copies). Colored
+point and spot variants read it once per table read (spot Accurate at every Simpson read again, no part-ends ratio).
+Pictures equal to the two-table build (mean abs pixel difference 0.00-0.11 of 255, as between two runs of one build);
+render tests pass with CPU baking (GPU baking: the one-render tests see the copy before the bake). A first try with a
+synthetic ramp (every row equal) measured point -8.1% on the 11T: data that compresses well flatters the fetch, so
+measure with real data. Phones (`Builds/Profiling/rgba_ab.sh`, 3 interleaved rounds, 1024 lights, thermal 0, GPU
+Mcycles; "two tables" = the shipped variants, spot with the gradient at part ends):
+
+| | 11T two tables -> RGBA | 15C two tables -> RGBA |
+|---|---|---|
+| Point colored (g 0.8, LODs) | 20.23 -> 18.94 (-6.4%) | 62.99 -> 58.22 (-7.6%) |
+| Point mono (same shader) | 16.45 / 16.46 | 51.65 / 51.76 |
+| Spot Accurate colored (iso) | 14.01 -> 13.47 (-3.9%) | 45.22 -> 43.66 (-3.4%) |
+| Spot mono (same shader) | 12.56 / 12.59 | 41.02 / 41.00 |
+
+Colored overhead over mono: point +23% -> +15% (11T), +22% -> +12.5% (15C); spot +11.5% -> +7% (11T), +10% -> +6.5% (15C),
+with the full Simpson accuracy back (the part-ends ratio no longer needed).
+
+### Colored table (user, 2026-12-04): `LookupTableKind.PointColored`
+
+The prototype paid on both phones, so the gradient table became an RGBA16F **colored table**: one slice per colored
+profile holding the chord integral's two sides (RG) and the Blend-weighted ones (BA), baked together, and no chord
+slice for that profile. The separate gradient table, the part-ends switch and the prototype are gone.
+
+- **Format support:** RGBA16F is core and filterable on OpenGL ES 3.0 / WebGL 2, like RG16F; rendering into it needs the
+  same half-float color-buffer extension before GLES 3.2; GLES 3.1 image stores take `rgba16f` (not `rg16f`). Where
+  documented (Mali Bifrost/Valhall, PowerVR) a 64-bit texel filters at half rate, the same filter work as two 32-bit
+  fetches; Adreno is undocumented (research 2026-12-04, `~/.claude/docs/mobile-texture-sampling.md`).
+- **Bakes:** compute kernel `BakeColored` (`#pragma kernel BakeColored FULUMA_BAKE_COLORED`: float2 sums, float4 store),
+  raster keyword `FULUMA_BAKE_COLORED` on the colored holder's material (segments target RG32F, cumulative and resample
+  passes float4), CPU: the two halves baked apart then interleaved (`PointLightColoredInterleaveJob`), raw tables: both
+  textures resampled. The curves texture has two rows per colored slice (the chord's radial weight, the composed Blend
+  weight, `PointLightChordSlice.SampleGradientCurve`). A colored slice is resampled only with both raw tables.
+- **Passes:** colored profiles request a colored slice only; the remap points them at it (point lights: the slice;
+  spot lights: a data row `ColoredRowOffset + slice`, the colored variant subtracting `_FulumaSpotProfileParams.z`).
+  The point pass draws while either table has a texture (with every light colored the chord table is empty; the
+  colored table then stands in for the chord binding, whose draws all skip).
+- **Phones** (`Builds/Profiling/rgba_ab.sh`, `VARIANTS="off real"`, 3 interleaved rounds, 1024 lights, thermal 0, GPU
+  Mcycles; pictures equal to the two-table build, mean abs pixel difference 0.000-0.003):
+
+| | 11T two tables -> colored | 15C two tables -> colored |
+|---|---|---|
+| Point colored (g 0.8, LODs) | 20.23 -> 18.94 (-6.4%) | 63.93 -> 58.43 (-8.6%) |
+| Spot Accurate colored (iso) | 13.94 -> 13.39 (-3.9%) | 44.90 -> 43.65 (-2.8%, 2 rounds) |
+| Mono (unchanged) | 16.45 / 16.42, 12.55 / 12.60 | 51.79 / 51.72, 41.09 / 41.11 |
+
+- **Measuring pitfall found here:** two phones measured at once on one adb server got contaminated logs (`logcat -c`
+  didn't clear, a run's stats were an earlier launch's). `android_run.sh` now keeps only the run's own launch and marks a
+  mismatch (`gpu_metric.sh` prints "bad"); run one phone at a time.
+- Adreno 618 (Poco X3, GPU ms): pending.
+
 ### Not done / open
 
 - Steps 3-4 of section 7 (spot tables, composite LUT).

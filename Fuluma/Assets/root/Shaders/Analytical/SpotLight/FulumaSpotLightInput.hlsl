@@ -55,8 +55,8 @@ CBUFFER_START(UnityPerMaterial)
     float4 _FulumaPhase;            // xyz, _FULUMA_PHASE_HG: (a, b, m) of the phase function, see FulumaSpotPhase; w: the
                                     // lamp's padding (source radius^2, 0 for a point lamp), FulumaMakeSpotSampleConstants
     float4 _FulumaSpotChordScale;   // FULUMA_SPOT_CHORD_TABLE: the chord table's addressing (PointLightChordTable.ShaderScale)
-    float4 _FulumaSpotProfileParams; // _FULUMA_SPOT_PROFILE: x: entries of the profile-to-slice remap, y: 1 / rows of the
-                                     // per-slice textures
+    float4 _FulumaSpotProfileParams; // _FULUMA_SPOT_PROFILE: x: entries of the profile-to-row remap, y: 1 / rows of the
+                                     // per-slice textures, z: the colored profiles' first row (their slice is row - z)
 CBUFFER_END
 
 // FULUMA_SPOT_CHORD_TABLE: the shared chord table array Q(h, phi) (LookupTableRegistry.cs, PointLightChordTable.cs); the
@@ -72,14 +72,15 @@ Texture2D<float> _FulumaSpotProfileSlices;
 // _FULUMA_SPOT_PROFILE: rows per chord table slice (a slice belongs to one profile; FulumaSpotLightRenderPass
 // .UploadProfileData), as many rows as the table has slices, five texels each (RGBA32F, loaded): the weighted Fast path's
 // radial proxy's eight coefficients in d / range and phase constants (a, b, m); then the core color with the gradient
-// slice (w, -1: none) and the edge color (linear; white for monochrome profiles).
+// and the edge color (linear; white for monochrome profiles).
 Texture2D<float4> _FulumaSpotProfileData;
 #define FULUMA_SPOT_PROFILE_CORE_TEXEL 3
 
 #if defined(_FULUMA_SPOT_PROFILE_2COLOR)
-// Two-color gradient profiles: the gradient table array (the chord integral with the profile's Blend weight inside it, one
-// slice per colored profile; the chord table's layout, sampled with its sampler).
-TEXTURE2D_ARRAY(_FulumaSpotGradientTable);
+// Two-color gradient profiles: the colored table array (LookupTableKind.PointColored, RGBA16F: the chord table's two sides in
+// RG, the integral with the profile's Blend weight inside it in BA; one slice per colored profile, the chord table's layout).
+TEXTURE2D_ARRAY(_FulumaSpotColoredTable);
+SAMPLER(sampler_FulumaSpotColoredTable);
 #endif
 
 // _FULUMA_SPOT_PROFILE: per slice a row of FULUMA_SPOT_ANGULAR_SAMPLES texels (RG16F, bilinear, clamped): R the angular
@@ -107,9 +108,9 @@ struct FulumaSpotLight
     float angleScale;   // 1 / (cosInner - cosOuter)
     float3 radiance;    // linear color * intensity * alpha * material intensity
     uint profile;       // index into the feature's Spot Light Profiles (0: unprofiled)
-    float slice;        // _FULUMA_SPOT_PROFILE: the profile's chord table slice (fragment stage; 0 elsewhere)
+    float slice;        // _FULUMA_SPOT_PROFILE: the profile's data row (fragment stage; 0 elsewhere): its chord table slice,
+                        // or for _FULUMA_SPOT_PROFILE_2COLOR _FulumaSpotProfileParams.z plus its colored table slice
     float3 gradientRadiance; // _FULUMA_SPOT_PROFILE_2COLOR: (edge - core) times the radiance (radiance is core times it)
-    float gradientSlice;     // _FULUMA_SPOT_PROFILE_2COLOR: the gradient table slice, -1: none
 };
 
 // Inverse of QuaternionUtils.PackPolar / ToPolarRotation (Runtime/Utils/QuaternionUtils.cs):
@@ -147,7 +148,6 @@ FulumaSpotLight FulumaDecodeSpotLight(FulumaPackedTransformData transform, Fulum
     light.profile = data.packedOuter >> 16;
     light.slice = 0.0;
     light.gradientRadiance = 0.0;
-    light.gradientSlice = -1.0;
     return light;
 }
 

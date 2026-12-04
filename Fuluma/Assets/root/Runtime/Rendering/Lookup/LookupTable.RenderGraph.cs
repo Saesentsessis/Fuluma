@@ -71,7 +71,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 							continue;
 
 						PointLightChordTableGpuBaker.BakeCompute(context.cmd, holder.Compute, pData.Table, pData.Curves, holder.Rows, slice,
-							description.Model, description.Source == LightProfileSource.Curve);
+							description.Model, description.Source == LightProfileSource.Curve, holder.Colored);
 						holder.MarkGpuBaked(slice);
 					}
 				});
@@ -80,7 +80,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 
 			var segments = renderGraph.CreateTexture(new TextureDesc(lookup.Table.width, lookup.Table.height)
 			{
-				colorFormat = PointLightChordTableGpuBaker.SegmentsFormat,
+				colorFormat = PointLightChordTableGpuBaker.SegmentsFormatFor(lookup.Colored),
 				filterMode = FilterMode.Point,
 				clearBuffer = false,
 				name = "Fuluma Point Light Chord Segments"
@@ -147,7 +147,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			{
 				var holder = pData.Holder;
 				PointLightChordTableGpuBaker.DrawResample(context.cmd, holder.RasterMaterial, holder.Properties, holder.Rows, pData.Slice,
-					holder.Slice(pData.Slice).RawTexture);
+					holder.Slice(pData.Slice).RawTexture, holder.Slice(pData.Slice).RawGradientTexture);
 				holder.MarkGpuBaked(pData.Slice);
 			});
 		}

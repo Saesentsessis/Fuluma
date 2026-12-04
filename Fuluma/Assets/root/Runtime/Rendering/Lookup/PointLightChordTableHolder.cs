@@ -57,6 +57,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 #endif
 
 		private readonly ComputeShader _compute;
+		private readonly bool _colored;
 		private readonly bool _kernelSupported;
 		private readonly Material _rasterMaterial;
 		private readonly MaterialPropertyBlock _properties = new();
@@ -103,14 +104,21 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		/// compute path.</param>
 		/// <param name="rasterShader">The full-screen triangle bake (<see cref="PointLightChordTableGpuBaker.ShaderName"/>);
 		/// null: no raster path.</param>
-		public PointLightChordTableHolder(ComputeShader compute, Shader rasterShader)
+		/// <param name="colored">A colored table (<see cref="LookupTableKind.PointColored"/>): RGBA16F, the chord and the
+		/// Blend-weighted integrals of each texel.</param>
+		public PointLightChordTableHolder(ComputeShader compute, Shader rasterShader, bool colored = false)
 		{
 			_flags = new NativeList<byte>(4, Allocator.Persistent);
 			_cpuBakes = new NativeList<CpuBake>(4, Allocator.Persistent);
 			_compute = compute;
-			_kernelSupported = PointLightChordTableGpuBaker.KernelSupported(compute);
+			_colored = colored;
+			_kernelSupported = PointLightChordTableGpuBaker.KernelSupported(compute, colored);
 			if (rasterShader != null && rasterShader.isSupported)
+			{
 				_rasterMaterial = new Material(rasterShader) { hideFlags = HideFlags.HideAndDontSave };
+				if (colored)
+					_rasterMaterial.EnableKeyword(PointLightChordTableGpuBaker.ColoredKeyword);
+			}
 		}
 
 		/// <summary>
@@ -164,6 +172,16 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 
 		public ComputeShader Compute => _compute;
 
+		/// <summary>
+		/// Whether the table is colored (RGBA16F: chord RG, Blend-weighted BA).
+		/// </summary>
+		public bool Colored => _colored;
+
+		/// <summary>
+		/// Rows of <see cref="Curves"/> per slice: the chord's radial profile, and in a colored table the Blend-weighted one.
+		/// </summary>
+		private int CurveRowsPerSlice => _colored ? 2 : 1;
+
 		public Material RasterMaterial => _rasterMaterial;
 
 		/// <summary>
@@ -201,8 +219,8 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		/// <summary>
 		/// The baking type that runs for <paramref name="requested"/> on a device with <paramref name="capabilities"/>
 		/// (<see cref="GpuCapabilities.Current"/> for this one), for a table of <paramref name="rows"/> rows: compute needs
-		/// compute shaders, its kernel on this API and RG16F random writes (as URP's own compute passes check), raster needs
-		/// renderable RG16F and R32F.
+		/// compute shaders, its kernel on this API and random writes to the table's format (RG16F, RGBA16F colored; as URP's
+		/// own compute passes check), raster needs the table's format and the segments' (R32F, RG32F colored) renderable.
 		/// </summary>
 		public LookupTableBaking Resolve(LookupTableBaking requested, int rows, in GpuCapabilities capabilities)
 		{
@@ -211,11 +229,11 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 
 			if (requested == LookupTableBaking.PreferGPUCompute && capabilities.SupportsComputeShaders && _kernelSupported
 			    && PointLightChordTable.ColumnsFor(rows) <= PointLightChordTableGpuBaker.MaxComputeColumns
-			    && SystemInfo.IsFormatSupported(GraphicsFormat.R16G16_SFloat, LoadStoreUsage))
+			    && SystemInfo.IsFormatSupported(PointLightChordTableGpuBaker.TableFormat(_colored), LoadStoreUsage))
 				return LookupTableBaking.PreferGPUCompute;
 
-			if (_rasterMaterial != null && SystemInfo.IsFormatSupported(GraphicsFormat.R16G16_SFloat, RenderUsage)
-			    && SystemInfo.IsFormatSupported(PointLightChordTableGpuBaker.SegmentsFormat, RenderUsage))
+			if (_rasterMaterial != null && SystemInfo.IsFormatSupported(PointLightChordTableGpuBaker.TableFormat(_colored), RenderUsage)
+			    && SystemInfo.IsFormatSupported(PointLightChordTableGpuBaker.SegmentsFormatFor(_colored), RenderUsage))
 				return LookupTableBaking.GPURaster;
 
 			return LookupTableBaking.CPU;
@@ -292,9 +310,9 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 				_baking = baking;
 				ResizeState(count);
 				_table = baking == LookupTableBaking.CPU
-					? CreateCpuTable(rows, count)
-					: PointLightChordTableGpuBaker.CreateTable(rows, count, randomWrite: baking == LookupTableBaking.PreferGPUCompute);
-				_curves = new Texture2D(LightProfile.CurveSamples, count, TextureFormat.RFloat, false, true)
+					? CreateCpuTable(rows, count, _colored)
+					: PointLightChordTableGpuBaker.CreateTable(rows, count, randomWrite: baking == LookupTableBaking.PreferGPUCompute, _colored);
+				_curves = new Texture2D(LightProfile.CurveSamples, count * CurveRowsPerSlice, TextureFormat.RFloat, false, true)
 				{
 					name = "Fuluma Point Light Profile Curves",
 					hideFlags = HideFlags.HideAndDontSave,
@@ -317,9 +335,9 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 				if (isUsed == false)
 					continue;
 
-				if (description.Source == LightProfileSource.Curve)
+				if (description.UsesCurves)
 				{
-					WriteCurve(slice, description);
+					WriteCurves(slice, description);
 					curvesChanged = true;
 				}
 
@@ -365,7 +383,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 				var array = (Texture2DArray)_table;
 
 				// Readable table: written in place. Otherwise each slice through a staging array, uploaded and copied on the GPU.
-				var staging = array.isReadable ? null : PointLightChordTable.CreateTextureArray(_rows, 1);
+				var staging = array.isReadable ? null : PointLightChordTable.CreateTextureArray(_rows, 1, _colored);
 				foreach (var cpuBake in _cpuBakes)
 				{
 					cpuBake.Bake.Complete();
@@ -478,7 +496,8 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 
 			if (oldTable is Texture2DArray oldArray && oldArray.isReadable && _table is Texture2DArray newArray && newArray.isReadable)
 			{
-				newArray.SetPixelData(oldArray.GetPixelData<half2>(0, source), 0, slice);
+				// Byte for byte (half2 or, colored, half4 texels).
+				newArray.SetPixelData(oldArray.GetPixelData<byte>(0, source), 0, slice);
 				copiedOnCpu = true;
 				return true;
 			}
@@ -490,9 +509,9 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		/// The CPU bake's table: without its CPU copy where slices are copied in on the GPU (an upload of its initial,
 		/// unbaked content drops it; every slice is baked before the first draw).
 		/// </summary>
-		private static Texture2DArray CreateCpuTable(int rows, int slices)
+		private static Texture2DArray CreateCpuTable(int rows, int slices, bool colored)
 		{
-			var array = PointLightChordTable.CreateTextureArray(rows, slices);
+			var array = PointLightChordTable.CreateTextureArray(rows, slices, colored);
 			if (CopiesSlicesOnGpu)
 				array.Apply(false, makeNoLongerReadable: true);
 
@@ -516,26 +535,69 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 
 			var description = _slices[slice];
 			var columns = PointLightChordTable.ColumnsFor(_rows);
-			var values = new NativeArray<half2>(_rows * columns, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
-
-			if (description.Source == LightProfileSource.RawTable && TryResampleOnCpu(description.Profile, description.RawTexture, values, columns))
+			var texels = _rows * columns;
+			if (_colored == false)
 			{
-				_cpuBakes.Add(new CpuBake { Slice = slice, Values = values });
+				var values = new NativeArray<half2>(texels, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+				if (description.Source == LightProfileSource.RawTable && TryResampleOnCpu(description.Profile, description.RawTexture, values, columns))
+				{
+					_cpuBakes.Add(new CpuBake { Slice = slice, Values = values });
+					return;
+				}
+
+				var bake = ScheduleIntegral(description, CurveRow(slice, gradient: false), values, columns);
+				_cpuBakes.Add(new CpuBake { Slice = slice, Values = values, Bake = bake });
 				return;
 			}
 
+			// Colored: both halves apart, then interleaved into the RGBA16F texels (two half2 each).
+			var coloredValues = new NativeArray<half2>(2 * texels, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+			var chord = new NativeArray<half2>(texels, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+			var gradient = new NativeArray<half2>(texels, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+			JobHandle halves;
+			if (description.Source == LightProfileSource.RawTable
+			    && TryResampleOnCpu(description.Profile, description.RawTexture, chord, columns)
+			    && TryResampleOnCpu(description.Profile, description.RawGradientTexture, gradient, columns))
+			{
+				halves = default;
+			}
+			else
+			{
+				// A Raw Table slice whose textures can't be read: both halves from the model (its Blend weight composed with
+				// the model's window).
+				var chordBake = ScheduleIntegral(description, description.Source == LightProfileSource.Curve ? CurveRow(slice, false) : -1, chord,
+					columns);
+				var gradientBake = ScheduleIntegral(description, CurveRow(slice, gradient: true), gradient, columns);
+				halves = JobHandle.CombineDependencies(chordBake, gradientBake);
+			}
+
+			var interleave = new PointLightColoredInterleaveJob { Chord = chord, Gradient = gradient, Values = coloredValues }
+				.ScheduleBatch(texels, 1024, halves);
+			interleave = JobHandle.CombineDependencies(chord.Dispose(interleave), gradient.Dispose(interleave));
+			_cpuBakes.Add(new CpuBake { Slice = slice, Values = coloredValues, Bake = interleave });
+		}
+
+		/// <summary>
+		/// Row of <see cref="Curves"/> holding slice <paramref name="slice"/>'s chord (or, colored, Blend-weighted) radial weight.
+		/// </summary>
+		private int CurveRow(int slice, bool gradient) => slice * CurveRowsPerSlice + (gradient ? 1 : 0);
+
+		/// <summary>
+		/// Schedules one integral of a slice into <paramref name="values"/>: the model's window, or the radial weight in row
+		/// <paramref name="curveRow"/> of <see cref="Curves"/> (-1: none; a non-colored slice reads its row only for a Curve
+		/// profile).
+		/// </summary>
+		private JobHandle ScheduleIntegral(in PointLightChordSlice description, int curveRow, NativeArray<half2> values, int columns)
+		{
 			NativeArray<float> curve = default;
-			if (description.Source == LightProfileSource.Curve)
+			if (curveRow >= 0 && (_colored || description.Source == LightProfileSource.Curve))
 			{
 				curve = new NativeArray<float>(LightProfile.CurveSamples, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
-				NativeArray<float>.Copy(_curves.GetPixelData<float>(0), slice * LightProfile.CurveSamples, curve, 0, LightProfile.CurveSamples);
+				NativeArray<float>.Copy(_curves.GetPixelData<float>(0), curveRow * LightProfile.CurveSamples, curve, 0, LightProfile.CurveSamples);
 			}
 
 			var bake = PointLightChordTable.ScheduleBake(_rows, columns, description.Model, values, curve);
-			if (curve.IsCreated)
-				bake = curve.Dispose(bake);
-
-			_cpuBakes.Add(new CpuBake { Slice = slice, Values = values, Bake = bake });
+			return curve.IsCreated ? curve.Dispose(bake) : bake;
 		}
 
 		/// <summary>
@@ -576,13 +638,25 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			return true;
 		}
 
-		private void WriteCurve(int slice, in PointLightChordSlice description)
+		/// <summary>
+		/// Slice <paramref name="slice"/>'s rows of <see cref="Curves"/>: a Curve profile's radial profile and, colored, the
+		/// composed Blend weight.
+		/// </summary>
+		private void WriteCurves(int slice, in PointLightChordSlice description)
 		{
 			Span<float> samples = stackalloc float[LightProfile.CurveSamples];
-			description.SampleCurve(samples);
 			var pixels = _curves.GetPixelData<float>(0);
-			for (var i = 0; i < samples.Length; i++)
-				pixels[slice * LightProfile.CurveSamples + i] = samples[i];
+			if (description.Source == LightProfileSource.Curve)
+			{
+				description.SampleCurve(samples);
+				samples.CopyTo(pixels.GetSubArray(CurveRow(slice, false) * LightProfile.CurveSamples, LightProfile.CurveSamples).AsSpan());
+			}
+
+			if (description.Colored)
+			{
+				description.SampleGradientCurve(samples);
+				samples.CopyTo(pixels.GetSubArray(CurveRow(slice, true) * LightProfile.CurveSamples, LightProfile.CurveSamples).AsSpan());
+			}
 		}
 
 		/// <summary>
@@ -633,7 +707,8 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		}
 
 		/// <summary>
-		/// A CPU bake in flight: the slice, its values, the jobs writing them (default for a resample already done).
+		/// A CPU bake in flight: the slice, its values (half2 per texel, two per texel colored), the jobs writing them
+		/// (default for a resample already done).
 		/// </summary>
 		private struct CpuBake
 		{
