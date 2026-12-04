@@ -22,6 +22,9 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 	/// every face corner and taking every face's arctangent.
 	/// </para>
 	/// </remarks>
+	// Performance-tuned on 2026-12-02 (per-band sincos, faces ranked by squared tangent;
+	// AuditChangeBenchmarks.Benchmark_SpotProxyShapes). Remove this comment with any change to the job: performance
+	// passes skip what carries it.
 	[BurstCompile(CompileSynchronously = true)]
 	internal unsafe struct SpotLightProxyLodJob : IJob
 	{

@@ -776,6 +776,17 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		}
 
 		/// <summary>
+		/// One frame with whatever the store holds now (the scene's own lights are not added), waiting for the GPU with a
+		/// 1-pixel readback: what a change costs the next frame (benchmarks).
+		/// </summary>
+		public void RenderFrameAndWait()
+		{
+			LightGpuMirror.ForgetFrameGuardsForTests();
+			_camera.Render();
+			SyncGpu();
+		}
+
+		/// <summary>
 		/// Adds the scene's lights, renders <paramref name="frames"/> frames in a row with them (each a frame for the lights),
 		/// calling <paramref name="beforeFrame"/> before each (the frame index and the lights' handles, spot lights first, in
 		/// the order added) and <paramref name="afterFrame"/> after it, then removes them: each frame's contribution, against

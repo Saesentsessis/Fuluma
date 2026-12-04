@@ -12,6 +12,8 @@ namespace Saesentsessis.Fuluma.Data
 	/// Direct calls from managed code (structs by <c>in</c>/<c>ref</c>/<c>out</c>). Without Burst (disabled in the Editor,
 	/// or a platform it doesn't support) the same methods run as C#, with the same results.
 	/// </remarks>
+	// Performance-tuned on 2026-11-24 (docs/dev/StoreOperationCost.md). Remove this comment with any change to the
+	// class: performance passes skip what carries it.
 	[BurstCompile]
 	internal static class PackingKernels
 	{

@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.0] - 2026-12-04
 
 ### Added
 
@@ -65,92 +65,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Scripting define `ENABLE_FULUMA_ROTATION_NORMALIZATION` (on by default; the first load in a project adds it to the
   active build target's defines, Tools > Saesentsessis > Fuluma > Normalize Rotations toggles it): the store normalizes
   every `Placement` rotation. Projects built or tested in batch mode declare it in their Player settings.
-
-### Changed
-
-- **The render feature's Inspector folds:** each settings group (Lights, Scattering, Fidelity, Memory, Spot Lights, Point
-  Lights, Lookup Table, Clip Boxes, Light Buffer) is a foldable header. Lights starts open and the others folded; each
-  header remembers its state per user, across features and projects.
-- **Culling is reused while nothing it reads changed:** a light pass skips its culling job and visible-light upload
-  for a camera whose position, rotation and projection are exactly those of the last camera it culled, while no light
-  or clip box changed (every store call counts, and stores with dynamic lights or boxes sync every frame) and its
-  culling settings are the same. A still camera over static lights costs almost no culling time.
-- **Near Plane Fade and Lamp Glare are material values, no longer shader keywords:** the spot shader's
-  `_FULUMA_NEAR_FADE` and `_FULUMA_POINT_LAMP` are gone (the point shader never had them). Off, the inside pass's fade
-  scale is huge, so the glow stays whole; the lamp's padding is a constant on the materials. The stripping group Lamp
-  Glare is gone.
-- **The build's stripping check covers every keyword group:** before a player build, a Custom selection that strips any
-  value a render feature draws with (a lookup table switch, a profile kind, a quality, the phase, a depth source...)
-  logs a warning naming the value, the group, the shader and the feature, as GPU buffer types already did; a selection
-  that strips a whole shader warns once. Excluded combinations that cover a feature's variants warn too, in both modes.
-- `LightStore.SetClipBoxes(light, boxes)` returns false, and changes nothing, for a list that names the same box twice
-  (with either role). A component's clip box slots still count a repeated box once (the first slot's role).
-- Shader keywords `_DEPTH_AS_INPUT_ATTACHMENT` and `_DEPTH_AS_INPUT_ATTACHMENT_MSAA` are renamed
-  `_FULUMA_DEPTH_INPUT_ATTACHMENT` and `_FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA`; the shader declares the depth input
-  attachment itself. Stripping settings saved with the old names still apply. Shader variant collections that list the
-  old names need updating.
-- The menu item GameObject > Light > Volumetric > Fake Light (Linked) is now **Fake Spot Light (Linked)** (next to
-  Fake Point Light (Linked)); the component's Add Component name stays Fake Light (Linked).
-- The fidelity flag `SpotLightLods` shows as **Spot Light LODs** in the Inspector (was "Spot Light Lods"), next to
-  **Point Light LODs**.
-- Spot light pixels without any glow (the ray misses the light's volume, or the scene hides it) are discarded
-  instead of blending zero. No visual change; GPU cost unchanged within measurement noise on desktop and Mali.
-- Requires `com.saesentsessis.unity-meshgen` 0.3.0 (was 0.2.0): its sphere meshes build the point light proxies.
-- The store's GPU copy holds every light type (spot lights, point lights, clip boxes). Spot lights draw, upload and
-  cost the same as before.
-- Spot lights with clip boxes compute the view ray's length once per pixel instead of twice (one `rsqrt` less on
-  perspective cameras); unclipped spot lights compile to the same code as before.
-- Renderer feature setters that recreate the passes (descriptors, shaders, buffer sizes, Scene Depth, the LOD flags,
-  the light buffer's settings, the store, the GPU buffer type) no longer rebuild them on the spot: the rebuild runs once
-  at the start of the next frame's rendering, so a script changing several such settings in a row pays for one
-  rebuild. Values are corrected at once, and reading state that depends on the passes (`ActiveGpuBufferType`) rebuilds
-  them first.
-
-### Fixed
-
-- **Players on Unity 6.6 and newer ignored scene depth** wherever the depth input attachment is used (full-resolution
-  drawing, Forward and Deferred, with or without MSAA; seen on Vulkan and D3D12): glow showed through walls and floors,
-  and hard seams appeared where light volumes met geometry. URP's build stripper removed the depth input attachment
-  shader variants, because Fuluma used URP's own keyword names, and players fell back to a variant without scene depth.
-  The Editor was not affected.
-- Light removal (`Remove`, `ClearSpotLights`, `Clear`) while a frame is being drawn: the light was
-  removed from the store at once, so the frame's culling results (light indices) and GPU copy pointed past the end or at
-  other lights: on OpenGL ES 3 (constant buffers) the record upload read past the light list, elsewhere later cameras
-  of that frame drew some lights with another's data or a dynamic light at another's position. Once the frame's upload
-  has read the store, a removal now waits for the next frame's upload (the handle is dead and the counts drop at once;
-  the light stays drawn until then, like an added light appears from the next frame).
-- `Placement` rotations that aren't unit length (built by hand, interpolated without normalizing, read from saved data)
-  turned the light's axis and culling sphere (and a clip box placed with one) the wrong way; they are normalized when
-  written to the store (see the define above).
-- Culling with off-centre projections (a VR eye, lens shift): the near-plane padding assumed a centred frustum, so a
-  light near the camera could stay in the outside pass while the near plane cut its proxy.
-- Static fake lights and clip boxes created from GameObject > Light > Volumetric stayed at the world origin until
-  re-registered; static ones now also follow Scene view, Inspector and undo moves in the Editor outside play mode.
-- Intensities above 65504 packed to an infinite half and made NaN pixels; they are clamped (NaN packs as dark).
-- Zero-range (or NaN-range) lights counted as visible: they cost an instance and drew nothing. Culling now skips them.
-- A spot light proxy descriptor with an empty LOD entry threw from the render pass instead of falling back to the
-  built-in LODs.
-- The renderer feature's setters kept values `Create` corrects (infinite intensity or fade distance, undefined enum
-  values, unknown fidelity bits); they now guard their input the same way.
-- Spot light proxy LODs with a 3-segment rim (like the last LOD of a new Spot Light Proxy Array Descriptor asset):
-  cones wider than about 176° (full angle) got a negative cap inflation, so the proxy turned inside out, and with an
-  orthographic camera such lights never switched to the inside pass, so their glow was cut where the near plane crossed
-  the proxy. The cap inflation is now bounded by each LOD's largest cap face angle (one more vertex shader
-  instruction), and orthographic cameras use each light's own inflation.
-- Spot light directions are packed to the nearest 16-bit step with a well-conditioned elevation: the axis was up to
-  0.03° off for lights pointing nearly straight up or down (ceiling lamps), and up to 0.006° elsewhere; now at most
-  0.0031° anywhere. The GPU layout and decoding are unchanged.
-- Light Buffer Timing Auto (Unity 6.2+): a depth prepass whose Prepass Layer Mask differs from the Opaque Layer Mask
-  (among the camera's layers) counted as a full prepass, so the buffer was drawn from a depth missing some opaques and
-  the glow showed through them. Auto now draws the buffer after the opaques in that case.
-- Light Buffer Timing Auto in the Editor with WebGL as the build target: URP turns depth priming off for every WebGL
-  build target, Editor included, while Fuluma checked the running platform and expected priming, so the buffer was
-  drawn from a depth URP never primed. Fuluma now uses URP's rule. WebGL players were not affected.
-
-## [Unreleased] - point light lookup table
-
-### Added
-
 - **Point light lookup table**: point lights draw through a pre-integrated chord table, two texture fetches per
   light and ray, whatever the phase, the falloff's window or the light's profile. It holds the phase and the window, so
   its accuracy doesn't depend on the anisotropy: within 1% of a brute-force integral where few phase samples are 20% or
@@ -289,6 +203,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The render feature's Inspector folds:** each settings group (Lights, Scattering, Fidelity, Memory, Spot Lights, Point
+  Lights, Lookup Table, Clip Boxes, Light Buffer) is a foldable header. Lights starts open and the others folded; each
+  header remembers its state per user, across features and projects.
+- **Culling is reused while nothing it reads changed:** a light pass skips its culling job and visible-light upload
+  for a camera whose position, rotation and projection are exactly those of the last camera it culled, while no light
+  or clip box changed (every store call counts, and stores with dynamic lights or boxes sync every frame) and its
+  culling settings are the same. A still camera over static lights costs almost no culling time.
+- **Near Plane Fade and Lamp Glare are material values, no longer shader keywords:** the spot shader's
+  `_FULUMA_NEAR_FADE` and `_FULUMA_POINT_LAMP` are gone (the point shader never had them). Off, the inside pass's fade
+  scale is huge, so the glow stays whole; the lamp's padding is a constant on the materials. The stripping group Lamp
+  Glare is gone.
+- **The build's stripping check covers every keyword group:** before a player build, a Custom selection that strips any
+  value a render feature draws with (a lookup table switch, a profile kind, a quality, the phase, a depth source...)
+  logs a warning naming the value, the group, the shader and the feature, as GPU buffer types already did; a selection
+  that strips a whole shader warns once. Excluded combinations that cover a feature's variants warn too, in both modes.
+- `LightStore.SetClipBoxes(light, boxes)` returns false, and changes nothing, for a list that names the same box twice
+  (with either role). A component's clip box slots still count a repeated box once (the first slot's role).
+- Shader keywords `_DEPTH_AS_INPUT_ATTACHMENT` and `_DEPTH_AS_INPUT_ATTACHMENT_MSAA` are renamed
+  `_FULUMA_DEPTH_INPUT_ATTACHMENT` and `_FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA`; the shader declares the depth input
+  attachment itself. Stripping settings saved with the old names still apply. Shader variant collections that list the
+  old names need updating.
+- The menu item GameObject > Light > Volumetric > Fake Light (Linked) is now **Fake Spot Light (Linked)** (next to
+  Fake Point Light (Linked)); the component's Add Component name stays Fake Light (Linked).
+- The fidelity flag `SpotLightLods` shows as **Spot Light LODs** in the Inspector (was "Spot Light Lods"), next to
+  **Point Light LODs**.
+- Spot light pixels without any glow (the ray misses the light's volume, or the scene hides it) are discarded
+  instead of blending zero. No visual change; GPU cost unchanged within measurement noise on desktop and Mali.
+- Requires `com.saesentsessis.unity-meshgen` 0.3.0 (was 0.2.0): its sphere meshes build the point light proxies.
+- The store's GPU copy holds every light type (spot lights, point lights, clip boxes). Spot lights draw, upload and
+  cost the same as before.
+- Spot lights with clip boxes compute the view ray's length once per pixel instead of twice (one `rsqrt` less on
+  perspective cameras); unclipped spot lights compile to the same code as before.
+- Renderer feature setters that recreate the passes (descriptors, shaders, buffer sizes, Scene Depth, the LOD flags,
+  the light buffer's settings, the store, the GPU buffer type) no longer rebuild them on the spot: the rebuild runs once
+  at the start of the next frame's rendering, so a script changing several such settings in a row pays for one
+  rebuild. Values are corrected at once, and reading state that depends on the passes (`ActiveGpuBufferType`) rebuilds
+  them first.
 - Shader keywords only one stage reads are declared for that stage (`multi_compile_local_fragment`): depth sources,
   the spot light model, wide cones, the spot inner table, the point lights' chord columns, the light buffer's
   checkerboard and depth texture. On Direct3D and Metal the vertex stage then compiles once for all of their values;
@@ -302,14 +253,71 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Proxy meshes (spot and point LODs) are generated straight into the mesh's own buffers (16-bit indices) and finished
   by Burst jobs, with no managed vertex or index arrays.
 - Fake light components follow their clip boxes through per-box user lists (no events): each box rents a segment of
-  one shared native `UnsafeSegmentAllocator<int>` (Collections.Specialized 0.3.1, now the minimum) holding its users' IDs, 4 B per
-  user and no allocation per box. The lifecycle and linked light registries add and remove in constant time.
+  one shared native `UnsafeSegmentAllocator<int>` (Collections.Specialized 0.3.1, now the minimum) holding its users' IDs,
+  4 B per user and no allocation per box. The lifecycle and linked light registries add and remove in constant time.
 - Enabling a fake light is ~35% cheaper (4000 lights in the Editor: 1.36 → 0.87 µs each without boxes, 1.76 → 1.09 µs
   with one): its clip box slots are checked once (they were read three times, through Unity's null check), a new light
   without boxes skips setting its (already empty) references, and the pools' add and remove run as Burst direct calls
   (`PoolKernels`).
 - The spot proxy cap fit maps each band once per probed angle and ranks faces without square roots or arctangents:
   built-in LODs build in 0.34 ms instead of 3.0 ms, with identical shapes.
+- **Spot light profile fits in Burst:** a spot light profile's angular mean (256 x 256 interpolations, refitted at every
+  Angular Profile edit and, for every spot light profile in use, when the passes are rebuilt) ran as plain C# on the
+  main thread, 4.8 ms per profile; now 0.046 ms (a Burst kernel, eight points at a time), with the same values.
+  `UsePointLightLods` and `PointLightDescriptor` changes cost 4.3 ms on the next frame instead of 8.7 and 3.8 ms plus
+  4.8 ms per spot light profile.
+- The class partition after culling (lights ordered by clip class and profile flag, so each class draws with its own
+  variant) computes each light's class once and copies the indices in order: 65536 point lights, a third profiled,
+  culling plus partition 0.32 ms instead of 0.81 ms with all lights in front (11 workers on a desktop CPU), 0.15 instead
+  of 0.32 ms with them all around.
+- Spot and point light culling read each LOD's proxy values with one load (they went through the stack on x64): spot
+  light culling with LODs about 4% faster on x64.
+- The Claude Code skill (`plugins/fuluma`, `fuluma-render-debug`) covers 0.4.0: point lights, light profiles (the
+  fidelity flags a feature saved before 0.4.0 keeps off), the lookup table, LOD quality, the new messages and stripping
+  groups, and what changing settings costs; it reads the package version first and keeps the notes for older versions.
+  Its YAML reference lists the clip box slots as they are saved (`box0`-`box3`, `role0`-`role3`).
+
+### Fixed
+
+- **Players on Unity 6.6 and newer ignored scene depth** wherever the depth input attachment is used (full-resolution
+  drawing, Forward and Deferred, with or without MSAA; seen on Vulkan and D3D12): glow showed through walls and floors,
+  and hard seams appeared where light volumes met geometry. URP's build stripper removed the depth input attachment
+  shader variants, because Fuluma used URP's own keyword names, and players fell back to a variant without scene depth.
+  The Editor was not affected.
+- Light removal (`Remove`, `ClearSpotLights`, `Clear`) while a frame is being drawn: the light was
+  removed from the store at once, so the frame's culling results (light indices) and GPU copy pointed past the end or at
+  other lights: on OpenGL ES 3 (constant buffers) the record upload read past the light list, elsewhere later cameras
+  of that frame drew some lights with another's data or a dynamic light at another's position. Once the frame's upload
+  has read the store, a removal now waits for the next frame's upload (the handle is dead and the counts drop at once;
+  the light stays drawn until then, like an added light appears from the next frame).
+- `Placement` rotations that aren't unit length (built by hand, interpolated without normalizing, read from saved data)
+  turned the light's axis and culling sphere (and a clip box placed with one) the wrong way; they are normalized when
+  written to the store (see the define above).
+- Culling with off-centre projections (a VR eye, lens shift): the near-plane padding assumed a centred frustum, so a
+  light near the camera could stay in the outside pass while the near plane cut its proxy.
+- Static fake lights and clip boxes created from GameObject > Light > Volumetric stayed at the world origin until
+  re-registered; static ones now also follow Scene view, Inspector and undo moves in the Editor outside play mode.
+- Intensities above 65504 packed to an infinite half and made NaN pixels; they are clamped (NaN packs as dark).
+- Zero-range (or NaN-range) lights counted as visible: they cost an instance and drew nothing. Culling now skips them.
+- A spot light proxy descriptor with an empty LOD entry threw from the render pass instead of falling back to the
+  built-in LODs.
+- Values set from code on the render feature weren't checked: an infinite intensity or fade distance, an undefined
+  enum value or an unknown fidelity bit was kept until the feature was next created. The setters now clamp or drop
+  them as creating the feature does.
+- Spot light proxy LODs with a 3-segment rim (like the last LOD of a new Spot Light Proxy Array Descriptor asset):
+  cones wider than about 176° (full angle) got a negative cap inflation, so the proxy turned inside out, and with an
+  orthographic camera such lights never switched to the inside pass, so their glow was cut where the near plane crossed
+  the proxy. The cap inflation is now bounded by each LOD's largest cap face angle (one more vertex shader
+  instruction), and orthographic cameras use each light's own inflation.
+- Spot light directions are packed to the nearest 16-bit step with a well-conditioned elevation: the axis was up to
+  0.03° off for lights pointing nearly straight up or down (ceiling lamps), and up to 0.006° elsewhere; now at most
+  0.0031° anywhere. The GPU layout and decoding are unchanged.
+- Light Buffer Timing Auto (Unity 6.2+): a depth prepass whose Prepass Layer Mask differs from the Opaque Layer Mask
+  (among the camera's layers) counted as a full prepass, so the buffer was drawn from a depth missing some opaques and
+  the glow showed through them. Auto now draws the buffer after the opaques in that case.
+- Light Buffer Timing Auto in the Editor with WebGL as the build target: URP turns depth priming off for every WebGL
+  build target, Editor included, while Fuluma checked the running platform and expected priming, so the buffer was
+  drawn from a depth URP never primed. Fuluma now uses URP's rule. WebGL players were not affected.
 
 ## [0.3.1] - 2026-12-01
 
@@ -454,7 +462,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   support compute shaders and structured buffers in vertex shaders: verified on Direct3D 11 and 12 and on Vulkan
   (Mali-G52, Mali-G77); OpenGL ES 3.x isn't supported yet (Mali's drivers have no vertex-stage structured buffers).
 
-[Unreleased]: https://github.com/Saesentsessis/Fuluma/compare/0.3.1...HEAD
+[0.4.0]: https://github.com/Saesentsessis/Fuluma/releases/tag/0.4.0
 [0.3.1]: https://github.com/Saesentsessis/Fuluma/releases/tag/0.3.1
 [0.3.0]: https://github.com/Saesentsessis/Fuluma/releases/tag/0.3.0
 [0.2.0]: https://github.com/Saesentsessis/Fuluma/releases/tag/0.2.0

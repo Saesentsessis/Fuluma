@@ -1,5 +1,7 @@
 using System;
+using System.Runtime.CompilerServices;
 using Saesentsessis.Fuluma.Rendering.URP;
+using Unity.Burst;
 using Unity.Mathematics;
 using UnityEngine;
 
@@ -17,6 +19,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 	/// Least squares in double precision over even samples, run only when a profile or the falloff changes. The archived
 	/// estimators also fitted P itself as a polynomial (Assets/Archive/SpotLightProfileEstimators).
 	/// </remarks>
+	[BurstCompile]
 	internal static class SpotLightProfileFit
 	{
 		/// <summary>
@@ -70,33 +73,144 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		/// u = i / (n - 1), so every x >= 0 fits (u = 1: x infinite, M = P(1)). <paramref name="profile"/>: P at
 		/// <see cref="SampleAngular"/>'s points.
 		/// </summary>
-		public static void SampleAngularMean(ReadOnlySpan<float> profile, Span<float> destination)
+		/// <remarks>
+		/// 256 x 256 interpolations, through Burst (<see cref="SampleAngularMeanKernel"/>): as plain C# they took ~4.8 ms on
+		/// the main thread per profile, paid at every angular profile edit and by every new spot pass.
+		/// </remarks>
+		public static unsafe void SampleAngularMean(ReadOnlySpan<float> profile, Span<float> destination)
 		{
-			const int steps = 256;
-			var last = destination.Length - 1;
-			var profileLast = profile.Length - 1;
-			for (var i = 0; i <= last; i++)
+			if (profile.IsEmpty || destination.IsEmpty)
+				return;
+
+			fixed (float* profilePointer = profile)
+			fixed (float* destinationPointer = destination)
+				SampleAngularMeanKernel(profilePointer, profile.Length, destinationPointer, destination.Length);
+		}
+
+		/// <summary>
+		/// <see cref="SampleAngularMean"/>'s loop, Burst-compiled (a direct call from managed code; without Burst the same
+		/// method runs as C#). Eight points at a time, as two <c>float4</c>s: each lane sums its steps in the scalar loop's
+		/// order with the scalar loop's operations, so every value is the scalar loop's, while the eight independent sums
+		/// let the table loads and additions of different points overlap (a single sum is one long chain of dependent adds).
+		/// </summary>
+		/// <remarks>
+		/// The profile is read as pairs (P[k], P[k + 1] - P[k]): one 8-byte load per lane and step instead of two, and the
+		/// interpolation <c>P[k] + t (P[k + 1] - P[k])</c> is <c>math.lerp</c>'s with the same difference. Indices go
+		/// through <c>uint</c>, so they need no sign extension to address the table. Leading steps where every lane clamps
+		/// add P[last] without reading the table (most steps of the points with x > 1). 0.046 ms per profile on an
+		/// i5-11400F (the scalar Burst loop 0.20 ms, plain C# 4.8 ms), the same values bit for bit as the scalar loop.
+		/// </remarks>
+		// Performance-tuned on 2026-12-04, against its generated assembly (docs/dev/CullingAssembly.md, "Spot light
+		// profile mean"). Remove this comment with any change to the kernel: performance passes skip what carries it.
+		[BurstCompile(CompileSynchronously = true)]
+		public static unsafe void SampleAngularMeanKernel(float* profile, int profileLength, float* destination, int length)
+		{
+			const int width = 8;
+			var last = length - 1;
+			if (last < 0)
+				return;
+
+			var profileLast = profileLength - 1;
+			var scale = (float)profileLast;
+			destination[last] = profile[profileLast];
+			if (last == 0)
+				return;
+
+			// P[k] and the step to P[min(k + 1, last)] (0 at the last sample, as the scalar loop's high index clamps there).
+			var pairs = stackalloc float2[profileLength];
+			for (var k = 0; k < profileLast; k++)
+				pairs[k] = new float2(profile[k], profile[k + 1] - profile[k]);
+
+			pairs[profileLast] = new float2(profile[profileLast], 0f);
+
+			var lanes = new int4(0, 1, 2, 3);
+			var results = stackalloc float[width];
+			for (var first = 0; first < last; first += width)
 			{
-				if (i == last)
+				// u = i / last, x = u / (1 - u); lanes past the last point get x = +inf or x < 0 (no NaN) and are not stored.
+				var u0 = (float4)(first + lanes) / last;
+				var u1 = (float4)(first + 4 + lanes) / last;
+				var x0 = u0 / (1f - u0);
+				var x1 = u1 / (1f - u1);
+				var sum0 = float4.zero;
+				var sum1 = float4.zero;
+
+				// Leading steps where every lane clamps (x a >= 1 from the smallest x of the half): the full step would add
+				// exactly P[last] (t = 0, difference 0), so these add it without reading the table, in the same order.
+				var clamped0 = ClampedSteps(x0.x);
+				var clamped1 = math.max(clamped0, ClampedSteps(x1.x));
+				var step = 0;
+				for (; step < clamped0; step++)
 				{
-					destination[i] = profile[profileLast];
-					continue;
+					sum0 += profile[profileLast];
+					sum1 += profile[profileLast];
 				}
 
-				var u = (float)i / last;
-				var x = u / (1f - u);
-				var sum = 0f;
-				for (var step = 0; step < steps; step++)
+				for (; step < clamped1; step++)
 				{
-					var w = (step + 0.5f) / steps;
-					var argument = math.saturate(x * (1f - w * w)) * profileLast;
-					var low = (int)argument;
-					var high = math.min(low + 1, profileLast);
-					sum += math.lerp(profile[low], profile[high], argument - low);
+					Accumulate(ref sum0, x0, StepFactor(step), scale, pairs);
+					sum1 += profile[profileLast];
 				}
 
-				destination[i] = sum / steps;
+				for (; step < MeanSteps; step++)
+				{
+					var a = StepFactor(step);
+					Accumulate(ref sum0, x0, a, scale, pairs);
+					Accumulate(ref sum1, x1, a, scale, pairs);
+				}
+
+				*(float4*)results = sum0 / MeanSteps;
+				*(float4*)(results + 4) = sum1 / MeanSteps;
+				var count = math.min(width, last - first);
+				for (var k = 0; k < count; k++)
+					destination[first + k] = results[k];
 			}
+		}
+
+		/// <summary>
+		/// Steps of <see cref="SampleAngularMeanKernel"/>'s mean.
+		/// </summary>
+		private const int MeanSteps = 256;
+
+		/// <summary>
+		/// <c>1 - w^2</c> at a step's midpoint <c>w</c>, as the scalar loop computes it.
+		/// </summary>
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		private static float StepFactor(int step)
+		{
+			var w = (step + 0.5f) / MeanSteps;
+			return 1f - w * w;
+		}
+
+		/// <summary>
+		/// How many leading steps clamp the profile's argument to 1 for <paramref name="x"/> (<c>x (1 - w^2) >= 1</c>; the
+		/// factor shrinks with every step, so they come first).
+		/// </summary>
+		private static int ClampedSteps(float x)
+		{
+			var step = 0;
+			while (step < MeanSteps && x * StepFactor(step) >= 1f)
+				step++;
+
+			return step;
+		}
+
+		/// <summary>
+		/// One step of the mean for four points: <c>P(saturate(x a))</c> from the pair table (P[k] + t (P[k + 1] - P[k])).
+		/// </summary>
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		private static unsafe void Accumulate(ref float4 sum, float4 x, float a, float scale, float2* pairs)
+		{
+			var argument = math.saturate(x * a) * scale;
+			var low = (int4)argument;
+			var index = math.asuint(low);
+			var p0 = pairs[index.x];
+			var p1 = pairs[index.y];
+			var p2 = pairs[index.z];
+			var p3 = pairs[index.w];
+			var below = new float4(p0.x, p1.x, p2.x, p3.x);
+			var delta = new float4(p0.y, p1.y, p2.y, p3.y);
+			sum += below + (argument - (float4)low) * delta;
 		}
 
 		/// <summary>

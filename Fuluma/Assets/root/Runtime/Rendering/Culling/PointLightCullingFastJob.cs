@@ -13,6 +13,9 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 	/// registers. Writes bucket 0 (inside), bucket 1 (outside, LOD0) and, when the camera splits them off, bucket 2 (large
 	/// outside lights), with the same region layout.
 	/// </summary>
+	// Performance-tuned on 2026-12-04, against its generated assembly (docs/dev/CullingAssembly.md, "Burst review,
+	// December 2026"). Remove this comment with any change to the job: performance passes skip what carries it.
+	// The job includes PointLightCullingMath and PointLightCullingCamera: a change there removes this comment too.
 	// CompileSynchronously: the editor otherwise runs the managed version until Burst is ready (skews tests and timings).
 	[BurstCompile(FloatMode = FloatMode.Fast, CompileSynchronously = true)]
 	internal unsafe struct PointLightCullingFastJob : IJobParallelForBatch

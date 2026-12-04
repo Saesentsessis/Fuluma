@@ -53,5 +53,23 @@ Limits and pitfalls:
     | Dev | Haiku | 4/5, then 5/5 twice | 4/5 |
 
     Every baseline found every planted cause. The skills' gain is asking before changing anything (no baseline asked) and, in the Android case, ruling out the GPU and graphics API from the logcat. The new OpenGL ES case doesn't discriminate on the diagnosis (the build log's buffer-type warning names the cause), but it checks that the skill leads to the right fix: every run kept the constant-buffer variants, none offered Prefer Structured. Haiku with the dev skill ended on verification steps instead of asking; after the Report section was made explicit (end with the question, also for "what do I need to change"), both reruns asked. With the skill a run costs about 17-33k more tokens.
+  - Round 4 (2026-12-04, after the user skill was rewritten for 0.4.0): user skill on all 10 cases, including the new
+    `profiles-off-after-upgrade`, **Sonnet only, at low effort** (subagents with `effort: low`; the Haiku wave was
+    dropped to save usage limits). Each run read a scratch copy of the package (0.4.0, or 0.3.1 for
+    `build-glare-from-custom-stripping`, whose Lamp Glare keyword group exists only up to 0.3.x), so no run could read
+    this repository's docs or evals. Each subagent got a one-line prompt pointing at its `task.md` (the round 3 prompt
+    text, per run).
+
+    | Skill | Model | With skill | Without |
+    |---|---|---|---|
+    | User | Sonnet (low effort) | 49/49 | 36/49 |
+
+    Again every baseline found every planted cause, the new case included (from the package CHANGELOG). The skill's gain:
+    asking before changing anything (9 of 10 baselines didn't), using the logcat to rule out the GPU (Android case), and
+    the right event value (the sky baseline proposed 350, which is Before Rendering Skybox and would not fix it). With
+    the skill, runs read the package version first and named a pre-0.4.0 `fidelityFeatures` (65543) as a side finding,
+    each time marked unrelated. Cost: about +15k tokens and +4 s per run. Haiku remains unmeasured for 0.4.0.
+- The aggregation script expects `eval-<n>/<config>/run-1/grading.json`; with the flat `<case>/<config>/` layout,
+  stage a copy in that shape (`_bench/`) and aggregate that.
 - **Cases go stale with the code.** Check each case's expected answer against the repository before rerunning: round 3 found `new-keyword-breaks-schema-test` still expecting 1440 → 2880 spot light variants, which the GPU buffer type group had made 4320 → 8640.
 - When the skill changes, rerun the affected cases on both models. Compare them with the previous iteration in the viewer. Add a case for every real misdiagnosis that turns up.

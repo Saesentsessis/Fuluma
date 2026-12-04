@@ -14,6 +14,8 @@ namespace Saesentsessis.Fuluma.Core.Pools
 	/// <remarks>
 	/// Flags come back as <c>int</c>: a Burst direct call marshals only blittable types, and <c>bool</c> isn't one.
 	/// </remarks>
+	// Performance-tuned on 2026-12-02 (the pools' add and remove as Burst direct calls; EnableDisableBenchmarks). Remove this
+	// comment with any change to the class: performance passes skip what carries it.
 	[BurstCompile]
 	internal static class PoolKernels
 	{

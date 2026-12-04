@@ -16,7 +16,7 @@ namespace Saesentsessis.Fuluma.Installer
     public static partial class Installer
     {
         public const string PackageId = "com.saesentsessis.fuluma";
-        public const string Version = "0.3.1";
+        public const string Version = "0.4.0";
 
         static Installer()
         {

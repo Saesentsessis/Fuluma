@@ -20,10 +20,15 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 	/// with nothing of the flagged path.
 	/// </summary>
 	/// <remarks>
-	/// One job per bucket of the pool, after its culling job: an in-place counting sort of the region's indices by
-	/// <see cref="LightClasses.Key"/>, the counts per class written to <see cref="ClassCounts"/>. Burst compiles one
-	/// job per light type (<typeparamref name="TLight"/>).
+	/// One job per bucket of the pool, after its culling job: a stable counting sort of the region's indices by
+	/// <see cref="LightClasses.Key"/> (each key computed once into a byte per light, then every index copied to its
+	/// class's range), the counts per class written to <see cref="ClassCounts"/>. Burst compiles one job per light type
+	/// (<typeparamref name="TLight"/>). It replaced an in-place (American flag) sort that computed every key twice and
+	/// swapped in scattered order: 65536 point lights, a third of them profiled, 15 ns per visible light on an
+	/// i5-11400F.
 	/// </remarks>
+	// Performance-tuned on 2026-12-04 (docs/dev/CullingAssembly.md, "Class partition"). Remove this comment with any
+	// change to the job: performance passes skip what carries it.
 	[BurstCompile(FloatMode = FloatMode.Fast, CompileSynchronously = true)]
 	internal unsafe struct LightClassJob<TLight> : IJobParallelFor where TLight : unmanaged, IProfiledLightData
 	{
@@ -63,69 +68,71 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 
 		public int SlotStart;
 
-		private int KeyOf(uint light)
-		{
-			var clipClass = ByClipClass ? ClipClasses.Of(References[(int)light]) : DefaultClipClass;
-			var flag = 0;
-			if (ByProfile)
-			{
-				var profile = Lights[(int)light].Profile;
-				flag = profile < ProfileFlags.Length ? math.min(ProfileFlags[profile], LightClasses.FlagCount - 1) : 0;
-			}
-
-			return LightClasses.Key(clipClass, flag);
-		}
-
 		public void Execute(int bucket)
 		{
 			var slot = SlotStart + bucket;
 			var start = RegionStarts[slot];
 			var count = Counters[slot];
 
-			// In-place counting sort (American flag sort): count the classes, give each its range, then swap every light into
-			// its class's range (once every class but the last holds only its own lights, the last does too).
 			const int classCount = LightClasses.Count;
 			var counts = stackalloc int[classCount];
 			var next = stackalloc int[classCount];
-			var end = stackalloc int[classCount];
-
 			for (var key = 0; key < classCount; key++)
 				counts[key] = 0;
 
-			for (var i = start; i < start + count; i++)
-				counts[KeyOf(Indices[i])]++;
-
-			var offset = start;
-			for (var key = 0; key < classCount; key++)
-			{
-				next[key] = offset;
-				offset += counts[key];
-				end[key] = offset;
-			}
-
-			for (var key = 0; key < classCount - 1; key++)
-			{
-				while (next[key] < end[key])
-				{
-					var index = Indices[next[key]];
-					var target = KeyOf(index);
-
-					if (target == key)
-					{
-						next[key]++;
-						continue;
-					}
-
-					Indices[next[key]] = Indices[next[target]];
-					Indices[next[target]++] = index;
-				}
-			}
+			if (count > 0)
+				Sort((uint*)Indices.GetUnsafePtr() + start, count, counts, next);
 
 			var result = default(LightClassCounts);
 			for (var key = 0; key < classCount; key++)
 				result[key] = counts[key];
 
 			ClassCounts[slot] = result;
+		}
+
+		/// <summary>
+		/// Counts the classes of <paramref name="count"/> indices (keys kept as bytes), then copies every index to its class's
+		/// range in the order they came.
+		/// </summary>
+		private void Sort(uint* indices, int count, int* counts, int* next)
+		{
+			var keys = (byte*)UnsafeUtility.Malloc(count, 1, Allocator.Temp);
+			var original = (uint*)UnsafeUtility.Malloc(count * sizeof(uint), 4, Allocator.Temp);
+			UnsafeUtility.MemCpy(original, indices, count * sizeof(uint));
+
+			var references = ByClipClass ? (PackedClipBoxReferences*)References.GetUnsafeReadOnlyPtr() : null;
+			var lights = ByProfile ? (TLight*)Lights.GetUnsafeReadOnlyPtr() : null;
+			var flags = ByProfile ? (byte*)ProfileFlags.GetUnsafeReadOnlyPtr() : null;
+			var flagCount = ByProfile ? ProfileFlags.Length : 0;
+
+			for (var i = 0; i < count; i++)
+			{
+				var light = original[i];
+				var clipClass = references != null ? ClipClasses.Of(references[light]) : DefaultClipClass;
+				var flag = 0;
+				if (lights != null)
+				{
+					var profile = lights[light].Profile;
+					flag = profile < flagCount ? math.min(flags[profile], LightClasses.FlagCount - 1) : 0;
+				}
+
+				var key = LightClasses.Key(clipClass, flag);
+				keys[i] = (byte)key;
+				counts[key]++;
+			}
+
+			var offset = 0;
+			for (var key = 0; key < LightClasses.Count; key++)
+			{
+				next[key] = offset;
+				offset += counts[key];
+			}
+
+			for (var i = 0; i < count; i++)
+				indices[next[keys[i]]++] = original[i];
+
+			UnsafeUtility.Free(keys, Allocator.Temp);
+			UnsafeUtility.Free(original, Allocator.Temp);
 		}
 	}
 }

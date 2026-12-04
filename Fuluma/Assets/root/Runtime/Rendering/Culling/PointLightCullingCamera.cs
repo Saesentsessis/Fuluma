@@ -10,7 +10,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 	/// the screen sizes that pick its proxy LOD. The point light counterpart of <see cref="SpotLightCullingCamera"/>: the
 	/// same frustum, padding and LOD thresholds, but one inflation per LOD instead of the spot proxy's shapes.
 	/// </summary>
-	internal struct PointLightCullingCamera
+	internal unsafe struct PointLightCullingCamera
 	{
 		/// <summary>
 		/// Most LODs <see cref="LodThresholdsA"/> and <see cref="LodThresholdsB"/> can tell apart (7 thresholds).
@@ -137,14 +137,15 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		public int LargeBucketOffset;
 
 		/// <summary>
-		/// Per LOD (0..3, 4..7): how far its proxy reaches beyond the light's range (proxy radius = range × inflation).
+		/// Per LOD: how far its proxy reaches beyond the light's range (proxy radius = range × inflation). A fixed array,
+		/// so a LOD's value is one load (two float4s picked by lane went through the stack on x64).
 		/// </summary>
-		public float4 LodInflationA, LodInflationB;
+		public fixed float LodInflations[MaxLodCount];
 
 		/// <summary>
 		/// Inflation of LOD <paramref name="lod"/>.
 		/// </summary>
-		public readonly float Inflation(int lod) => math.select(LodInflationB[lod & 3], LodInflationA[lod & 3], lod < 4);
+		public readonly float Inflation(int lod) => LodInflations[lod];
 
 		private void SetLargeThreshold(float screenSize, float halfHeightScale)
 		{
@@ -162,8 +163,8 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			for (var lod = 0; lod < MaxLodCount; lod++)
 				lanes[lod] = inflations[math.min(lod, inflations.Length - 1)];
 
-			LodInflationA = new float4(lanes[0], lanes[1], lanes[2], lanes[3]);
-			LodInflationB = new float4(lanes[4], lanes[5], lanes[6], lanes[7]);
+			for (var lod = 0; lod < MaxLodCount; lod++)
+				LodInflations[lod] = lanes[lod];
 		}
 
 		private void SetLodThresholds(ReadOnlySpan<float> screenSizes, float halfHeightScale)

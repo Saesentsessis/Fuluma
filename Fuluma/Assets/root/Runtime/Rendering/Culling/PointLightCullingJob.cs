@@ -19,6 +19,9 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 	/// selection. Each batch collects its indices locally and reserves room in a region with one atomic add
 	/// (<see cref="SpotLightCullingMath.Append"/>). Reads only the bounding spheres: 16 B per light.
 	/// </remarks>
+	// Performance-tuned on 2026-12-04, against its generated assembly (docs/dev/CullingAssembly.md, "Burst review,
+	// December 2026"). Remove this comment with any change to the job: performance passes skip what carries it.
+	// The job includes PointLightCullingMath and PointLightCullingCamera: a change there removes this comment too.
 	// CompileSynchronously: the editor otherwise runs the managed version until Burst is ready (skews tests and timings).
 	[BurstCompile(FloatMode = FloatMode.Fast, CompileSynchronously = true)]
 	internal unsafe struct PointLightCullingJob : IJobParallelForBatch

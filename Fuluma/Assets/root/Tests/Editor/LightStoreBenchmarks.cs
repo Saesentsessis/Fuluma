@@ -5,6 +5,7 @@ using System.Text;
 using NUnit.Framework;
 using Saesentsessis.Fuluma.Core;
 using Saesentsessis.Fuluma.Data;
+using Saesentsessis.Fuluma.Rendering.Lookup;
 using Saesentsessis.Fuluma.Tests.Editor.Utils;
 using Saesentsessis.Rendering.Buffers;
 using Unity.Collections;
@@ -61,6 +62,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		private ClipBoxHandle[] _boxes;
 		private Placement[] _placements;
 		private int[] _order;
+		private LightProfile[] _profiles;
 
 		[SetUp]
 		public void SetUp()
@@ -91,6 +93,13 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 			_lights = new LightHandle[Count];
 			_boxes = new ClipBoxHandle[Count];
+			_profiles = new LightProfile[Count];
+			for (var i = 0; i < Count; i++)
+			{
+				_profiles[i] = Track(ScriptableObject.CreateInstance<LightProfile>());
+				_profiles[i].hideFlags = HideFlags.HideAndDontSave;
+			}
+
 			_results.Clear();
 		}
 
@@ -167,6 +176,97 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Run("Remove (clip box, referenced by a light: queued)", StoreWithReferencedBoxes,
 				i => _store.Remove(_boxes[_order[i]]));
 			RunReferenceFlush();
+
+			TestContext.WriteLine(Table());
+		}
+
+		/// <summary>
+		/// The store calls added after 0.3.1: point lights (add, set, move, remove, clear, clip boxes) and light profiles
+		/// (set, batched set, replace, read), printed as one table. Removals and profile changes made after the frame's upload
+		/// are queued: timed both ways, with the queue's flush at the next upload.
+		/// </summary>
+		[Test]
+		public void Benchmark_PointLightAndProfileOperations()
+		{
+			var light = PointLightData.Default;
+			var changed = PointLightData.Default;
+			changed.Range = 7f;
+			var references = new ClipBoxReference[4];
+			var first = _profiles[0];
+			var second = _profiles[1];
+
+			// ---------- Static point lights ----------
+			Run("AddPointLight (static, empty store)", FreshStore,
+				i => _lights[i] = _store.AddPointLight(_placements[i].Position, light));
+			Run("SetPointLight (static)", () => StoreWithPointLights(dynamic: false),
+				i => _store.SetPointLight(_lights[i], changed));
+			Run("SetPointLightPosition", () => StoreWithPointLights(dynamic: false),
+				i => _store.SetPointLightPosition(_lights[i], _placements[Count - 1 - i].Position));
+			RunBatchedPointPositions();
+			Run("Remove (static point light, random order)", () => StoreWithPointLights(dynamic: false),
+				i => _store.Remove(_lights[_order[i]]));
+			Run("Remove (static point light, after the upload: queued)", () => UploadedStore(() => StoreWithPointLights(dynamic: false)),
+				i => _store.Remove(_lights[_order[i]]));
+			RunPrepared($"Flush of {Count} queued point light removals (per light)",
+				() => QueuedRemovals(() => StoreWithPointLights(dynamic: false)), NextUpload, Count);
+			RunPrepared($"ClearPointLights ({Count} static, per light)", () => StoreWithPointLights(dynamic: false),
+				() => _store.ClearPointLights(), Count);
+
+			// ---------- Dynamic point lights ----------
+			Run("AddPointLight (dynamic, empty store)", FreshStore,
+				i => _lights[i] = _store.AddPointLight(_transforms[i], light));
+			Run("SetPointLight (dynamic)", () => StoreWithPointLights(dynamic: true),
+				i => _store.SetPointLight(_lights[i], changed));
+			Run("Remove (dynamic point light, random order)", () => StoreWithPointLights(dynamic: true),
+				i => _store.Remove(_lights[_order[i]]));
+			RunPrepared($"ClearPointLights ({Count} dynamic, per light)", () => StoreWithPointLights(dynamic: true),
+				() => _store.ClearPointLights(), Count);
+
+			// ---------- Clip boxes on point lights ----------
+			Run("SetClipBoxes (point light, 1 keep box)", () => StoreWithBoxes(lights: true, point: true),
+				i =>
+				{
+					references[0] = ClipBoxReference.Keep(_boxes[i]);
+					_store.SetClipBoxes(_lights[i], new ReadOnlySpan<ClipBoxReference>(references, 0, 1));
+				});
+			Run("SetClipBoxes (point light, 4 boxes)", () => StoreWithBoxes(lights: true, point: true),
+				i =>
+				{
+					references[0] = ClipBoxReference.Keep(_boxes[i]);
+					references[1] = ClipBoxReference.Subtract(_boxes[(i + 1) % Count]);
+					references[2] = ClipBoxReference.Subtract(_boxes[(i + 2) % Count]);
+					references[3] = ClipBoxReference.Subtract(_boxes[(i + 3) % Count]);
+					_store.SetClipBoxes(_lights[i], references);
+				});
+
+			// ---------- Light profiles ----------
+			Run("SetProfile (spot, a profile new to the store)", () => StoreWithLights(dynamic: false),
+				i => _store.SetProfile(_lights[i], _profiles[i]));
+			Run("SetProfile (spot, a profile the store holds)", () => ProfiledStore(point: false, first, second),
+				i => _store.SetProfile(_lights[i], second));
+			Run("SetProfile (point, a profile the store holds)", () => ProfiledStore(point: true, first, second),
+				i => _store.SetProfile(_lights[i], second));
+			Run("SetProfile (spot, the same profile again)", () => ProfiledStore(point: false, first, second),
+				i => _store.SetProfile(_lights[i], first));
+			Run("SetProfile (spot, null: back to none)", () => ProfiledStore(point: false, first, second),
+				i => _store.SetProfile(_lights[i], null));
+			Run("SetProfile (spot, after the upload: queued)", () => UploadedStore(() => ProfiledStore(point: false, first, second)),
+				i => _store.SetProfile(_lights[i], second));
+			RunPrepared($"Flush of {Count} queued profile changes (per light)",
+				() => QueuedProfileChanges(first, second), NextUpload, Count);
+			RunBatchedProfiles(first, second);
+			RunPrepared($"ReplaceProfile (to a profile not in the store, {Count} lights; per call)",
+				() => ProfiledStore(point: false, first, _profiles[2]), () => _store.ReplaceProfile(first, second), 1);
+			RunPrepared($"ReplaceProfile (to a profile the store holds, moves {Count} lights; per call)",
+				() => ProfiledStore(point: false, first, second), () => _store.ReplaceProfile(first, second), 1);
+			Run("TryGetProfile (spot)", () => ProfiledStore(point: false, first, second),
+				i => _store.TryGetProfile(_lights[i], out _));
+			Run("Remove (profiled static spot light, random order)", () => ProfiledStore(point: false, first, second),
+				i => _store.Remove(_lights[_order[i]]));
+			Run("Remove (static spot light, after the upload: queued)", () => UploadedStore(() => StoreWithLights(dynamic: false)),
+				i => _store.Remove(_lights[_order[i]]));
+			RunPrepared($"Flush of {Count} queued spot light removals (per light)",
+				() => QueuedRemovals(() => StoreWithLights(dynamic: false)), NextUpload, Count);
 
 			TestContext.WriteLine(Table());
 		}
@@ -378,6 +478,132 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				rounds[0] / Count, double.NaN, double.NaN, double.NaN));
 		}
 
+		/// <summary>
+		/// One call over many items after <paramref name="prepare"/> (untimed), reported per item (<paramref name="items"/>).
+		/// </summary>
+		private void RunPrepared(string name, Action prepare, Action call, int items)
+		{
+			prepare();
+			call();
+			var rounds = new double[Rounds];
+			for (var round = 0; round < Rounds; round++)
+			{
+				prepare();
+				var start = Stopwatch.GetTimestamp();
+				call();
+				rounds[round] = TicksToNanoseconds(Stopwatch.GetTimestamp() - start);
+			}
+
+			Array.Sort(rounds);
+			_results.Add(new Result(name, rounds[Rounds / 2] / items, rounds[0] / items, double.NaN, double.NaN, double.NaN));
+		}
+
+		/// <summary>
+		/// <see cref="LightStore.SetPointLightPositions"/> for all lights in one call, per light.
+		/// </summary>
+		private void RunBatchedPointPositions()
+		{
+			var handles = new NativeArray<LightHandle>(Count, Allocator.Persistent);
+			var positions = new NativeArray<float3>(Count, Allocator.Persistent);
+
+			try
+			{
+				RunPrepared($"SetPointLightPositions (batched, {Count} lights, per light)", () =>
+				{
+					StoreWithPointLights(dynamic: false);
+					for (var i = 0; i < Count; i++)
+					{
+						handles[i] = _lights[i];
+						positions[i] = _placements[Count - 1 - i].Position;
+					}
+				}, () => _store.SetPointLightPositions(handles, positions), Count);
+			}
+			finally
+			{
+				handles.Dispose();
+				positions.Dispose();
+			}
+		}
+
+		/// <summary>
+		/// <see cref="LightStore.SetProfile(NativeArray{LightHandle}, LightProfile)"/> for all lights in one call, per light.
+		/// </summary>
+		private void RunBatchedProfiles(LightProfile first, LightProfile second)
+		{
+			var handles = new NativeArray<LightHandle>(Count, Allocator.Persistent);
+
+			try
+			{
+				RunPrepared($"SetProfile (batched, {Count} spot lights, a profile the store holds, per light)", () =>
+				{
+					ProfiledStore(point: false, first, second);
+					for (var i = 0; i < Count; i++)
+						handles[i] = _lights[i];
+				}, () => _store.SetProfile(handles, second), Count);
+			}
+			finally
+			{
+				handles.Dispose();
+			}
+		}
+
+		private void StoreWithPointLights(bool dynamic)
+		{
+			FreshStore();
+			var light = PointLightData.Default;
+			for (var i = 0; i < Count; i++)
+				_lights[i] = dynamic ? _store.AddPointLight(_transforms[i], light) : _store.AddPointLight(_placements[i].Position, light);
+		}
+
+		/// <summary>
+		/// <see cref="Count"/> static lights with profile <paramref name="profile"/>, the first one with
+		/// <paramref name="other"/> (so the store holds both).
+		/// </summary>
+		private void ProfiledStore(bool point, LightProfile profile, LightProfile other)
+		{
+			if (point)
+				StoreWithPointLights(dynamic: false);
+			else
+				StoreWithLights(dynamic: false);
+
+			for (var i = 1; i < Count; i++)
+				_store.SetProfile(_lights[i], profile);
+
+			_store.SetProfile(_lights[0], other);
+		}
+
+		/// <summary>
+		/// <paramref name="fill"/>, then the frame's upload: removals and profile changes now wait for the next one.
+		/// </summary>
+		private void UploadedStore(Action fill)
+		{
+			fill();
+			NextUpload();
+		}
+
+		private void QueuedRemovals(Action fill)
+		{
+			UploadedStore(fill);
+			for (var i = 0; i < Count; i++)
+				_store.Remove(_lights[_order[i]]);
+		}
+
+		private void QueuedProfileChanges(LightProfile first, LightProfile second)
+		{
+			UploadedStore(() => ProfiledStore(point: false, first, second));
+			for (var i = 0; i < Count; i++)
+				_store.SetProfile(_lights[i], second);
+		}
+
+		/// <summary>
+		/// The next frame's upload (<see cref="LightStore.BeginFrameUse"/>): carries out what was queued.
+		/// </summary>
+		private void NextUpload()
+		{
+			_store.ForgetUploadFrame();
+			_store.BeginFrameUse();
+		}
+
 		private void FreshStore()
 		{
 			if (_store != null)
@@ -394,9 +620,11 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				_lights[i] = dynamic ? _store.AddSpotLight(_transforms[i], light) : _store.AddSpotLight(_placements[i], light);
 		}
 
-		private void StoreWithBoxes(bool lights)
+		private void StoreWithBoxes(bool lights, bool point = false)
 		{
-			if (lights)
+			if (lights && point)
+				StoreWithPointLights(dynamic: false);
+			else if (lights)
 				StoreWithLights(dynamic: false);
 			else
 				FreshStore();
@@ -421,10 +649,10 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var text = new StringBuilder();
 			text.AppendLine($"BENCHMARK LightStore single calls: {Count} per round, {Rounds} rounds, " +
 			                $"timer resolution {TicksToNanoseconds(1):F0} ns, collections checks {CollectionsChecks}");
-			text.AppendLine($"{"Operation",-58} {"mean ns",9} {"best ns",9} {"p50 ns",9} {"p99 ns",9} {"max ns",10}");
+			text.AppendLine($"{"Operation",-82} {"mean ns",9} {"best ns",9} {"p50 ns",9} {"p99 ns",9} {"max ns",10}");
 			foreach (var result in _results)
 			{
-				text.AppendLine($"{result.Name,-58} {result.MeanNs,9:F0} {result.BestNs,9:F0} {Format(result.MedianNs),9} " +
+				text.AppendLine($"{result.Name,-82} {result.MeanNs,9:F0} {result.BestNs,9:F0} {Format(result.MedianNs),9} " +
 				                $"{Format(result.P99Ns),9} {Format(result.MaxNs),10}");
 			}
 

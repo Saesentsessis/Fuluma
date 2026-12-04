@@ -661,7 +661,7 @@ Or manually add the scoped registry to your `Packages/manifest.json`:
 ```json
 {
   "dependencies": {
-    "com.saesentsessis.fuluma": "0.3.1"
+    "com.saesentsessis.fuluma": "0.4.0"
   },
   "scopedRegistries": [
     {
@@ -681,7 +681,7 @@ Unity MeshGen and ShaderWorks).
 ### Method 2: Unity package installer
 
 1. Download the latest `.unitypackage` from [GitHub Releases page](https://github.com/Saesentsessis/Fuluma/releases).
-   - _Direct Link:_ [Fuluma-Installer.unitypackage](https://github.com/Saesentsessis/Fuluma/releases/download/0.3.1/Fuluma-Installer.unitypackage)
+   - _Direct Link:_ [Fuluma-Installer.unitypackage](https://github.com/Saesentsessis/Fuluma/releases/download/0.4.0/Fuluma-Installer.unitypackage)
 2. Import the downloaded package into your Unity project.
 3. The installer will automatically configure OpenUPM in your `manifest.json` file and install the package dependencies.
 
@@ -697,7 +697,7 @@ Unity MeshGen and ShaderWorks).
 You can specify exact release version of this package like this:
 
 ```
-https://github.com/Saesentsessis/Fuluma.git?path=Fuluma/Assets/root#0.3.1
+https://github.com/Saesentsessis/Fuluma.git?path=Fuluma/Assets/root#0.4.0
 ```
 
 Git dependencies of a git package are not resolved by Unity, so add the three dependency repositories first, the same
@@ -719,9 +719,6 @@ https://github.com/Saesentsessis/unity-shaderworks.git?path=unity-shaderworks/As
 
 Rough sketches, not commitments — anything here may change shape or not ship at all.
 
-- [x] **Fake point lights**, with `LinkedFakeLight` following Unity point lights too (unreleased: in the next version).
-- [x] **Light profiles**: per-light scattering, radial curves, two-color gradients and spot penumbra shapes, through a
-  shared lookup table (unreleased: in the next version).
 - [ ] **Point light performance numbers** on desktop GPUs (phones: see
   [Performance](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/Performance.md)).
 - [ ] **Fake area lights**: a rectangle of glowing volume in front of a 2D emitter, with `LinkedFakeLight` following

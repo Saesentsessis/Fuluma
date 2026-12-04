@@ -573,6 +573,77 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			                      $"{Percentiles(samples)}");
 		}
 
+		/// <summary>
+		/// CPU time of the class partition (<see cref="LightClassJob{TLight}"/>) on top of culling: 65536 static point lights,
+		/// a third with a two-color profile and a third with a plain profile (with the table off), against the same culling
+		/// without it. One thread, and all workers.
+		/// </summary>
+		[Test]
+		public void Benchmark_Culling65536Lights_ProfilePartition([Values(false, true)] bool allInFront)
+		{
+			if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("FULUMA_BENCHMARK")))
+				Assert.Ignore("Set FULUMA_BENCHMARK=1 to run the benchmark.");
+
+			const int count = 65536;
+			var twoColor = ScriptableObject.CreateInstance<Saesentsessis.Fuluma.Rendering.Lookup.LightProfile>();
+			var plain = ScriptableObject.CreateInstance<Saesentsessis.Fuluma.Rendering.Lookup.LightProfile>();
+			var flags = new Unity.Collections.NativeArray<byte>(3, Unity.Collections.Allocator.Persistent);
+			try
+			{
+				var random = new Random(4242);
+				for (var i = 0; i < count; i++)
+				{
+					var range = (float)(1.0 + random.NextDouble() * 4.0);
+					var position = allInFront
+						? new float3((float)(random.NextDouble() * 40.0 - 20.0), (float)(random.NextDouble() * 20.0 - 10.0), (float)(10.0 + random.NextDouble() * 60.0))
+						: new float3((float)(random.NextDouble() * 200.0 - 100.0), (float)(random.NextDouble() * 40.0 - 20.0), (float)(random.NextDouble() * 200.0 - 100.0));
+					var light = _store.AddPointLight(position, Point(range));
+					if (i % 3 == 1)
+						_store.SetProfile(light, twoColor);
+					else if (i % 3 == 2)
+						_store.SetProfile(light, plain);
+				}
+
+				flags[_store.ProfileSlotOf(twoColor)] = LightClasses.PointTwoColor;
+				flags[_store.ProfileSlotOf(plain)] = LightClasses.PointProfiled;
+
+				var camera = CullingCamera();
+				var scene = allInFront ? "all in front" : "all around";
+				var workers = JobsUtility.JobWorkerCount;
+				foreach (var partition in new[] { false, true })
+				{
+					void CullAll()
+					{
+						_culler.Schedule(_store, camera, _store.StaticPointLightCount, 0, profileFlags: partition ? flags : default);
+						_culler.Complete(MaxLights);
+					}
+
+					var samples = TimeMilliseconds(CullAll);
+					JobsUtility.JobWorkerCount = 0;
+					List<double> single;
+					try
+					{
+						single = TimeMilliseconds(CullAll);
+					}
+					finally
+					{
+						JobsUtility.JobWorkerCount = workers;
+					}
+
+					TestContext.WriteLine($"BENCHMARK point culling {count} lights ({scene}, LODs){(partition ? " + profile partition" : "")}: " +
+					                      $"{workers} workers {Percentiles(samples)}; single thread {Percentiles(single)} " +
+					                      $"({Median(single) * 1e6 / count:F1} ns per light), visible {_culler.Visible}");
+				}
+			}
+			finally
+			{
+				flags.Dispose();
+				_store.Clear();
+				Object.DestroyImmediate(twoColor);
+				Object.DestroyImmediate(plain);
+			}
+		}
+
 		// ---------- Helpers ----------
 
 		private void Cull(in PointLightCullingCamera camera, int maxLights = MaxLights)
