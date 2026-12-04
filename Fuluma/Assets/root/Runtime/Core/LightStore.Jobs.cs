@@ -39,6 +39,7 @@ namespace Saesentsessis.Fuluma.Core
 		/// <returns>The sync job, or <paramref name="dependency"/> when there are no dynamic spot lights.</returns>
 		internal JobHandle ScheduleDynamicSpotLightSync(JobHandle dependency = default)
 		{
+			MarkChanged();
 			if (_dynamicSpotLights.Length == 0)
 				return dependency;
 
@@ -66,6 +67,7 @@ namespace Saesentsessis.Fuluma.Core
 		/// returned job completes.</param>
 		internal unsafe JobHandle ScheduleDynamicSpotLightCopy(void* destination, JobHandle dependency = default)
 		{
+			MarkChanged();
 			var count = _dynamicSpotLights.Length; // dense: lights pending removal are still synced
 			if (count == 0)
 				return dependency;
@@ -123,6 +125,7 @@ namespace Saesentsessis.Fuluma.Core
 		/// <returns>The sync job, or <paramref name="dependency"/> when there are no dynamic point lights.</returns>
 		internal JobHandle ScheduleDynamicPointLightSync(JobHandle dependency = default)
 		{
+			MarkChanged();
 			if (_dynamicPointLights.Length == 0)
 				return dependency;
 
@@ -145,6 +148,7 @@ namespace Saesentsessis.Fuluma.Core
 		/// returned job completes.</param>
 		internal unsafe JobHandle ScheduleDynamicPointLightCopy(void* destination, JobHandle dependency = default)
 		{
+			MarkChanged();
 			var count = _dynamicPointLights.Length; // dense: lights pending removal are still synced
 			if (count == 0)
 				return dependency;
@@ -185,6 +189,7 @@ namespace Saesentsessis.Fuluma.Core
 		/// <returns>The sync job, or <paramref name="dependency"/> when there are no dynamic boxes.</returns>
 		internal JobHandle ScheduleDynamicClipBoxSync(JobHandle dependency = default)
 		{
+			MarkChanged();
 			if (HasDynamicClipBoxes == false)
 				return dependency;
 
@@ -208,6 +213,7 @@ namespace Saesentsessis.Fuluma.Core
 		/// </summary>
 		internal unsafe JobHandle ScheduleClipBoxCopy(void* destination, JobHandle dependency = default)
 		{
+			MarkChanged();
 			var count = ClipBoxIndexCount;
 			if (count == 0)
 				return dependency;

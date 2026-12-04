@@ -20,9 +20,9 @@ struct FulumaPackedPointTransformData
 struct FulumaPackedPointLightData
 {
     uint packedColor;       // RGBA8, R in the lowest byte; A is an intensity multiplier
-    uint packedHalves;      // low 16 bits: half intensity, high 16 bits: spare (0)
-    uint packedProfile;     // low 16 bits: the light's profile (its chord table slice), high 16 bits: spare (0)
-    uint spare;             // 0; the struct is 16 B (PackedPointLightData.Size)
+    uint packedHalves;      // low 16 bits: half intensity, high 16 bits: the light's profile (its chord table slice)
+    uint spare0;            // 0 (the constant-buffer records carry the clip box references in these 8 B)
+    uint spare1;            // 0; the struct is 16 B (PackedPointLightData.Size)
 };
 
 // Clip box variants (one per clip class) and the clip box library.
@@ -31,12 +31,13 @@ struct FulumaPackedPointLightData
 // Storage of the drawn lights, per GPU buffer type.
 #include "FulumaPointLightStorage.hlsl"
 
+// The scalars share the first 16 B register, then the float4: 32 B (a scalar after it would take a register of its own).
 CBUFFER_START(UnityPerMaterial)
     float _Intensity;
     float _FulumaNearFadeDistance;  // _FULUMA_NEAR_FADE: eye-depth distance past the near plane over which the glow fades in
     float _FulumaClipPieceLimit;    // _FULUMA_CLIP_BOXES: most pieces of a ray integrated (3 to 5), the rest merge
-    float4 _FulumaPointChordScale;  // the chord table's addressing, see PointLightChordTable.ShaderScale
     float _FulumaPointProfileCount; // entries of the profile-to-slice remap (profile indices a light may hold)
+    float4 _FulumaPointChordScale;  // the chord table's addressing, see PointLightChordTable.ShaderScale
 CBUFFER_END
 
 // Profile index to table slice (FulumaPointLightRenderPass.UpdateRemap): only profiles some light uses have a slice. One texel per
@@ -100,7 +101,7 @@ FulumaPointLight FulumaDecodePointLight(FulumaPackedPointTransformData transform
     light.position = transform.position;
     light.range = transform.range;
     light.radiance = color.rgb * (intensity * color.a * _Intensity);
-    light.profile = data.packedProfile & 0xFFFF;
+    light.profile = data.packedHalves >> 16;
     return light;
 }
 

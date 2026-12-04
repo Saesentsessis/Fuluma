@@ -69,6 +69,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Culling is reused while nothing it reads changed:** a light pass skips its culling job and visible-light upload
+  for a camera whose position, rotation and projection are exactly those of the last camera it culled, while no light
+  or clip box changed (every store call counts, and stores with dynamic lights or boxes sync every frame) and its
+  culling settings are the same. A still camera over static lights costs almost no culling time.
+- **Point light records take two rows instead of three on the constant-buffer path** (OpenGL ES 3, WebGL): the light's
+  profile moved next to its intensity, so the clip box references fit in the light data row. A 16 KB window holds 512
+  point lights (was 341), 64 KB 2048 (was 1365), and each visible light uploads a third less.
+- The spot and point shaders' per-material constants pack into 48 and 32 B (were 64 and 48).
 - `LightStore.SetClipBoxes(light, boxes)` returns false, and changes nothing, for a list that names the same box twice
   (with either role). A component's clip box slots still count a repeated box once (the first slot's role).
 - Shader keywords `_DEPTH_AS_INPUT_ATTACHMENT` and `_DEPTH_AS_INPUT_ATTACHMENT_MSAA` are renamed

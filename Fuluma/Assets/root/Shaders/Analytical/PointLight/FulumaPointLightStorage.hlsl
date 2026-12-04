@@ -26,7 +26,7 @@
 #define FULUMA_CONSTANT_WINDOW_ROWS 1024    // 16 KB, every device
 #endif
 
-#define FULUMA_POINT_RECORD_ROWS 3
+#define FULUMA_POINT_RECORD_ROWS 2
 
 CBUFFER_START(FulumaPointLightRecords)
     float4 _FulumaPointLightRecords[FULUMA_CONSTANT_WINDOW_ROWS];
@@ -79,9 +79,9 @@ void FulumaLoadDrawPointLight(uint instanceID, out FulumaPackedPointTransformDat
     transform.range = transformRow.w;
     data.packedColor = dataRow.x;
     data.packedHalves = dataRow.y;
-    data.packedProfile = dataRow.z;
-    data.spare = dataRow.w;
-    clipBoxReferences = asuint(_FulumaPointLightRecords[row + 2].xy);
+    data.spare0 = 0u;
+    data.spare1 = 0u;
+    clipBoxReferences = dataRow.zw;
 #else
     uint lightIndex = _FulumaVisiblePointLights[_FulumaVisibleOffset + instanceID];
     transform = _FulumaPointTransforms[lightIndex];

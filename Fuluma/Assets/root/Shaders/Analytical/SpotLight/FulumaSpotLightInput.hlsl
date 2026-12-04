@@ -34,13 +34,15 @@ struct FulumaPackedSpotLightData
 // y: largest cap face angle per radian of the widened half-angle.
 float4 _FulumaSpotProxyShape;
 
+// The scalars share the first 16 B register, then the float4s: 48 B (a float4 can't straddle a register, so a scalar
+// after them would take a register of its own).
 CBUFFER_START(UnityPerMaterial)
     float _Intensity;
     float _FulumaNearFadeDistance;  // _FULUMA_NEAR_FADE: eye-depth distance past the near plane over which the glow fades in
     float _FulumaClipPieceLimit;    // _FULUMA_CLIP_BOXES: most pieces of a ray integrated (3 to 5), the rest merge
+    float _FulumaSpotChordSlice;    // _FULUMA_SPOT_INNER_TABLE: the Scattering settings' slice of the shared table
     float4 _FulumaPhase;            // _FULUMA_PHASE_HG: (a, b, m) of the phase function, see FulumaSpotPhase
     float4 _FulumaSpotChordScale;   // _FULUMA_SPOT_INNER_TABLE: the chord table's addressing (PointLightChordTable.ShaderScale)
-    float _FulumaSpotChordSlice;    // _FULUMA_SPOT_INNER_TABLE: the Scattering settings' slice of the shared table
 CBUFFER_END
 
 // _FULUMA_SPOT_INNER_TABLE: the shared chord table array Q(h, phi) (LookupTableRegistry.cs, PointLightChordTable.cs); the

@@ -89,6 +89,16 @@ nothing changed, and keeps edits during a pause visible) and the end-of-context 
 
 ### Culling reuse: automatic, always on (not a module)
 
+**Implemented (2026-12-04):** `LightStore.Generation` (every public mutator, dynamic sync and removal flush),
+`CullingReuseKey` (unmanaged, compared with one `MemCmp`: the camera's `EntityId`, view and projection (which carry
+its position, projection type and near plane), store generation and epoch (which carry the light counts), large-light
+size, near-fade padding, visible cap, window size, clip partition, buffer path, point colored profiles), checked in both
+passes' `ScheduleCulling`; `FinishCulling` unlocks the mirror's uploads every camera. Tests `CullingReuseTests`.
+Phones, still camera, 1024 static spot lights in clip rooms (`Builds/Profiling/reuse_check.sh`; before = the same
+scene in the clip loop measurement): culling schedule (main) 0.136 -> 0.004 ms on the 15C, 0.061 -> 0.003 ms on the 11T;
+the job (workers 0.153 / 0.051 ms), the wait (0.008 ms) and the index upload (0.015 / 0.023 ms) drop to 0. Material
+binding and recording still run per camera.
+
 Culling can't be suspended outright while the camera may move (visibility, LOD and the inside / outside pass all
 depend on it; stale results draw a light the camera walked into with the outside pass and pop the near fade). But
 once DynamicLights is suspended, nothing else changes culling's inputs unless the camera or the store does. So each

@@ -46,6 +46,7 @@ namespace Saesentsessis.Fuluma.Core
 		/// <returns>Handle to update/remove the added light.</returns>
 		public LightHandle AddPointLight(float3 position, in PointLightData light)
 		{
+			MarkChanged();
 			EnsureAllocated();
 			CompletePointLightJobs(LightTransformMode.Static);
 
@@ -63,6 +64,7 @@ namespace Saesentsessis.Fuluma.Core
 		/// <exception cref="ArgumentNullException"><paramref name="transform"/> is null.</exception>
 		public LightHandle AddPointLight(Transform transform, in PointLightData light)
 		{
+			MarkChanged();
 			if (transform == null)
 				throw new ArgumentNullException(nameof(transform));
 
@@ -80,6 +82,7 @@ namespace Saesentsessis.Fuluma.Core
 		/// <returns>False if the handle is dead.</returns>
 		public bool SetPointLight(in LightHandle handle, in PointLightData light)
 		{
+			MarkChanged();
 			if (TryGetPointLightIndex(handle, out var denseIndex) == false)
 				return false;
 
@@ -96,6 +99,7 @@ namespace Saesentsessis.Fuluma.Core
 		/// <see cref="Transform"/>.</returns>
 		public bool SetPointLightPosition(in LightHandle handle, float3 position)
 		{
+			MarkChanged();
 			if (handle.Mode != LightTransformMode.Static || TryGetPointLightIndex(handle, out var denseIndex) == false)
 				return false;
 
@@ -116,6 +120,7 @@ namespace Saesentsessis.Fuluma.Core
 		/// <exception cref="ArgumentException">The arrays differ in length.</exception>
 		public int SetPointLightPositions(NativeArray<LightHandle> handles, NativeArray<float3> positions)
 		{
+			MarkChanged();
 			if (handles.Length != positions.Length)
 				throw new ArgumentException($"{handles.Length} handles but {positions.Length} positions.", nameof(positions));
 
@@ -158,6 +163,7 @@ namespace Saesentsessis.Fuluma.Core
 		/// </summary>
 		public void ClearPointLights()
 		{
+			MarkChanged();
 			if (_allocated == false)
 				return;
 

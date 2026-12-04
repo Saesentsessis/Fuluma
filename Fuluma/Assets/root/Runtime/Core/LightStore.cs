@@ -173,6 +173,11 @@ namespace Saesentsessis.Fuluma.Core
 		/// </summary>
 		[NonSerialized] private int _uploadFrame = -1;
 
+		/// <summary>
+		/// <see cref="Generation"/>.
+		/// </summary>
+		[NonSerialized] private uint _generation;
+
 		[NonSerialized] private SpotLightPool _staticSpotLights;
 		[NonSerialized] private SpotLightPool _dynamicSpotLights;
 
@@ -237,6 +242,14 @@ namespace Saesentsessis.Fuluma.Core
 		internal bool IsAllocated => _allocated;
 
 		/// <summary>
+		/// Changes whenever anything culling reads may have changed: every public mutator (even one that turns out to
+		/// change nothing), every dynamic transform or clip box sync, every flush of deferred removals. With
+		/// <see cref="Epoch"/>, what a light pass compares to reuse its last culling for an unmoved camera (it wraps; only
+		/// equality matters).
+		/// </summary>
+		internal uint Generation => _generation;
+
+		/// <summary>
 		/// Whether the handle refers to a light that is still registered in this store.
 		/// </summary>
 		/// <param name="handle">A handle of any light type.</param>
@@ -254,12 +267,16 @@ namespace Saesentsessis.Fuluma.Core
 		/// index the lights as they were.
 		/// </summary>
 		/// <returns>False if the handle was already dead.</returns>
-		public bool Remove(in LightHandle handle) => handle.Type switch
+		public bool Remove(in LightHandle handle)
 		{
-			FakeLightType.Spot => RemoveSpotLight(handle),
-			FakeLightType.Point => RemovePointLight(handle),
-			_ => false
-		};
+			MarkChanged();
+			return handle.Type switch
+			{
+				FakeLightType.Spot => RemoveSpotLight(handle),
+				FakeLightType.Point => RemovePointLight(handle),
+				_ => false
+			};
+		}
 
 		/// <summary>
 		/// Sets the clip boxes a light uses, replacing its previous ones. An empty span removes them all.
@@ -269,12 +286,16 @@ namespace Saesentsessis.Fuluma.Core
 		/// <returns>False, and nothing changed, if the light or any box handle is dead (a box of another store counts
 		/// as dead), or a box is listed twice (with either role).</returns>
 		/// <exception cref="ArgumentException">More than <see cref="MaxClipBoxesPerLight"/> boxes.</exception>
-		public bool SetClipBoxes(in LightHandle light, ReadOnlySpan<ClipBoxReference> boxes) => light.Type switch
+		public bool SetClipBoxes(in LightHandle light, ReadOnlySpan<ClipBoxReference> boxes)
 		{
-			FakeLightType.Spot => SetSpotLightClipBoxes(light, boxes),
-			FakeLightType.Point => SetPointLightClipBoxes(light, boxes),
-			_ => false
-		};
+			MarkChanged();
+			return light.Type switch
+			{
+				FakeLightType.Spot => SetSpotLightClipBoxes(light, boxes),
+				FakeLightType.Point => SetPointLightClipBoxes(light, boxes),
+				_ => false
+			};
+		}
 
 		/// <summary>
 		/// Sets the clip boxes a light uses from a component's <see cref="ClipBoxSlots"/>: the box of every used slot,
@@ -370,6 +391,8 @@ namespace Saesentsessis.Fuluma.Core
 			if (_allocated == false || _pendingLightRemovals.Length == 0)
 				return;
 
+			MarkChanged();
+
 			// Their handles must pass the index lookups again for the immediate removal.
 			_pendingLightKeys.Clear();
 			_pendingLightCounts = int4.zero;
@@ -390,6 +413,11 @@ namespace Saesentsessis.Fuluma.Core
 		/// culling results (light indices) and GPU copy, so it waits for the next frame.
 		/// </summary>
 		private bool DefersRemovals => _uploadFrame == Time.frameCount;
+
+		/// <summary>
+		/// Advances <see cref="Generation"/>.
+		/// </summary>
+		private void MarkChanged() => _generation++;
 
 		/// <summary>
 		/// Marks a live light as removed without touching the dense arrays (see <see cref="Remove(in LightHandle)"/>).

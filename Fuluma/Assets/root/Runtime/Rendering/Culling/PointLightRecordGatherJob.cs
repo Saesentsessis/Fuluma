@@ -55,8 +55,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 
 				var row = PointLightRecords.Row(i);
 				Records[row] = dynamic ? DynamicTransforms[index] : StaticTransforms[index];
-				Records[row + 1] = light;
-				Records[row + PointLightRecords.ReferencesRow] = new uint4(packed, 0u, 0u);
+				Records[row + PointLightRecords.DataRow] = new uint4(light.xy, packed);
 			}
 		}
 	}

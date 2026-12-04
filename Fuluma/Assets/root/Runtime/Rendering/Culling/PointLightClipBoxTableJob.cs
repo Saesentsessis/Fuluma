@@ -65,17 +65,18 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			for (var light = 0; light < LightCount; light++)
 			{
 				var row = PointLightRecords.Row(light);
-				var data = Records[row + PointLightRecords.ReferencesRow];
-				if (data.x == uint.MaxValue && data.y == uint.MaxValue)
+				// The references are the data row's zw; its xy (the light data) stay as they are.
+				var data = Records[row + PointLightRecords.DataRow];
+				if (data.z == uint.MaxValue && data.w == uint.MaxValue)
 					continue;
 
 				var fits = true;
-				data.x = Remap16(data.x, storeBoxCount, ref used, ref needed, ref fits);
-				data.y = Remap16(data.y, storeBoxCount, ref used, ref needed, ref fits);
+				data.z = Remap16(data.z, storeBoxCount, ref used, ref needed, ref fits);
+				data.w = Remap16(data.w, storeBoxCount, ref used, ref needed, ref fits);
 
 				if (fits)
 				{
-					Records[row + PointLightRecords.ReferencesRow] = data;
+					Records[row + PointLightRecords.DataRow] = data;
 					continue;
 				}
 
@@ -83,7 +84,8 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 				var transform = Records[row];
 				transform.w = 0u;
 				Records[row] = transform;
-				Records[row + PointLightRecords.ReferencesRow] = new uint4(uint.MaxValue, uint.MaxValue, 0u, 0u);
+				data = Records[row + PointLightRecords.DataRow];
+				Records[row + PointLightRecords.DataRow] = new uint4(data.xy, uint.MaxValue, uint.MaxValue);
 				skipped++;
 			}
 

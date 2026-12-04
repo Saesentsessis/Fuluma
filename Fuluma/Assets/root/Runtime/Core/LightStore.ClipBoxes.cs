@@ -59,6 +59,7 @@ namespace Saesentsessis.Fuluma.Core
 		/// <exception cref="InvalidOperationException">The store already holds <see cref="MaxClipBoxes"/> boxes.</exception>
 		public ClipBoxHandle AddClipBox(in Placement placement, in ClipBoxData shape)
 		{
+			MarkChanged();
 			PrepareClipBoxAdd();
 
 			PackingKernels.PlaceClipBox(shape, placement, out var matrix, out var packed);
@@ -75,6 +76,7 @@ namespace Saesentsessis.Fuluma.Core
 		/// <exception cref="InvalidOperationException">The store already holds <see cref="MaxClipBoxes"/> boxes.</exception>
 		public ClipBoxHandle AddClipBox(float4x4 placement, in ClipBoxData shape)
 		{
+			MarkChanged();
 			PrepareClipBoxAdd();
 
 			PackingKernels.PackClipBox(shape, placement, out var packed);
@@ -93,6 +95,7 @@ namespace Saesentsessis.Fuluma.Core
 		/// <exception cref="InvalidOperationException">The store already holds <see cref="MaxClipBoxes"/> boxes.</exception>
 		public ClipBoxHandle AddClipBox(Transform transform, in ClipBoxData shape)
 		{
+			MarkChanged();
 			if (transform == null)
 				throw new ArgumentNullException(nameof(transform));
 
@@ -121,6 +124,7 @@ namespace Saesentsessis.Fuluma.Core
 		/// <returns>False if the handle was already dead.</returns>
 		public bool Remove(in ClipBoxHandle handle)
 		{
+			MarkChanged();
 			if (Contains(handle) == false)
 				return false;
 
@@ -143,6 +147,7 @@ namespace Saesentsessis.Fuluma.Core
 		/// <returns>False if the handle is dead.</returns>
 		public bool SetClipBoxShape(in ClipBoxHandle handle, in ClipBoxData shape)
 		{
+			MarkChanged();
 			if (Contains(handle) == false)
 				return false;
 
@@ -166,6 +171,7 @@ namespace Saesentsessis.Fuluma.Core
 		/// <see cref="Transform"/>.</returns>
 		public bool SetClipBoxPlacement(in ClipBoxHandle handle, in Placement placement)
 		{
+			MarkChanged();
 			if (handle.Mode != LightTransformMode.Static || Contains(handle) == false)
 				return false;
 
@@ -186,6 +192,7 @@ namespace Saesentsessis.Fuluma.Core
 		/// <see cref="Transform"/>.</returns>
 		public bool SetClipBoxPlacement(in ClipBoxHandle handle, float4x4 placement)
 		{
+			MarkChanged();
 			if (handle.Mode != LightTransformMode.Static || Contains(handle) == false)
 				return false;
 
@@ -204,6 +211,7 @@ namespace Saesentsessis.Fuluma.Core
 		/// </summary>
 		public void ClearClipBoxes()
 		{
+			MarkChanged();
 			if (_allocated == false)
 				return;
 
@@ -346,6 +354,8 @@ namespace Saesentsessis.Fuluma.Core
 		{
 			if (_allocated == false || _removedClipBoxes.Length == 0)
 				return;
+
+			MarkChanged();
 
 			using var removed = new NativeBitArray(math.max(_clipBoxes.IndexCount, 1), Allocator.TempJob);
 			foreach (var index in _removedClipBoxes)

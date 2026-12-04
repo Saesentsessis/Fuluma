@@ -981,8 +981,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 					var row = PointLightRecords.Row(i);
 					Assert.AreEqual(PointLightRecords.Rows * i, row);
-					if (records[row].Equals(transform) && records[row + 1].Equals(light)
-					    && records[row + PointLightRecords.ReferencesRow].Equals(new uint4(references.Slots01, references.Slots23, 0u, 0u)))
+					if (records[row].Equals(transform)
+					    && records[row + PointLightRecords.DataRow].Equals(new uint4(light.xy, references.Slots01, references.Slots23)))
 						continue;
 
 					wrong++;
@@ -1085,8 +1085,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 					if (pointLights)
 					{
 						records[row] = new uint4(1u, 2u, 3u, range);
-						records[row + 1] = new uint4(7u, 8u, 0u, 0u);
-						records[row + PointLightRecords.ReferencesRow] = new uint4(references.Slots01, references.Slots23, 0u, 0u);
+						records[row + PointLightRecords.DataRow] = new uint4(7u, 8u, references.Slots01, references.Slots23);
 					}
 					else
 					{
@@ -1147,7 +1146,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 					if (i < plain)
 						continue;
 
-					var words = pointLights ? records[row + PointLightRecords.ReferencesRow].xy : records[row + 2].xy;
+					var words = pointLights ? records[row + PointLightRecords.DataRow].zw : records[row + 2].xy;
 					Assert.AreEqual(new uint2(expected[i - plain].Slots01, expected[i - plain].Slots23), words, $"Light {i}: its references as table indices.");
 
 					// The rest of the record is untouched.

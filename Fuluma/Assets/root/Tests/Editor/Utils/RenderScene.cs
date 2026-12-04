@@ -690,6 +690,45 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		}
 
 		/// <summary>
+		/// Adds the scene's lights, renders <paramref name="frames"/> frames in a row with them (each a frame for the lights),
+		/// calling <paramref name="beforeFrame"/> before each (the frame index and the lights' handles, spot lights first, in
+		/// the order added) and <paramref name="afterFrame"/> after it, then removes them: each frame's contribution, against
+		/// one render without the lights.
+		/// </summary>
+		public LightContribution[] RenderFrames(int frames, Action<int, IReadOnlyList<LightHandle>> beforeFrame = null,
+			Action<int> afterFrame = null)
+		{
+			var lit = new Color[frames][];
+			AddLightsToStore();
+			try
+			{
+				for (var frame = 0; frame < frames; frame++)
+				{
+					beforeFrame?.Invoke(frame, _lights);
+					lit[frame] = Render();
+					afterFrame?.Invoke(frame);
+				}
+			}
+			finally
+			{
+				RemoveLightsFromStore();
+			}
+
+			var unlit = Render();
+			var contributions = new LightContribution[frames];
+			for (var frame = 0; frame < frames; frame++)
+			{
+				var difference = new Color[unlit.Length];
+				for (var i = 0; i < difference.Length; i++)
+					difference[i] = lit[frame][i] - unlit[i];
+
+				contributions[frame] = new LightContribution(difference, _size);
+			}
+
+			return contributions;
+		}
+
+		/// <summary>
 		/// Runs <paramref name="action"/> once, when the next camera starts rendering: after the frame's lookup table settle
 		/// and before the light passes cull or prepare (a change made between two cameras of a frame).
 		/// </summary>

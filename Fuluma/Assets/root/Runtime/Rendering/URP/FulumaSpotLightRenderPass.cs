@@ -578,6 +578,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		private bool _cullingFinished;
 
+		/// <summary>
+		/// What the last scheduled culling read (<see cref="CullingReuseKey"/>), while its result is still the culler's.
+		/// </summary>
+		private CullingReuseKey _culledKey;
+		private bool _culledKeyValid;
+
 		private readonly bool _useSceneDepth;
 
 		/// <summary>
@@ -692,6 +698,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				CreateLowResolutionMaterial();
 
 			_culler = new SpotLightCuller();
+			_culledKeyValid = false;
 			_drawProperties = new MaterialPropertyBlock();
 			_lowResolutionDrawProperties = new MaterialPropertyBlock();
 
@@ -781,6 +788,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// Whether the last recorded camera's culling was started by <see cref="BeginCulling"/> (for tests).
 		/// </summary>
 		internal bool LastCullingStartedEarly { get; private set; }
+
+		/// <summary>
+		/// Whether the last camera reused the previous culling (same camera, matrices, store generation and settings):
+		/// no culling job, no visible-index upload.
+		/// </summary>
+		internal bool LastCullingReused { get; private set; }
 
 		/// <summary>
 		/// The GPU copy of the store this pass draws (for tests).
@@ -1312,16 +1325,54 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		{
 			using var profilerScope = FulumaProfiling.CullingSchedule.Auto();
 
-			var cullingCamera = SpotLightCullingCamera.Create(view, projection, position, camera.orthographic,
-				camera.nearClipPlane, _lodScreenSizes, _lodProxyShapes, SplitsLargeLights ? _lightBufferPass.LargeLightScreenSize : 0f,
-				_nearFadeCullingDistance);
+			var clipBoxes = _clipBoxesEnabled && _mirror.ClipBoxes.Active;
+			var partitionByClipClass = clipBoxes && ForceGeneralClipVariant == false;
+			var largeLightScreenSize = SplitsLargeLights ? _lightBufferPass.LargeLightScreenSize : 0f;
+			var key = CullingReuseKeyFor(camera, view, projection, largeLightScreenSize, clipBoxes, partitionByClipClass, 0);
 
-			var partitionByClipClass = _clipBoxesEnabled && _mirror.ClipBoxes.Active && ForceGeneralClipVariant == false;
-			_culler.Schedule(_mirror.Store, cullingCamera, _mirror.SpotLights.StaticCount, _mirror.SpotLights.DynamicCount, partitionByClipClass);
+			// The last culling was for this camera with the same matrices, store and settings: its result still holds.
 			_cullingCamera = camera;
+			LastCullingReused = _culledKeyValid && key.Equals(_culledKey);
+			if (LastCullingReused)
+				return;
+
+			var cullingCamera = SpotLightCullingCamera.Create(view, projection, position, camera.orthographic,
+				camera.nearClipPlane, _lodScreenSizes, _lodProxyShapes, largeLightScreenSize, _nearFadeCullingDistance);
+
+			_culler.Schedule(_mirror.Store, cullingCamera, _mirror.SpotLights.StaticCount, _mirror.SpotLights.DynamicCount, partitionByClipClass);
+			_culledKey = key;
+			_culledKeyValid = true;
 			_cullingFinished = false;
 
 			JobHandle.ScheduleBatchedJobs();
+		}
+
+		/// <summary>
+		/// The <see cref="CullingReuseKey"/> of a culling with these inputs (<paramref name="passVersion"/>: anything else
+		/// of the pass's that culling reads). The camera's position, projection type and near plane are in its matrices,
+		/// the light counts in the store's generation.
+		/// </summary>
+		private CullingReuseKey CullingReuseKeyFor(Camera camera, Matrix4x4 view, Matrix4x4 projection,
+			float largeLightScreenSize, bool clipBoxes, bool partitionByClipClass, int passVersion)
+		{
+			var store = _mirror.Store;
+			var constantBuffers = _mirror.ConstantBuffers;
+			return new CullingReuseKey
+			{
+				View = view,
+				Projection = projection,
+				Camera = CullingReuseKey.IdOf(camera),
+				StoreGeneration = store != null ? store.Generation : 0,
+				StoreEpoch = store != null ? store.Epoch : 0,
+				LargeLightScreenSize = largeLightScreenSize,
+				NearFadeCullingDistance = _nearFadeCullingDistance,
+				MaxVisibleLights = MaxVisibleLights,
+				ConstantWindowBytes = constantBuffers ? _constantWindows.WindowBytes : 0,
+				PassVersion = passVersion,
+				PartitionByClipClass = partitionByClipClass,
+				ConstantBuffers = constantBuffers,
+				ClipBoxesActive = clipBoxes
+			};
 		}
 
 		/// <summary>
@@ -1457,13 +1508,14 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			if (_culler == null)
 				return null;
 
+			// The dynamic transform buffer is locked until its copy job finishes: unlock before the GPU reads it, every camera
+			// (a reused culling schedules nothing, but the frame's uploads still lock). The constant path's gather also reads
+			// this frame's synced dynamic lights and boxes.
+			_mirror.CompleteUploads();
+
 			if (_cullingFinished == false)
 			{
 				_cullingFinished = true;
-
-				// The dynamic transform buffer is locked until its copy job finishes: unlock before the GPU reads it. The
-				// constant path's gather also reads this frame's synced dynamic lights and boxes.
-				_mirror.CompleteUploads();
 
 				using (FulumaProfiling.CullingWait.Auto())
 					_culler.Complete(MaxVisibleLights);
