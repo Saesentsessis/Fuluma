@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Point light Fast table (a smaller lookup table for Fast LODs) on one phone: 1024 static point lights, 300 occluders,
+# full resolution, no MSAA, point LODs 3 / 2 / 1 at 0.25 / 0.08 / 0, Henyey-Greenstein g 0.8, compute bake.
+# Every LOD Accurate (128 rows), Fast from LOD 1 at half size, every LOD Fast at half and quarter size, and every LOD
+# Accurate with a 64-row table (the same table size as "Fast half" through the Accurate path).
+# The table is pinned to 128 rows (a switch's first occurrence wins, so accurate_64rows keeps its 64).
+# <rounds> interleaved rounds, 22 s each with frozen lights, GPU counters of the last 3 s. Installs Fuluma_lut.apk first.
+# Usage: ANDROID_SERIAL=<serial> fast_matrix.sh <rounds>
+set -u
+DIR="$(dirname "$0")"
+ROUNDS=$1
+ADB="/c/Program Files/Unity/Hub/Editor/6000.7.0b4/Editor/Data/PlaybackEngines/AndroidPlayer/SDK/platform-tools/adb.exe"
+"$ADB" install -r "$DIR/Fuluma_lut.apk" | tail -n 1
+"$ADB" shell pm list packages | grep -q com.saesentsessis.fuluma.profiling || { echo "install failed"; exit 1; }
+MODEL=$("$ADB" shell getprop ro.product.model | tr -d '\r')
+
+COMMON="-fulumaLightCount 0 -fulumaPointLightCount 1024 -fulumaOccluders 300 -fulumaMsaa 1 -fulumaLightBufferScale 1 -fulumaFalloff RangeScaled -fulumaGlare None -fulumaPhase HenyeyGreenstein -fulumaAnisotropy 0.8 -fulumaPointLutBaking PreferGPUCompute -fulumaPointLutRows 128"
+CONFIGS=(
+	"accurate|-fulumaPointFastFromLod 9"
+	"fast_lod1_half|-fulumaPointFastFromLod 1 -fulumaPointLutFastScale 0.5"
+	"fast_all_half|-fulumaPointFastFromLod 0 -fulumaPointLutFastScale 0.5"
+	"fast_all_quarter|-fulumaPointFastFromLod 0 -fulumaPointLutFastScale 0.25"
+	"accurate_64rows|-fulumaPointFastFromLod 9 -fulumaPointLutRows 64"
+)
+
+for round in $(seq 1 "$ROUNDS"); do
+	for entry in "${CONFIGS[@]}"; do
+		name="${entry%%|*}"; args="${entry#*|}"
+		run="fast_r${round}_$name"
+		# shellcheck disable=SC2086
+		bash "$DIR/android_run.sh" "$run" 22 -fulumaFreezeLights $args $COMMON > /dev/null
+		log="$DIR/Captures/Android/$MODEL/$run.log"
+		cycles=$(grep '\[FulumaGpu\] frame' "$log" | tail -n 3 | sed 's/.*\[FulumaGpu\] //' \
+			| awk -F'|' '{split($2,a," "); c+=a[4]; n++} END{if (n) printf "%.2f", c/n/1e6; else printf "n/a"}')
+		drawn=$(grep 'Fuluma point lights:' "$log" | tail -n 1 | sed -E 's/.*static, ([0-9]+) drawn.*per LOD ([0-9 \/]+).*/\1 (\2)/')
+		path=$(grep 'Point scattering' "$log" | tail -n 1 | sed -E 's/.*Point scattering //')
+		thermal=$(grep -m1 'Thermal Status' "$log" | sed 's/.*: //')
+		printf "%-10s r%s %-17s cycles %7sM  drawn %-22s thermal %-3s %s\n" "$MODEL" "$round" "$name" "$cycles" "$drawn" "$thermal" "$path"
+	done
+done

@@ -49,29 +49,11 @@ namespace Saesentsessis.Fuluma.Editor.Components
 
 		private static float HelpBoxHeight => EditorGUIUtility.singleLineHeight * 2f;
 
-		private static void DrawSlot(Rect row, SerializedProperty property, int index)
-		{
-			var fields = EditorGUI.PrefixLabel(row, SlotLabels[index]);
-
-			// PrefixLabel returns an already indented rect: draw the fields without indenting them again.
-			var indent = EditorGUI.indentLevel;
-			EditorGUI.indentLevel = 0;
-
-			var boxWidth = math.floor(fields.width * BoxWidthFraction);
-			var boxRect = new Rect(fields.x, fields.y, boxWidth - 2f, fields.height);
-			var roleRect = new Rect(fields.x + boxWidth, fields.y, fields.width - boxWidth, fields.height);
-
-			EditorGUI.PropertyField(boxRect, property.FindPropertyRelative(BoxPaths[index]), GUIContent.none);
-			EditorGUI.PropertyField(roleRect, property.FindPropertyRelative(RolePaths[index]), GUIContent.none);
-
-			EditorGUI.indentLevel = indent;
-		}
-
 		/// <summary>
 		/// Why slot <paramref name="index"/>'s box doesn't take effect, the most important reason first.
 		/// <paramref name="firstUse"/>: for a duplicate, the earlier slot holding the same box.
 		/// </summary>
-		private static SlotIssue IssueOf(FakeLightComponent light, in ClipBoxSlots slots, int index, out int firstUse)
+		internal static SlotIssue IssueOf(FakeLightComponent light, in ClipBoxSlots slots, int index, out int firstUse)
 		{
 			firstUse = -1;
 			var box = slots[index].Box;
@@ -97,6 +79,24 @@ namespace Saesentsessis.Fuluma.Editor.Components
 			return SlotIssue.None;
 		}
 
+		private static void DrawSlot(Rect row, SerializedProperty property, int index)
+		{
+			var fields = EditorGUI.PrefixLabel(row, SlotLabels[index]);
+
+			// PrefixLabel returns an already indented rect: draw the fields without indenting them again.
+			var indent = EditorGUI.indentLevel;
+			EditorGUI.indentLevel = 0;
+
+			var boxWidth = math.floor(fields.width * BoxWidthFraction);
+			var boxRect = new Rect(fields.x, fields.y, boxWidth - 2f, fields.height);
+			var roleRect = new Rect(fields.x + boxWidth, fields.y, fields.width - boxWidth, fields.height);
+
+			EditorGUI.PropertyField(boxRect, property.FindPropertyRelative(BoxPaths[index]), GUIContent.none);
+			EditorGUI.PropertyField(roleRect, property.FindPropertyRelative(RolePaths[index]), GUIContent.none);
+
+			EditorGUI.indentLevel = indent;
+		}
+
 		private static string MessageOf(SlotIssue issue, int firstUse) => issue switch
 		{
 			SlotIssue.OtherStore => OtherStoreMessage,
@@ -112,29 +112,6 @@ namespace Saesentsessis.Fuluma.Editor.Components
 			var serializedObject = property.serializedObject;
 			light = serializedObject.isEditingMultipleObjects ? null : serializedObject.targetObject as FakeLightComponent;
 			return light != null;
-		}
-
-		public override float GetPropertyHeight(SerializedProperty property, GUIContent label)
-		{
-			var line = EditorGUIUtility.singleLineHeight;
-			var spacing = EditorGUIUtility.standardVerticalSpacing;
-
-			if (property.isExpanded == false)
-				return line;
-
-			var height = line + ClipBoxSlots.Count * (line + spacing);
-
-			if (TryGetLight(property, out var light))
-			{
-				var slots = light.ClipBoxes;
-				for (var i = 0; i < ClipBoxSlots.Count; i++)
-				{
-					if (IssueOf(light, slots, i, out _) != SlotIssue.None)
-						height += HelpBoxHeight + spacing;
-				}
-			}
-
-			return height;
 		}
 
 		public override void OnGUI(Rect position, SerializedProperty property, GUIContent label)
@@ -172,7 +149,30 @@ namespace Saesentsessis.Fuluma.Editor.Components
 			}
 		}
 
-		private enum SlotIssue : byte
+		public override float GetPropertyHeight(SerializedProperty property, GUIContent label)
+		{
+			var line = EditorGUIUtility.singleLineHeight;
+			var spacing = EditorGUIUtility.standardVerticalSpacing;
+
+			if (property.isExpanded == false)
+				return line;
+
+			var height = line + ClipBoxSlots.Count * (line + spacing);
+
+			if (TryGetLight(property, out var light))
+			{
+				var slots = light.ClipBoxes;
+				for (var i = 0; i < ClipBoxSlots.Count; i++)
+				{
+					if (IssueOf(light, slots, i, out _) != SlotIssue.None)
+						height += HelpBoxHeight + spacing;
+				}
+			}
+
+			return height;
+		}
+
+		internal enum SlotIssue : byte
 		{
 			None,
 			OtherStore,

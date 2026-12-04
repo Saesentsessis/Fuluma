@@ -15,6 +15,10 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 	/// bucket 1 (outside, LOD0) with the same region layout, and bucket 2 (large outside lights) when the camera splits
 	/// them off.
 	/// </summary>
+	// Performance-tuned in November 2026 and on 2026-12-04, against its generated assembly
+	// (docs/dev/CullingAssembly.md). Remove this comment with any change to the job: performance passes skip what
+	// carries it.
+	// The job includes SpotLightCullingMath and SpotLightCullingCamera: a change there removes this comment too.
 	// CompileSynchronously: the editor otherwise runs the managed version until Burst is ready (skews tests and timings).
 	[BurstCompile(FloatMode = FloatMode.Fast, CompileSynchronously = true)]
 	internal unsafe struct SpotLightCullingFastJob : IJobParallelForBatch
@@ -76,7 +80,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			for (var i = start; i < start + count; i++)
 			{
 				var visibility = SpotLightCullingMath.ClassifyLod0(spheres[i], lights[i], Camera);
-				var isOutside = visibility == SpotLightVisibility.Outside;
+				var isOutside = visibility == LightVisibility.Outside;
 
 				// The same for every light of the camera, so the branch is predictable.
 				var isLarge = splitLarge && SpotLightCullingMath.IsLarge(spheres[i], Camera);
@@ -85,7 +89,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 				inside[insideCount] = (uint)i;
 				outside[outsideCount] = (uint)i;
 				large[largeCount] = (uint)i;
-				insideCount += visibility == SpotLightVisibility.Inside ? 1 : 0;
+				insideCount += visibility == LightVisibility.Inside ? 1 : 0;
 				outsideCount += isOutside && isLarge == false ? 1 : 0;
 				largeCount += isOutside && isLarge ? 1 : 0;
 			}

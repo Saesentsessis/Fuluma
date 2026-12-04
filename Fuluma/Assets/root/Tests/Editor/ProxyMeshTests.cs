@@ -63,6 +63,35 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			}
 		}
 
+		private static SpotLightProxyArrayDescriptor Descriptor(params SpotLightProxyDescriptor[] lods)
+		{
+			var descriptor = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();
+			descriptor.SetLods(lods);
+			return descriptor;
+		}
+
+		/// <summary>
+		/// <see cref="SpotLightProxyMeshBuilder.CreateLods(SpotLightProxyArrayDescriptor, int)"/> must reject
+		/// <paramref name="lods"/> with an <see cref="System.ArgumentException"/> (or a type derived from it): the only
+		/// kind the render pass catches to fall back to the built-in LODs.
+		/// </summary>
+		private static void AssertRejects(string what, params SpotLightProxyDescriptor[] lods)
+		{
+			var descriptor = Descriptor(lods);
+			try
+			{
+				Assert.Catch<System.ArgumentException>(() =>
+				{
+					var built = SpotLightProxyMeshBuilder.CreateLods(descriptor);
+					Object.DestroyImmediate(built.Mesh);
+				}, what);
+			}
+			finally
+			{
+				Object.DestroyImmediate(descriptor);
+			}
+		}
+
 		/// <summary>
 		/// Each default LOD's mesh and fitted shape, built once for the fixture: the enclosure test checks 35 LOD and angle
 		/// pairs, and rebuilding the LOD (its shape fit probes 180 cone angles) for every pair was most of its time.
@@ -86,29 +115,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 			_builtLods.Clear();
 			NativeLeakDetection.Mode = _previousLeakMode;
-		}
-
-		/// <summary>
-		/// LOD <paramref name="lod"/> of the default set (<see cref="CreateDescriptorData"/>), built on first use and kept
-		/// until the fixture ends. Callers must not change or destroy the mesh.
-		/// </summary>
-		private (Mesh mesh, SpotLightProxyShape shape) BuiltLod(int lod)
-		{
-			if (_builtLods.TryGetValue(lod, out var built))
-				return built;
-
-			var data = CreateDescriptorData();
-			try
-			{
-				var mesh = SpotLightProxyMeshBuilder.Create(data, lod, out var shape);
-				built = (mesh, shape);
-				_builtLods.Add(lod, built);
-				return built;
-			}
-			finally
-			{
-				data.Dispose();
-			}
 		}
 
 		[Test]
@@ -149,9 +155,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var descriptor = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();
 			descriptor.SetLods(new[]
 			{
-				new SpotLightProxyDescriptor(0.2f, SpotLightQuality.Fast, 8, 4),
+				new SpotLightProxyDescriptor(0.2f, LightQuality.Fast, 8, 4),
 				new SpotLightProxyDescriptor(0.1f, 6, 4),
-				new SpotLightProxyDescriptor(0f, (SpotLightQuality)7, 4)
+				new SpotLightProxyDescriptor(0f, (LightQuality)7, 4)
 			});
 
 			var lods = SpotLightProxyMeshBuilder.CreateLods(descriptor);
@@ -161,13 +167,13 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 			try
 			{
-				CollectionAssert.AreEqual(new[] { SpotLightQuality.Fast, SpotLightQuality.Accurate, SpotLightQuality.Accurate }, lods.Qualities,
+				CollectionAssert.AreEqual(new[] { LightQuality.Fast, LightQuality.Accurate, LightQuality.Accurate }, lods.Qualities,
 					"An unknown value reads as Accurate.");
-				CollectionAssert.AreEqual(new[] { SpotLightQuality.Accurate, SpotLightQuality.Accurate, SpotLightQuality.Accurate }, builtIn.Qualities,
+				CollectionAssert.AreEqual(new[] { LightQuality.Accurate, LightQuality.Accurate, LightQuality.Accurate }, builtIn.Qualities,
 					"The built-in LODs are all Accurate.");
-				CollectionAssert.AreEqual(new[] { SpotLightQuality.Fast }, single.Qualities);
+				CollectionAssert.AreEqual(new[] { LightQuality.Fast }, single.Qualities);
 				foreach (var lod in fresh.Lods)
-					Assert.AreEqual(SpotLightQuality.Accurate, lod.Quality, "A new descriptor's LODs are Accurate.");
+					Assert.AreEqual(LightQuality.Accurate, lod.Quality, "A new descriptor's LODs are Accurate.");
 			}
 			finally
 			{
@@ -224,6 +230,97 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			}
 		}
 
+		// ---------- CreateLods: what it accepts, corrects and rejects ----------
+
+		/// <summary>
+		/// Culling picks a LOD by counting the switch sizes a light falls below, which only works when they don't
+		/// increase: <c>CreateLods</c> must clamp each size to the one before it and negative sizes to 0, whatever an asset
+		/// holds, and a LOD limit of 1 (the feature's Spot Light LODs setting turned off) must keep LOD 0 only. Spot twin
+		/// of <c>PointLightProxyMeshTests.CreateLods_MakesScreenSizesNonIncreasing_AndUnknownQualitiesAccurate</c>
+		/// (unknown qualities: <see cref="ProxyLods_CarryEachLodsQuality"/>). Guards lights drawn with the wrong LOD, or
+		/// with a LOD index past the last submesh, from a hand-edited descriptor.
+		/// </summary>
+		[Test]
+		public void CreateLods_MakesScreenSizesNonIncreasing_AndNegativeOnesZero()
+		{
+			var descriptor = Descriptor(
+				new SpotLightProxyDescriptor(0.1f, 8, 4),
+				new SpotLightProxyDescriptor(0.3f, 6, 4),
+				new SpotLightProxyDescriptor(-1f, 4));
+			var lods = SpotLightProxyMeshBuilder.CreateLods(descriptor);
+			var single = SpotLightProxyMeshBuilder.CreateLods(descriptor, 1);
+
+			try
+			{
+				CollectionAssert.AreEqual(new[] { 0.1f, 0.1f, 0f }, lods.ScreenSizes);
+				Assert.AreEqual(3, lods.Count);
+				Assert.AreEqual(3, lods.Mesh.subMeshCount);
+
+				Assert.AreEqual(1, single.Count);
+				Assert.AreEqual(1, single.Mesh.subMeshCount);
+				CollectionAssert.AreEqual(new[] { 0.1f }, single.ScreenSizes);
+				Assert.AreEqual(lods.Mesh.GetSubMesh(0).vertexCount, single.Mesh.vertexCount, "A limit of 1 keeps LOD 0.");
+			}
+			finally
+			{
+				Object.DestroyImmediate(lods.Mesh);
+				Object.DestroyImmediate(single.Mesh);
+				Object.DestroyImmediate(descriptor);
+			}
+		}
+
+		/// <summary>
+		/// A descriptor with more LODs than <see cref="SpotLightProxyArrayDescriptor.MaxLodCount"/> (the culling job's
+		/// buckets and the shape tables hold 8): the extra ones are dropped, not built. Spot twin of
+		/// <c>PointLightProxyMeshTests.CreateLods_KeepsAtMostMaxLodCount</c>. Guards a ninth LOD overrunning the culling
+		/// camera's fixed tables.
+		/// </summary>
+		[Test]
+		public void CreateLods_KeepsAtMostMaxLodCount()
+		{
+			var entries = new SpotLightProxyDescriptor[SpotLightProxyArrayDescriptor.MaxLodCount + 2];
+			for (var i = 0; i < entries.Length; i++)
+				entries[i] = new SpotLightProxyDescriptor(1f / (i + 1), 6, 4);
+
+			var descriptor = Descriptor(entries);
+			var lods = SpotLightProxyMeshBuilder.CreateLods(descriptor);
+
+			try
+			{
+				Assert.AreEqual(SpotLightProxyArrayDescriptor.MaxLodCount, lods.Count);
+				Assert.AreEqual(SpotLightProxyArrayDescriptor.MaxLodCount, lods.Mesh.subMeshCount);
+				Assert.AreEqual(SpotLightProxyArrayDescriptor.MaxLodCount, lods.ScreenSizes.Length);
+				Assert.AreEqual(SpotLightProxyArrayDescriptor.MaxLodCount, lods.Qualities.Length);
+			}
+			finally
+			{
+				Object.DestroyImmediate(lods.Mesh);
+				Object.DestroyImmediate(descriptor);
+			}
+		}
+
+		/// <summary>
+		/// Every kind of unusable descriptor must fail with an <see cref="System.ArgumentException"/>: the render pass
+		/// catches exactly that type to log an error and fall back to the built-in LODs. Any other exception type (from
+		/// MeshGen's own validation, say) would escape <c>FulumaRenderFeature.Create</c> and leave the renderer without
+		/// the feature. Spot twin of <c>PointLightProxyMeshTests.CreateLods_RejectsInvalidLods</c>.
+		/// </summary>
+		[Test]
+		public void CreateLods_RejectsInvalidLods_WithAnArgumentException()
+		{
+			AssertRejects("no LODs");
+			AssertRejects("a LOD without bands", new SpotLightProxyDescriptor(0f));
+			AssertRejects("a LOD with a null band array", new SpotLightProxyDescriptor(0f, (int[])null));
+			AssertRejects("a first band below 3", new SpotLightProxyDescriptor(0f, 2));
+			AssertRejects("a later band below 3", new SpotLightProxyDescriptor(0f, 6, 2));
+			AssertRejects("a negative band", new SpotLightProxyDescriptor(0f, 6, -4));
+			AssertRejects("a valid LOD followed by one without bands", new SpotLightProxyDescriptor(0.2f, 8, 4), new SpotLightProxyDescriptor(0f));
+
+			// Each LOD fits 16-bit indices on its own; together they need 80,004 vertices.
+			AssertRejects("more vertices than 16-bit indices address",
+				new SpotLightProxyDescriptor(0.2f, 40000), new SpotLightProxyDescriptor(0f, 40000));
+		}
+
 		[Test]
 		public void ProxyMesh_WindsOutward_AndEnclosesTheTrueVolume(
 			[Values(0, 1, 2, 3, 4)] int lod,
@@ -262,6 +359,29 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				var outside = Vector3.Dot(normal, point - onPlane);
 				if (outside > 1e-4f * range)
 					Assert.LessOrEqual(outside, 1e-4f * range, $"True volume point {point} lies outside the proxy.");
+			}
+		}
+
+		/// <summary>
+		/// LOD <paramref name="lod"/> of the default set (<see cref="CreateDescriptorData"/>), built on first use and kept
+		/// until the fixture ends. Callers must not change or destroy the mesh.
+		/// </summary>
+		private (Mesh mesh, SpotLightProxyShape shape) BuiltLod(int lod)
+		{
+			if (_builtLods.TryGetValue(lod, out var built))
+				return built;
+
+			var data = CreateDescriptorData();
+			try
+			{
+				var mesh = SpotLightProxyMeshBuilder.Create(data, lod, out var shape);
+				built = (mesh, shape);
+				_builtLods.Add(lod, built);
+				return built;
+			}
+			finally
+			{
+				data.Dispose();
 			}
 		}
 	}

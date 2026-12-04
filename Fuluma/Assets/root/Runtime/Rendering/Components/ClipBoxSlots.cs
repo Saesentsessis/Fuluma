@@ -26,12 +26,6 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 		/// </summary>
 		public static ClipBoxSlots None => default;
 
-		/// <summary>Whether both have the same box and role in every slot.</summary>
-		public static bool operator ==(ClipBoxSlots left, ClipBoxSlots right) => left.Equals(right);
-
-		/// <summary>Whether any slot differs in box or role.</summary>
-		public static bool operator !=(ClipBoxSlots left, ClipBoxSlots right) => left.Equals(right) == false;
-
 		// Boxes first, then roles: four references and four bytes pack into 40 B (one ClipBoxSlot per slot took 64 B).
 		[SerializeField, Tooltip("First clip box of the light. Leave empty to leave the slot unused.")]
 		private FakeLightClipBox box0;
@@ -159,5 +153,11 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 		/// <inheritdoc/>
 		public override readonly int GetHashCode()
 			=> HashCode.Combine(box0, box1, box2, box3, (byte)role0 | (byte)role1 << 8 | (byte)role2 << 16 | (byte)role3 << 24);
+
+		/// <summary>Whether both have the same box and role in every slot.</summary>
+		public static bool operator ==(ClipBoxSlots left, ClipBoxSlots right) => left.Equals(right);
+
+		/// <summary>Whether any slot differs in box or role.</summary>
+		public static bool operator !=(ClipBoxSlots left, ClipBoxSlots right) => left.Equals(right) == false;
 	}
 }

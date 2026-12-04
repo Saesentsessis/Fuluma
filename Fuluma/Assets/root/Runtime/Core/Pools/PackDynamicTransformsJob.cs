@@ -32,14 +32,17 @@ namespace Saesentsessis.Fuluma.Core.Pools
 
 			transform.GetPositionAndRotation(out var position, out var rotation);
 
-			Output[index] = new Placement
+			var placement = new Placement
 			{
 				Position = position,
 				Rotation = rotation
-			}.Pack();
+			};
+			Output[index] = placement.Pack();
 
+			// The rotation the GPU gets (normalized while ENABLE_FULUMA_ROTATION_NORMALIZATION is defined), so culling and
+			// drawing agree, as on the static paths.
 			var culling = CullingData[index];
-			culling.Place(position, rotation);
+			culling.Place(position, placement.UnitRotation);
 			CullingData[index] = culling;
 			CullingSpheres[index] = culling.BoundingSphere();
 		}

@@ -12,8 +12,8 @@
 </div>
 
 **Fuluma** (Fake Unity Voluma) is a high-performance, drop-in URP renderer feature that brings cheap analytical (fake)
-volumetric light to your scenes: thousands of static and dynamic spot light cones glowing through the air, shaded
-analytically instead of ray-marched, mobile first and with desktop support, in every URP rendering path.
+volumetric light to your scenes: thousands of static and dynamic spot light cones and point light spheres glowing
+through the air, shaded analytically instead of ray-marched, mobile first and with desktop support, in every URP rendering path.
 
 ## The Problem & The Solution
 
@@ -50,35 +50,49 @@ usually does. Performance is the package's first priority; measured results are 
 | Camera inside the volume        | Yes                                                  | Often breaks                | Yes                                                                                                              |
 | Scene geometry                  | Stops at depth                                       | Usually a soft depth fade   | Stops exactly at depth                                                                                           |
 | Shadows inside the volume       | Yes, from shadow maps                                | No                          | No (clip boxes limit where light glows)                                                                          |
-| Look and per-light styling      | Depends on the implementation                        | Usually the richest options | One analytical model with per-feature scattering options; per light: color, intensity, range, angles, clip boxes |
+| Look and per-light styling      | Depends on the implementation                        | Usually the richest options | One analytical model; per light: color, intensity, range, angles, clip boxes and a light profile (scattering, radial curve, two-color gradient, penumbra shape) |
 | Mobile                          | Expensive                                            | Cheap                       | Cheap; downsampled light buffer                                                                                  |
 
 Fuluma has one analytical light model. Its [Scattering](#scattering) settings (phase function, distance falloff,
 lamp glare) apply to every light a renderer feature draws; each light's look is then shaped by its color, intensity,
-range, cone angles and clip boxes rather than by per-light styling options. Per-light styling and more light models
-are on the [roadmap](#upcoming-changes).
+range, cone angles (spot lights) and clip boxes, and by a [light profile](#light-profiles) when it picks one: its own
+forward scattering, a radial brightness curve in place of the falloff, a two-color gradient from core to edge, and for
+spot lights the penumbra's shape.
 
 ## Core Features
 
 - **Lights and authoring**
   - `FakeSpotLight`: a standalone fake spot light with color, intensity, range and inner/outer cone angles.
-  - `LinkedFakeLight`: turns an existing Unity spot `Light` into a fake one that follows its color, color
+  - `FakePointLight`: a standalone fake point light, a glowing sphere with color, intensity and range.
+  - `LinkedFakeLight`: turns an existing Unity spot or point `Light` into a fake one that follows its color, color
     temperature, intensity, range and angles, every frame or only while editing.
   - Every light is static (placed once, moved on request) or dynamic (follows its Transform every frame).
   - Light stores: lights register in a store, and each renderer feature draws one store, so scenes can split their
     lights between features and cameras.
 - **Rendering**
-  - Analytical in-scattering: inverse-square falloff with a smooth range cut-off and an inner/outer cone penumbra,
-    integrated along each view ray up to the scene depth. No raymarching, no noise, no temporal passes.
-  - Correct with the camera inside a cone; a near-plane fade hides the edge the near plane cuts through it.
+  - Analytical in-scattering: inverse-square falloff with a smooth range cut-off (and, for spot lights, an
+    inner/outer cone penumbra), integrated along each view ray up to the scene depth. No raymarching, no noise, no
+    temporal passes.
+  - A pre-integrated [lookup table](#lookup-table): point lights read their whole integral from it (two texture
+    fetches per light, whatever the phase), and spot lights the part of each ray inside their inner cone. One table
+    serves every render feature, baked on the GPU or the CPU, with a slice only for what some light uses. Point lights
+    without a profile can draw in closed form instead, with no table at all.
+  - Correct with the camera inside a light; a near-plane fade hides the edge the near plane cuts through it.
   - Works with URP's RenderGraph and Compatibility Mode, from Unity 2022.3.
   - Scattering options: Henyey-Greenstein forward scattering (beams faint from the side, bright toward their lamp),
-    Unity's own light falloff (intensity means what a Unity Light's does) and point-lamp glare, each its own shader
-    variant.
+    Unity's own light falloff (intensity means what a Unity Light's does) and point-lamp glare.
+- **Light profiles**
+  - Per-light looks from assets: forward scattering, a radial brightness curve, a two-color gradient from core to edge
+    (exact along every ray), or a table you author; for spot lights also the penumbra's shape.
+  - A light's profile is part of the light: set on its component or with `LightStore.SetProfile`, kept by its store,
+    drawn the same by every render feature that draws the store.
+  - Lights without a profile draw exactly as before, so profiles cost only on the lights that use them.
+- **Quality and cost**
   - Fidelity features to trade quality against cost: scene depth, clip boxes, near-plane fade, wide cone precision
-    (exact glow near the axis of cones wider than about 160°) and proxy LODs.
-  - Shading quality per proxy LOD: Accurate, or Fast (one sample per view ray, about half the pixel cost), so far
-    lights can take the cheap path while close ones stay accurate.
+    (exact glow near the axis of cones wider than about 160°), proxy LODs, lookup tables, light profiles and their
+    two-color gradients (spot and point lights separately).
+  - Shading quality per spot light proxy LOD: Accurate, or Fast (one sample per view ray, about half the pixel cost),
+    so far lights can take the cheap path while close ones stay accurate.
 - **Light buffer**
   - Shade the lights at a fraction of the camera resolution (0.01 to 1) and upscale them bilinearly or depth-aware.
   - Optionally only large lights go through the buffer; small ones stay at full resolution.
@@ -90,16 +104,18 @@ are on the [roadmap](#upcoming-changes).
   - Dedicated shader variants for the common combinations (one box, a room with a cut-out, two rooms, two
     cut-outs), so lights pay only for the boxes they use. More shaping and clipping features are planned.
 - **Culling and performance**
-  - Burst culling per camera on worker threads, overlapping URP's own culling: an exact cone test, proxy mesh LODs
-    by screen size, and lights the camera is outside of drawn with early depth rejection.
+  - Burst culling per camera on worker threads, overlapping URP's own culling: an exact cone or sphere test, proxy
+    mesh LODs by screen size, and lights the camera is outside of drawn with early depth rejection.
+  - Culling is reused while nothing changed: a still camera over static lights costs almost no culling time.
   - One instanced draw per pool, pass and LOD; GPU data uploaded only where it changed; dynamic data written through
     rotating buffers by jobs.
   - No managed allocations per frame: native memory, Burst jobs and pooled GPU buffers.
 - **Code-first API**
-  - `LightStore` adds, moves, changes and removes lights and clip boxes from code, including batched moves of many
-    static lights in one Burst job. Components are optional.
+  - `LightStore` adds, moves, changes and removes lights and clip boxes from code, sets lights' profiles, and moves
+    many static lights in one Burst job. Components are optional.
 - **Editor tooling**
   - Scene view gizmos and handles for range, cone angles and clip boxes, and a combined inner/outer angle slider.
+    Static lights and boxes follow Scene view moves while editing.
   - An inspector status on every light and box: where it is registered, and which renderers draw its store, with a
     warning when none does.
   - Memory readouts next to every buffer capacity setting.
@@ -118,32 +134,37 @@ Fuluma is a 0.x preview: following Semantic Versioning, its public API may chang
 
 **Components**
 
-| Type               | Purpose                                                                   | Reference                                                                                                                      |
-|--------------------|---------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------|
-| `FakeSpotLight`    | A standalone fake spot light along the GameObject's forward axis.         | [Fake Spot Light](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/FakeSpotLight.md)        |
-| `LinkedFakeLight`  | A fake light that follows a Unity spot `Light` on the same GameObject.    | [Fake Light (Linked)](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/LinkedFakeLight.md)  |
-| `FakeLightClipBox` | An oriented box that limits where lights glow, as a Keep or Subtract box. | [Fake Light Clip Box](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/FakeLightClipBox.md) |
+| Type               | Purpose                                                                    | Reference                                                                                                                      |
+|--------------------|----------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------|
+| `FakeSpotLight`    | A standalone fake spot light along the GameObject's forward axis.          | [Fake Spot Light](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/FakeSpotLight.md)        |
+| `FakePointLight`   | A standalone fake point light around the GameObject's position.            | [Fake Point Light](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/FakePointLight.md)      |
+| `LinkedFakeLight`  | A fake light that follows a Unity spot or point `Light` on its GameObject. | [Fake Light (Linked)](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/LinkedFakeLight.md)  |
+| `FakeLightClipBox` | An oriented box that limits where lights glow, as a Keep or Subtract box.  | [Fake Light Clip Box](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/FakeLightClipBox.md) |
 
 **Assets**
 
-| Type                            | Purpose                                                                                          | Reference                                                                                                                                      |
-|---------------------------------|--------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------|
-| `LightStore`                    | Holds lights and clip boxes in native memory; the code API for adding, moving and removing them. | [Light Store](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/LightStore.md)                               |
-| `SpotLightProxyArrayDescriptor` | The proxy mesh LODs spot lights are drawn with, picked by screen size.                           | [Spot Light Proxy Array](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/SpotLightProxyArrayDescriptor.md) |
+| Type                             | Purpose                                                                                          | Reference                                                                                                                                        |
+|----------------------------------|--------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------|
+| `LightStore`                     | Holds lights and clip boxes in native memory; the code API for adding, moving and removing them. | [Light Store](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/LightStore.md)                                 |
+| `SpotLightProxyArrayDescriptor`  | The proxy mesh LODs spot lights are drawn with, picked by screen size.                           | [Spot Light Proxy Array](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/SpotLightProxyArrayDescriptor.md)   |
+| `PointLightProxyArrayDescriptor` | The proxy mesh LODs point lights are drawn with, picked by screen size.                          | [Point Light Proxy Array](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/PointLightProxyArrayDescriptor.md) |
+| `LightProfile`                   | A light's look: scattering, radial brightness curve or authored table, optional two-color gradient; set per light (a component's Profile, `LightStore.SetProfile`). | [Light Profile](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/LightProfile.md)                             |
+| `SpotLightProfile`               | A light profile plus the shape of a spot light's penumbra, set on spot lights like a Light Profile. | [Spot Light Profile](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/SpotLightProfile.md)                    |
 
 ## Quick Start
 
 1. Add the render feature to your URP renderer: select the Universal Renderer asset, click **Add Renderer Feature**
    and pick **Fuluma Render Feature**. The defaults draw every light in the default light store.
 
-   ![Fuluma Render Feature on a Universal Renderer, with its default settings](https://raw.githubusercontent.com/Saesentsessis/Fuluma/main/resources/images/FulumaRenderFeatureInspector.png)
+   ![Fuluma Render Feature on a Universal Renderer, with its default settings (sections folded)](https://raw.githubusercontent.com/Saesentsessis/Fuluma/main/resources/images/FulumaRenderFeatureInspector.png)
 2. Add a light: **GameObject > Light > Volumetric > Fake Spot Light**, then aim it like any spot light (it shines
-   along its blue +Z axis). Its inspector shows whether a renderer feature draws it.
+   along its blue +Z axis), or **Fake Point Light** for a glowing sphere. Its inspector shows whether a renderer
+   feature draws it.
 
-   ![The GameObject > Light > Volumetric menu](https://raw.githubusercontent.com/Saesentsessis/Fuluma/main/resources/images/CreateVolumetricLightMenu.png)
-   ![A selected Fake Spot Light: its cone gizmo with range and angle handles, and its inspector with the status box](https://raw.githubusercontent.com/Saesentsessis/Fuluma/main/resources/images/FakeSpotLightGizmos.png)
-3. Already have Unity spot Lights? Add **Fake Light (Linked)** to them, and they glow with the Light's color,
-   intensity, range and angles.
+   ![The GameObject > Light > Volumetric menu: Fake Spot Light, Fake Spot Light (Linked), Fake Point Light, Fake Point Light (Linked), Fake Light Clip Box](https://raw.githubusercontent.com/Saesentsessis/Fuluma/main/resources/images/CreateVolumetricLightMenu.png)
+   ![A selected Fake Spot Light: its cone gizmo with range and angle handles, and its inspector with the status box and the Profile field](https://raw.githubusercontent.com/Saesentsessis/Fuluma/main/resources/images/FakeSpotLightGizmos.png)
+3. Already have Unity spot or point Lights? Add **Fake Light (Linked)** to them, and they glow with the Light's
+   color, intensity, range and angles.
 
 Lights can also be added from code, without components:
 
@@ -168,6 +189,11 @@ LightHandle lamp = store.AddSpotLight(
 
 // A dynamic light: follows a Transform every frame.
 LightHandle headlight = store.AddSpotLight(carTransform, light);
+
+// A point light: only a position.
+var bulb = PointLightData.Default;
+bulb.Range = 3f;
+LightHandle glow = store.AddPointLight(new Vector3(2f, 2.5f, 0f), bulb);
 
 // A clip box: the lamp glows only inside its room.
 ClipBoxHandle room = store.AddClipBox(
@@ -316,8 +342,11 @@ acceptable for the project.
 
 ### Scattering
 
-The **Scattering** settings of the render feature choose the light model. Each option is its own shader variant, so a
-project pays only for what it picks. The defaults (Isotropic, Range Scaled, no glare) are the original model.
+The **Scattering** settings of the render feature choose the light model for every light without a
+[light profile](#light-profiles). The defaults (Isotropic, Range Scaled, no glare) are the original model. Point lights
+draw every option through the [lookup table](#lookup-table) at the same cost; for spot lights, and for point lights in
+closed form (**Point Light Lookup Table** off), Henyey-Greenstein is a shader variant, as is Unity falloff for spot
+lights, so a project pays only for what it picks.
 
 - **Scattering Phase**
   - *Isotropic* (default): the haze scatters light equally in every direction, so a beam looks equally bright from
@@ -325,9 +354,12 @@ project pays only for what it picks. The defaults (Isotropic, Range Scaled, no g
   - *Henyey-Greenstein*: the haze scatters light mostly onward, as real haze does: beams look faint from the side and
     bright when you look toward their lamp. **Scattering Anisotropy** (0 to 0.95, default 0.7) sets how strongly: 0
     scatters equally in every direction, real haze sits around 0.7 to 0.85. It redistributes light without adding
-    any. Above 0.8 the glow toward the lamp gets less accurate: the shader takes a fixed number of samples along the
-    ray, and the sharper forward peak outgrows them. Against an exact integral, the worst view ray is off by up to about
-    14% at 0.8 and a third at 0.9. The whole range stays available; judge high values by eye.
+    any. Point lights, and the inner cone of spot lights with **Spot Light Lookup Table** on (the default), read it
+    from the lookup table and stay within about 1% at any value. A spot light's penumbra takes a fixed number of
+    samples along the ray, which the sharper forward peak outgrows above 0.8: against an exact integral, the worst view
+    ray there is off by up to about 14% at 0.8 and a third at 0.9. Point lights in closed form stay within about 1% on
+    average on Accurate LODs at any value; Fast LODs are about 10% off on average from 0.8. The whole range stays
+    available; judge high values by eye.
 - **Distance Falloff**
   - *Range Scaled* (default): inverse square scaled by the light's range, so a light looks the same at any size and
     its intensity is relative to that size.
@@ -338,12 +370,90 @@ project pays only for what it picks. The defaults (Isotropic, Range Scaled, no g
   - *Point*: a point lamp. The glow keeps growing toward it, so the lamp glares where rays pass close to it, most of
     all when looking into it.
 
-Henyey-Greenstein evaluates the phase function at every integration sample, so it is the one option with a noticeable
-cost: +14% on a Mali-G52 (+7% on a Mali-G77) at full resolution and +11% (+4%) with a 0.5 buffer, in the stress
-scene described under [Fidelity Features](#fidelity-features). Unity falloff and point glare add almost nothing: at
-most +3% and below 1%.
+For spot lights, Henyey-Greenstein evaluates the phase function at every integration sample, so it is the one option
+with a noticeable cost: +14% on a Mali-G52 (+7% on a Mali-G77) at full resolution and +11% (+4%) with a 0.5 buffer, in
+the stress scene described under [Fidelity Features](#fidelity-features), measured before the inner cone came from the
+lookup table. Unity falloff and point glare add almost nothing: at most +3% and below 1%. Point lights drawn through
+the lookup table pay nothing extra for any of them.
 
 ![The same three beams with Isotropic and Henyey-Greenstein scattering, seen from the side and looking toward the lamp](https://raw.githubusercontent.com/Saesentsessis/Fuluma/main/resources/images/ScatteringPhase.jpg)
+
+### Light Profiles
+
+A **light profile** gives lights a look of their own instead of the feature's Scattering settings. Create one with
+**Assets > Create > Saesentsessis > Fuluma > Light Profile** (or **Spot Light Profile**) and set it as the **Profile**
+of a Fake Point Light, Fake Spot Light or Fake Light (Linked). The field's **…** button lists the project's profiles
+with a preview of each, and the line under it says what the light draws with. Empty, the light uses the Scattering
+settings.
+
+- **Source**
+  - *Model*: Henyey-Greenstein with the profile's own **Anisotropy**, and the feature's falloff and glare.
+  - *Curve*: an **Anisotropy** and a **Radial Profile** curve, the haze's brightness from the lamp (0) to the range (1),
+    in place of the falloff's fade. A flat start then a fall gives a soft-edged sphere or cone.
+  - *Raw Table*: a texture holding the integral itself, for looks no curve describes (format in the manual).
+- **Color Mode** *Two-Color Gradient*: a **Core Color** blends into an **Edge Color** by a **Blend** curve over the
+  distance from the lamp, exact along every view ray (not one color per ray), times the light's own color.
+- **Spot Light Profile**: a light profile plus an **Angular Profile** curve, the penumbra's brightness from the inner
+  cone to the outer cone: a hard edge, a soft one, or a ring.
+
+![A point light and a spot light without a profile, with a Curve profile (flat core, hard penumbra) and with a Two-Color Gradient (warm core, blue edge)](https://raw.githubusercontent.com/Saesentsessis/Fuluma/main/resources/images/LightProfiles.jpg)
+
+![A point light with a ringed radial profile and a yellow-to-magenta gradient, and a spot light with a ringed angular profile and cyan and red bands along the beam, each annotated with its curves](https://raw.githubusercontent.com/Saesentsessis/Fuluma/main/resources/images/LightProfilesUnusual.jpg)
+
+From code, a profile is set on a light of the store, like its clip boxes; null goes back to the Scattering settings:
+
+```C#
+var bulb = PointLightData.Default;
+bulb.Range = 3f;
+LightHandle glow = store.AddPointLight(new Vector3(2f, 2.5f, 0f), bulb);
+store.SetProfile(glow, warmHaze); // a LightProfile asset
+
+fakeSpotLight.Profile = beamProfile; // on a component: pushed to its store at once
+```
+
+The store keeps the profiles its lights use (up to `LightStore.MaxProfiles`, 65535 at once), so a light looks the same
+whichever render feature draws it. A feature draws them while its **Spot Light Profiles** / **Point Light Profiles**
+fidelity features are on, and their two-color gradients while **Spot Light Profile Colors** / **Point Light Profile
+Colors** are on too (all on by default); off, profiled lights draw like unprofiled ones, or monochrome (see
+[Fidelity Features](#fidelity-features)).
+
+Lights without a profile draw exactly as before; only the lights that use one pay for it. Each profile in use takes one
+slice of the [lookup table](#lookup-table) (128 KB at the default size, 256 KB for a two-color one); profiles no
+light uses take nothing. A
+two-color gradient added 13-15% GPU time to 1024 point lights on Mali phones, and profiled spot lights cost 5-25% more
+than unprofiled ones. Editing a profile's curves rebakes its slice on the next frame; recoloring it rebakes nothing.
+Details: [Light Profile](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/LightProfile.md),
+[Spot Light Profile](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/SpotLightProfile.md).
+
+### Lookup Table
+
+Point lights, profiled spot lights and the inner cone of every Accurate spot light read their glow from a
+pre-integrated lookup table: the integral along a view ray through the light, for every ray offset, baked once per
+profile. A ray's glow is then two texture reads, whatever the phase or the profile; point lights stay within about 1%
+of an exact integral even at strong forward scattering. For lights without a profile, the **Spot Light Lookup Table**
+and **Point Light Lookup Table** fidelity features (below) decide.
+
+- **One table for the whole project.** Every Fuluma render feature shares it, with one slice per profile (or
+  Scattering settings) some light uses. A slice no light uses stays for **Lookup Table Release Delay** (15 s), so a
+  light that comes back reuses it; `FulumaRenderFeature.ReleaseUnusedLookupSlices()` frees them at the next frame.
+- **Lookup Table Rows** (default 128) sets the table's size and memory: 128 KB per slice at 128 rows, 32 KB at 64,
+  512 KB at 256 (twice that for a two-color profile's slice). **Lookup Table Accuracy**: *Sqrt Chord Columns* (default) or *Accurate Chord Columns*, a little more
+  accurate for rays passing very close to a point lamp, for about a fifth more point light shading.
+- **Lookup Table Baking**: *Prefer GPU Compute* (default), *GPU Raster* or *CPU* (Burst jobs). A type the device can't
+  do falls back to the next one: OpenGL ES and WebGL bake by GPU raster. Bakes run once per slice, on the first camera
+  that draws it, and again only when what the slice is baked from changes.
+- **Lookup Table Strategy**: *Fewer Rebuilds* (default) grows the table by doubling and keeps freed slices for later;
+  *Least Memory* holds exactly the slices in use.
+- **Spot Light Lookup Table** (a fidelity feature, on by default): Accurate spot lights take their inner cone from the
+  table instead of sampling it, which is cheaper (4-8% on a Mali-G52, 2.5-6% on a Mali-G77) and exact toward the lamp
+  at any anisotropy.
+- **Point Light Lookup Table** (a fidelity feature, on by default): off, point lights without a profile draw in closed
+  form and take no slice. That is exact with Isotropic scattering and costs about what the table does; with
+  Henyey-Greenstein it adds 3 phase samples per ray, costs about 2.2 times the table on Mali phones (1.8 times on Fast
+  LODs) and stays within about 1% on average at any anisotropy on Accurate LODs (Fast LODs: about 10% from 0.8).
+  Profiled point lights always read the table.
+
+Details: [Lookup Tables](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/LookupTables.md).
 
 ### Fidelity Features
 
@@ -368,11 +478,32 @@ and, for Wide Cone Precision, on a desktop GPU; values on other hardware and in 
   and under 1% on a Mali-G77, at full resolution and with a 0.5 buffer; culling time didn't change measurably.
   Each LOD also picks its shading quality (Accurate or Fast) in the
   [Spot Light Proxy Array](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/SpotLightProxyArrayDescriptor.md#quality).
+- **Point Light LODs**: the same for point lights, with the
+  [Point Light Proxy Array](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/PointLightProxyArrayDescriptor.md).
+  Not measured on devices yet.
+- **Spot Light Lookup Table**: Accurate spot lights without a profile take the part of each ray inside their inner
+  cone from the [lookup table](#lookup-table). Off, they sample it like the penumbra, which is less accurate toward the
+  lamp at high anisotropy; the table saved 4-8% on a Mali-G52 and 2.5-6% on a Mali-G77.
+- **Point Light Lookup Table**: point lights without a profile draw through the lookup table. Off, they draw in closed
+  form with no table slice: exact and about as cheap with Isotropic scattering, slower and less accurate with
+  Henyey-Greenstein (see [Lookup Table](#lookup-table)). Their proxy LODs' Quality then picks 5 or 3 phase samples.
+- **Spot Light Profiles**, **Point Light Profiles**: lights of that type draw with their
+  [light profile](#light-profiles). Off, profiled lights draw like lights without one (the Scattering settings),
+  and builds drop the profiled variants of that type.
+- **Spot Light Profile Colors**, **Point Light Profile Colors**: profiles with a two-color gradient draw it on lights
+  of that type (with the type's Profiles on too). Off, they draw monochrome, in the light's color, and builds drop the
+  two-color variants of that type.
+
+The lookup table and profile features apply from the next frame, without rebuilding the passes.
+
+> [!NOTE]
+> Render features saved before Point Light LODs and the lookup table and profile features existed keep the fidelity
+> flags they were saved with, so these are off on them: tick them in the feature's **Fidelity Features**.
 
 ### Shader Variant Stripping
 
-Fuluma's shaders have many keyword variants (4320 for the spot light shader). Player builds include only the ones you
-need, chosen on **Project Settings > Fuluma**:
+Fuluma's shaders have many keyword variants (17,280 for the spot light shader, 5,760 for the point light shader).
+Player builds include only the ones you need, chosen on **Project Settings > Fuluma**:
 
 - **Mode**
   - *Automatic* (default): keeps what the Fuluma render features of the build's URP assets (every Quality level, and
@@ -394,9 +525,20 @@ consoles, where devices differ. If a build draws with a stripped variant, Unity 
 error in development builds). After changing these settings, rebuild asset bundles cleanly: the change doesn't alter
 their hashes.
 
+Light profiles are set on lights, often at runtime, so Automatic decides their variants by the feature's fidelity
+features, not by the profiles in use: a light type's profiled variants are kept while its **Profiles** feature is on,
+and its two-color variants while **Profile Colors** is on too. They are on by default, so a new feature keeps about
+three times the spot light variants and twice the point light variants of one without profiles (each variant stays
+resident in a player's memory: about 24 KB per spot light variant and 14 KB per point light variant). Turn them off on
+features that never draw profiles, and the Profile Colors ones where no profile has a two-color gradient, to build
+fewer variants; with Automatic stripping, a build logs a note for a feature that has them on while the project has no
+Light Profile asset. The point light closed form's variants are kept only with **Point Light Lookup Table** off, with
+the feature's Scattering Phase and the qualities its point proxy LODs use.
+
 > [!WARNING]
-> A Custom selection can strip a GPU buffer type that some device picks, which then draws wrong or no glow. Player builds
-> log a warning for each such buffer type, graphics API and feature.
+> A Custom selection or an excluded combination can strip variants a render feature draws with (a GPU buffer type some
+> device picks, a lookup table switch, a profile kind, a quality...); its lights then draw wrong or no glow. Player
+> builds log a warning for each such value, naming the feature and the shader.
 
 ![Project Settings > Fuluma in Automatic mode, with the preview of the kept variants](https://raw.githubusercontent.com/Saesentsessis/Fuluma/main/resources/images/FulumaProjectSettings.png)
 
@@ -447,11 +589,11 @@ that Unity version's URP doesn't offer the render path to renderer features.
 |-----------------------------------------------|----------|
 | Windows, Direct3D 12 (Editor and player)      | Verified |
 | Windows, Direct3D 11 (Editor)                 | Verified |
-| Android, Vulkan (Mali-G52, Mali-G77)          | Verified |
+| Android, Vulkan (Mali-G52, Mali-G77, Adreno 618) | Verified |
 | Android, OpenGL ES 3.2 (Mali-G52, Mali-G77)   | Verified |
 | Android, OpenGL ES 3.0, 3.1                   | Expected |
 | Web, WebGPU (Chrome on Windows, Unity 6000.0) | Verified |
-| Web, WebGL 2 (Chromium, Unity 6000.0)         | Verified |
+| Web, WebGL 2 (Chromium, Unity 6000.0, 6000.7) | Verified |
 | Desktop, OpenGL Core                          | Untested |
 | iOS and macOS, Metal                          | Untested |
 | Consoles                                      | Untested |
@@ -500,9 +642,9 @@ As a practical floor, Fuluma is profiled on a budget phone with a Mali-G51 GPU (
 - [`com.unity.burst`](https://docs.unity3d.com/Packages/com.unity.burst@latest) **1.8.25** or newer
 - [`com.unity.collections`](https://docs.unity3d.com/Packages/com.unity.collections@latest) **2.6.2** or newer
 - [`com.unity.mathematics`](https://docs.unity3d.com/Packages/com.unity.mathematics@latest) **1.3.3** or newer
-- [`com.saesentsessis.unity-collections-specialized`](https://github.com/Saesentsessis/Unity-Collections-Specialized) **0.3.0** or newer
-- [`com.saesentsessis.unity-meshgen`](https://github.com/Saesentsessis/Unity-MeshGen) **0.2.0** or newer
-- [`com.saesentsessis.unity-shaderworks`](https://github.com/Saesentsessis/unity-shaderworks) **0.2.0** or newer
+- [`com.saesentsessis.unity-collections-specialized`](https://github.com/Saesentsessis/Unity-Collections-Specialized) **0.3.1** or newer
+- [`com.saesentsessis.unity-meshgen`](https://github.com/Saesentsessis/Unity-MeshGen) **0.3.0** or newer
+- [`com.saesentsessis.unity-shaderworks`](https://github.com/Saesentsessis/unity-shaderworks) **0.2.1** or newer
 
 ## Installation
 
@@ -519,7 +661,7 @@ Or manually add the scoped registry to your `Packages/manifest.json`:
 ```json
 {
   "dependencies": {
-    "com.saesentsessis.fuluma": "0.3.1"
+    "com.saesentsessis.fuluma": "0.4.0"
   },
   "scopedRegistries": [
     {
@@ -539,7 +681,7 @@ Unity MeshGen and ShaderWorks).
 ### Method 2: Unity package installer
 
 1. Download the latest `.unitypackage` from [GitHub Releases page](https://github.com/Saesentsessis/Fuluma/releases).
-   - _Direct Link:_ [Fuluma-Installer.unitypackage](https://github.com/Saesentsessis/Fuluma/releases/download/0.3.1/Fuluma-Installer.unitypackage)
+   - _Direct Link:_ [Fuluma-Installer.unitypackage](https://github.com/Saesentsessis/Fuluma/releases/download/0.4.0/Fuluma-Installer.unitypackage)
 2. Import the downloaded package into your Unity project.
 3. The installer will automatically configure OpenUPM in your `manifest.json` file and install the package dependencies.
 
@@ -555,34 +697,40 @@ Unity MeshGen and ShaderWorks).
 You can specify exact release version of this package like this:
 
 ```
-https://github.com/Saesentsessis/Fuluma.git?path=Fuluma/Assets/root#0.3.1
+https://github.com/Saesentsessis/Fuluma.git?path=Fuluma/Assets/root#0.4.0
 ```
 
 Git dependencies of a git package are not resolved by Unity, so add the three dependency repositories first, the same
 way:
 
 ```
-https://github.com/Saesentsessis/Unity-Collections-Specialized.git?path=Unity-Collections-Specialized/Assets/root#0.3.0
+https://github.com/Saesentsessis/Unity-Collections-Specialized.git?path=Unity-Collections-Specialized/Assets/root#0.3.1
 ```
 
 ```
-https://github.com/Saesentsessis/Unity-MeshGen.git?path=Unity-MeshGen/Assets/root#0.2.0
+https://github.com/Saesentsessis/Unity-MeshGen.git?path=Unity-MeshGen/Assets/root#0.3.0
 ```
 
 ```
-https://github.com/Saesentsessis/unity-shaderworks.git?path=unity-shaderworks/Assets/root#0.2.0
+https://github.com/Saesentsessis/unity-shaderworks.git?path=unity-shaderworks/Assets/root#0.2.1
 ```
 
 ## Upcoming Changes
 
 Rough sketches, not commitments — anything here may change shape or not ship at all.
 
-- [ ] **Fake point lights**, with `LinkedFakeLight` following Unity point lights too.
+- [ ] **Point light performance numbers** on desktop GPUs (phones: see
+  [Performance](https://github.com/Saesentsessis/Fuluma/blob/main/Fuluma/Assets/root/Documentation~/Performance.md)).
+- [ ] **Fake area lights**: a rectangle of glowing volume in front of a 2D emitter, with `LinkedFakeLight` following
+  Unity's rectangle area Lights too.
 - [ ] **Data textures**, for devices without constant buffer offsets.
-- [ ] **Per-light styling and more light models**, beyond the Scattering settings shared by every light of a feature.
+- [ ] **More light models and profile options**: a custom phase curve, more than two colors, a command that saves a
+  baked table as a texture to start a Raw Table profile from.
+- [ ] **A response curve at the light buffer's composite**: soft clipping where many lights overlap, or a shift toward
+  white at high intensity.
 - [ ] **More shaping and clipping features** beyond oriented clip boxes.
 - [ ] **Samples**: showcase scenes for each feature, and the benchmark scene behind the performance numbers.
-- [ ] **GPU culling** (`CullingBackend.PreferGPU` currently falls back to the CPU).
+- [ ] **GPU culling** (the render feature's culling currently always runs on the CPU).
 - [ ] **Culling bounds from keep boxes**, so lights confined to a room are culled by the room instead of their whole
   cone.
 - [ ] **Batched clipbox/light adds/removes/sets** from native arrays.

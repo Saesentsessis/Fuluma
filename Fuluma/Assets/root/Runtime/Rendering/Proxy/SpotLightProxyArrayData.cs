@@ -17,7 +17,7 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 	{
 		/// <summary>
 		/// Creates the built-in LOD set used when no <see cref="SpotLightProxyArrayDescriptor"/> is assigned (every LOD
-		/// <see cref="SpotLightQuality.Accurate"/>).
+		/// <see cref="LightQuality.Accurate"/>).
 		/// </summary>
 		/// <param name="allocator">Allocator of the result's arrays; the caller disposes the result.</param>
 		public static SpotLightProxyArrayData CreateDefault(Allocator allocator)
@@ -29,7 +29,7 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 			var resolutions = new NativeArray<int>(lod0.Length + lod1.Length + lod2.Length, allocator, NativeArrayOptions.UninitializedMemory);
 			var lodRanges = new NativeArray<BufferRange>(3, allocator, NativeArrayOptions.UninitializedMemory);
 			var screenSizes = new NativeArray<float>(3, allocator, NativeArrayOptions.UninitializedMemory);
-			var qualities = new NativeArray<SpotLightQuality>(3, allocator); // all Accurate (0)
+			var qualities = new NativeArray<LightQuality>(3, allocator); // all Accurate (0)
 
 			var offset = 0;
 			Append(lod0, 0, 0.25f);
@@ -52,7 +52,7 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 		private NativeArray<int> _resolutions;
 		private NativeArray<BufferRange> _lodRanges;
 		private NativeArray<float> _screenSizes;
-		private NativeArray<SpotLightQuality> _qualities;
+		private NativeArray<LightQuality> _qualities;
 
 		/// <summary>
 		/// Takes ownership of the four arrays: <see cref="Dispose"/> frees them.
@@ -64,7 +64,7 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 		/// <exception cref="ArgumentException"><paramref name="lodRanges"/>, <paramref name="screenSizes"/> and
 		/// <paramref name="qualities"/> differ in length.</exception>
 		public SpotLightProxyArrayData(NativeArray<int> resolutions, NativeArray<BufferRange> lodRanges, NativeArray<float> screenSizes,
-			NativeArray<SpotLightQuality> qualities)
+			NativeArray<LightQuality> qualities)
 		{
 			if (lodRanges.Length != screenSizes.Length)
 				throw new ArgumentException($"{lodRanges.Length} LOD ranges but {screenSizes.Length} screen sizes.", nameof(screenSizes));
@@ -99,7 +99,7 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 
 		internal readonly NativeArray<float> ScreenSizes => _screenSizes;
 
-		internal readonly NativeArray<SpotLightQuality> Qualities => _qualities;
+		internal readonly NativeArray<LightQuality> Qualities => _qualities;
 
 		/// <summary>
 		/// Smallest screen size (bounding-sphere diameter over screen height) a light is drawn with LOD
@@ -109,10 +109,10 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 
 		/// <summary>
 		/// How accurately LOD <paramref name="index"/>'s lights are shaded. Values outside the enum read as
-		/// <see cref="SpotLightQuality.Accurate"/>.
+		/// <see cref="LightQuality.Accurate"/>.
 		/// </summary>
-		public readonly SpotLightQuality GetQuality(int index) =>
-			_qualities[index] == SpotLightQuality.Fast ? SpotLightQuality.Fast : SpotLightQuality.Accurate;
+		public readonly LightQuality GetQuality(int index) =>
+			_qualities[index] == LightQuality.Fast ? LightQuality.Fast : LightQuality.Accurate;
 
 		/// <summary>
 		/// LOD <paramref name="index"/> (0 = finest), as a read-only view valid until <see cref="Dispose"/>.
@@ -122,6 +122,15 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 			var range = _lodRanges[index];
 
 			return new SpotLightProxyData(_resolutions.GetSubArray(range.Index, range.Length).AsReadOnly());
+		}
+
+		/// <summary>
+		/// Band resolutions of one LOD as a sub-array of the owned memory (valid until <see cref="Dispose"/>).
+		/// </summary>
+		internal readonly NativeArray<int> GetBandResolutions(int index)
+		{
+			var range = _lodRanges[index];
+			return _resolutions.GetSubArray(range.Index, range.Length);
 		}
 
 		/// <summary>
@@ -142,15 +151,6 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 				_qualities.Dispose();
 
 			this = default;
-		}
-
-		/// <summary>
-		/// Band resolutions of one LOD as a sub-array of the owned memory (valid until <see cref="Dispose"/>).
-		/// </summary>
-		internal readonly NativeArray<int> GetBandResolutions(int index)
-		{
-			var range = _lodRanges[index];
-			return _resolutions.GetSubArray(range.Index, range.Length);
 		}
 	}
 }

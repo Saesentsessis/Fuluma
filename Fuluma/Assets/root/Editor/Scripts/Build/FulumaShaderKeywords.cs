@@ -17,6 +17,7 @@ namespace Saesentsessis.Fuluma.Editor.Build
 	internal static class FulumaShaderKeywords
 	{
 		public const string SpotLightShaderName = "Hidden/Fuluma/Analytical/SpotLight";
+		public const string PointLightShaderName = "Hidden/Fuluma/Analytical/PointLight";
 		public const string LightBufferShaderName = "Hidden/Fuluma/LightBuffer";
 
 		public const int DepthTexture = 0;
@@ -24,6 +25,20 @@ namespace Saesentsessis.Fuluma.Editor.Build
 		public const int DepthInputAttachmentMsaa = 2;
 		public const int DepthLowResolution = 3;
 		public const int DepthNone = 4;
+
+		public const int StructuredBuffers = 0;
+		public const int ConstantBuffers = 1;
+		public const int LargeConstantBuffers = 2;
+
+		public const int QualityAccurate = 0;
+		public const int QualityFast = 1;
+
+		public const int PointTableLookup = 0;
+		public const int PointClosedForm = 1;
+
+		public const int SpotProfileNone = 0;
+		public const int SpotProfileMonochrome = 1;
+		public const int SpotProfileTwoColor = 2;
 
 		public static readonly KeywordGroup DepthSource = new("depthSource", "Scene Depth Source", new[]
 		{
@@ -36,10 +51,6 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			KeywordValue.Of("_DEPTH_NONE", "No scene depth")
 		});
 
-		public const int StructuredBuffers = 0;
-		public const int ConstantBuffers = 1;
-		public const int LargeConstantBuffers = 2;
-
 		// Every value is a keyword (multi_compile without "_"): a variant always has one of them.
 		public static readonly KeywordGroup GpuBufferType = new("gpuBufferType", "GPU Buffer Type", new[]
 		{
@@ -47,8 +58,6 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			KeywordValue.Of("_FULUMA_CONSTANT_BUFFERS", "Constant buffers (16 KB windows)"),
 			KeywordValue.Of("_FULUMA_CONSTANT_BUFFERS_LARGE", "Constant buffers (64 KB windows)")
 		});
-
-		public static readonly KeywordGroup NearPlaneFade = OnOff("nearPlaneFade", "Near Plane Fade", "_FULUMA_NEAR_FADE");
 
 		public static readonly KeywordGroup ClipClass = new("clipClass", "Clip Boxes", new[]
 		{
@@ -74,14 +83,23 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			KeywordValue.Of("_FULUMA_FALLOFF_UNITY", "Unity")
 		});
 
-		public static readonly KeywordGroup LampGlare = new("lampGlare", "Lamp Glare", new[]
+		/// <summary>
+		/// Whether a point light's profile draws with a two-color gradient (culling draws those lights apart).
+		/// </summary>
+		public static readonly KeywordGroup PointLightProfileColor = new("pointLightProfileColor", "Point Light Profile Color", new[]
 		{
-			KeywordValue.None("None"),
-			KeywordValue.Of("_FULUMA_POINT_LAMP", "Point")
+			KeywordValue.None("Monochrome"),
+			KeywordValue.Of("_FULUMA_2COLOR_GRADIENT_PROFILE", "Two-color gradient")
 		});
 
-		public const int QualityAccurate = 0;
-		public const int QualityFast = 1;
+		/// <summary>
+		/// The point light lookup table's column layout (<c>FulumaRenderFeature.LookupTableAccuracy</c>).
+		/// </summary>
+		public static readonly KeywordGroup PointLightLookupAccuracy = new("lookupTableAccuracy", "Point Light Lookup Accuracy", new[]
+		{
+			KeywordValue.None("Sqrt Chord Columns"),
+			KeywordValue.Of("_FULUMA_ACCURATE_CHORD_COLUMNS", "Accurate Chord Columns")
+		});
 
 		/// <summary>
 		/// The shading quality of a proxy LOD (<c>SpotLightProxyDescriptor.Quality</c>).
@@ -90,6 +108,47 @@ namespace Saesentsessis.Fuluma.Editor.Build
 		{
 			KeywordValue.None("Accurate"),
 			KeywordValue.Of("_FULUMA_ONE_SAMPLE", "Fast")
+		});
+
+		/// <summary>
+		/// The spot lights' inner cone from the shared lookup table (<c>FulumaRenderFeature.UseSpotLightLookupTable</c>).
+		/// </summary>
+		public static readonly KeywordGroup SpotLightLookupTable = new("spotLightLookupTable", "Spot Light Lookup Table", new[]
+		{
+			KeywordValue.None("Off"),
+			KeywordValue.Of("_FULUMA_SPOT_INNER_TABLE", "Inner Cone")
+		});
+
+		/// <summary>
+		/// The shading quality of a point light proxy LOD (<c>PointLightProxyDescriptor.Quality</c>): only the closed form
+		/// under Henyey-Greenstein scattering reads it.
+		/// </summary>
+		public static readonly KeywordGroup PointLightQuality = new("pointLightQuality", "Point Light Quality", new[]
+		{
+			KeywordValue.None("Accurate"),
+			KeywordValue.Of("_FULUMA_ONE_SAMPLE", "Fast")
+		});
+
+		/// <summary>
+		/// Unprofiled point lights through the shared lookup table or in closed form
+		/// (<c>FulumaRenderFeature.UsePointLightLookupTable</c> off).
+		/// </summary>
+		public static readonly KeywordGroup PointLightLookupTable = new("pointLightLookupTable", "Point Light Lookup Table", new[]
+		{
+			KeywordValue.None("Table"),
+			KeywordValue.Of("_FULUMA_POINT_CLOSED_FORM", "Closed Form")
+		});
+
+		/// <summary>
+		/// Profiled spot lights (<c>LightStore.SetProfile</c>, with <c>FulumaRenderFeature.UseSpotLightProfiles</c>), drawn
+		/// through the lookup table, and those whose profile has a two-color gradient (with
+		/// <c>FulumaRenderFeature.UseSpotLightProfileColors</c>).
+		/// </summary>
+		public static readonly KeywordGroup SpotLightProfile = new("spotLightProfile", "Spot Light Profile", new[]
+		{
+			KeywordValue.None("Unprofiled"),
+			KeywordValue.Of("_FULUMA_SPOT_PROFILE", "Profiled"),
+			KeywordValue.Of("_FULUMA_SPOT_PROFILE_2COLOR", "Profiled Two-Color")
 		});
 
 		public static readonly KeywordGroup Upsample = new("upsample", "Light Buffer Upsample", new[]
@@ -109,8 +168,16 @@ namespace Saesentsessis.Fuluma.Editor.Build
 
 		public static readonly ShaderKeywordSchema SpotLight = new("spotLight", SpotLightShaderName, "Spot Light Shader", new[]
 		{
-			DepthSource, NearPlaneFade, ClipClass, WideConePrecision, ScatteringPhase, DistanceFalloff, LampGlare, GpuBufferType,
-			SpotLightQuality
+			DepthSource, ClipClass, WideConePrecision, ScatteringPhase, DistanceFalloff, GpuBufferType,
+			SpotLightQuality, SpotLightLookupTable, SpotLightProfile
+		});
+
+		// The phase and quality only matter for the closed form (the chord table holds the phase); the profile color and column
+		// layout only for the table (FulumaShaderStrippingSource.PointLightPatterns keeps each path's own combinations).
+		public static readonly ShaderKeywordSchema PointLight = new("pointLight", PointLightShaderName, "Point Light Shader", new[]
+		{
+			DepthSource, ClipClass, GpuBufferType, PointLightProfileColor,
+			PointLightLookupAccuracy, PointLightLookupTable, ScatteringPhase, PointLightQuality
 		});
 
 		public static readonly ShaderKeywordSchema LightBuffer = new("lightBuffer", LightBufferShaderName, "Light Buffer Shader", new[]

@@ -37,6 +37,13 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.AreEqual(expected.z, actual.z, Tolerance);
 		}
 
+		private static PointLightData PointData(float range) => new()
+		{
+			Color = new Color32(255, 200, 100, 128),
+			Intensity = 2f,
+			Range = range
+		};
+
 		private readonly List<Object> _created = new();
 		private LightStore _store;
 
@@ -110,6 +117,133 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var fresh = _store.AddSpotLight(StaticAt(0f), SpotData(1f));
 			Assert.IsTrue(_store.Contains(fresh));
 			Assert.IsFalse(_store.Contains(handle), "A stale handle must not validate against a reused slot.");
+		}
+
+		/// <summary>
+		/// A removed light's slot is handed out again by the next add (same index, newer version). The removed light's
+		/// handle must stay dead for every call that takes one, and none of those calls may touch the light that now
+		/// lives in the slot. For spot and point lights, static and dynamic.
+		/// <para>Guards a component or script that kept a handle past the light's removal editing, clipping or removing
+		/// somebody else's light. <see cref="ClearSpotLights_KeepsEpoch_AndRejectsStaleHandles"/> covers the clear path
+		/// only.</para>
+		/// </summary>
+		[Test]
+		public void Handle_OfARemovedLight_StaysDeadAfterItsSlotIsReused(
+			[Values(FakeLightType.Spot, FakeLightType.Point)] FakeLightType type,
+			[Values(LightTransformMode.Static, LightTransformMode.Dynamic)] LightTransformMode mode)
+		{
+			var box = _store.AddClipBox(StaticAt(0f), ClipBoxData.Default);
+			var keep = AddLight(type, mode, 1f);
+			var removed = AddLight(type, mode, 2f);
+			Assert.IsTrue(_store.SetClipBoxes(removed, new[] { ClipBoxReference.Keep(box) }));
+
+			Assert.IsTrue(_store.Remove(removed));
+			var reused = AddLight(type, mode, 3f);
+
+			Assert.AreEqual(removed.Slot.Index, reused.Slot.Index, "The setup should hand the removed light's slot out again.");
+			Assert.AreNotEqual(removed.Slot.Version, reused.Slot.Version);
+			Assert.AreNotEqual(removed, reused);
+
+			// Dead for every call.
+			Assert.IsFalse(_store.Contains(removed));
+			Assert.IsFalse(_store.Remove(removed));
+			Assert.IsFalse(_store.SetSpotLight(removed, SpotData(9f)));
+			Assert.IsFalse(_store.SetPointLight(removed, new PointLightData { Color = new Color32(255, 255, 255, 255), Intensity = 1f, Range = 9f }));
+			Assert.IsFalse(_store.SetSpotLightPlacement(removed, StaticAt(50f)));
+			Assert.IsFalse(_store.SetPointLightPosition(removed, new float3(50f, 0f, 0f)));
+			Assert.IsFalse(_store.SetClipBoxes(removed, new[] { ClipBoxReference.Subtract(box) }));
+			Assert.IsFalse(_store.TryGetClipBoxes(removed, new ClipBoxReference[LightStore.MaxClipBoxesPerLight], out var staleCount));
+			Assert.AreEqual(0, staleCount);
+
+			// The lights that are there are untouched: still two, at x = 1 and x = 3, range 2, no boxes on the new one.
+			Assert.AreEqual(2, CountOf(type));
+			Assert.IsTrue(_store.Contains(keep));
+			Assert.IsTrue(_store.Contains(reused));
+
+			var xs = new List<float>();
+			if (type == FakeLightType.Point)
+			{
+				foreach (var transform in _store.GetPointLightTransforms(mode))
+				{
+					xs.Add(transform.Position.x);
+					Assert.AreEqual(2f, transform.Range, Tolerance, "A stale handle changed a live light's range.");
+				}
+			}
+			else
+			{
+				foreach (var transform in _store.GetSpotLightTransforms(mode))
+					xs.Add(transform.Position.x);
+				foreach (var light in _store.GetSpotLights(mode))
+					Assert.AreEqual(2f, light.Range, Tolerance, "A stale handle changed a live light's range.");
+			}
+
+			CollectionAssert.AreEquivalent(new[] { 1f, 3f }, xs, "A stale handle moved a live light.");
+
+			Assert.IsTrue(_store.TryGetClipBoxes(reused, new ClipBoxReference[LightStore.MaxClipBoxesPerLight], out var count));
+			Assert.AreEqual(0, count, "The new light in the slot starts without the removed light's boxes.");
+		}
+
+		/// <summary>
+		/// Releasing a store (leaving a play or edit mode, a code reload) frees its slots: the first lights and boxes added
+		/// afterwards get the same slot indices and versions the first ones had before. Only the store's epoch tells the
+		/// old handles from the new ones, so every old handle (spot, point, static, dynamic, clip box) must be rejected
+		/// while its exact slot twin is alive.
+		/// <para>Guards handles kept across a play-mode switch reaching the new session's lights.
+		/// <c>ClipBoxStoreTests.StoreRelease_KillsBoxHandles</c> checks boxes before anything is added again.</para>
+		/// </summary>
+		[Test]
+		public void Release_ThenFirstAdd_KeepsOldHandlesDead_ThoughSlotAndVersionRepeat()
+		{
+			LightHandle[] AddOneOfEach() => new[]
+			{
+				AddLight(FakeLightType.Spot, LightTransformMode.Static, 1f),
+				AddLight(FakeLightType.Spot, LightTransformMode.Dynamic, 2f),
+				AddLight(FakeLightType.Point, LightTransformMode.Static, 3f),
+				AddLight(FakeLightType.Point, LightTransformMode.Dynamic, 4f)
+			};
+
+			var oldLights = AddOneOfEach();
+			var oldStaticBox = _store.AddClipBox(StaticAt(0f), ClipBoxData.Default);
+			var oldDynamicBox = _store.AddClipBox(CreateTransform(Vector3.zero), ClipBoxData.Default);
+			var oldEpoch = _store.Epoch;
+
+			// What the Editor does when a mode is left: every store releases its native memory.
+			FulumaLifecycle.OnLeavingMode();
+			Assert.IsFalse(_store.IsAllocated);
+			foreach (var handle in oldLights)
+				Assert.IsFalse(_store.Contains(handle), "A released store holds nothing.");
+
+			var newLights = AddOneOfEach();
+			var newStaticBox = _store.AddClipBox(StaticAt(0f), ClipBoxData.Default);
+			var newDynamicBox = _store.AddClipBox(CreateTransform(Vector3.zero), ClipBoxData.Default);
+
+			Assert.AreNotEqual(oldEpoch, _store.Epoch, "A new allocation is a new epoch.");
+
+			for (var i = 0; i < oldLights.Length; i++)
+			{
+				Assert.AreEqual(oldLights[i].Slot, newLights[i].Slot, $"Light {i}: the setup should repeat the slot and version.");
+				Assert.AreEqual(oldLights[i].Type, newLights[i].Type);
+				Assert.AreEqual(oldLights[i].Mode, newLights[i].Mode);
+				Assert.AreNotEqual(oldLights[i], newLights[i], $"Light {i}: the epoch tells the handles apart.");
+
+				Assert.IsTrue(_store.Contains(newLights[i]));
+				Assert.IsFalse(_store.Contains(oldLights[i]), $"Light {i}: a handle from before the release is valid again.");
+				Assert.IsFalse(_store.SetClipBoxes(oldLights[i], new[] { ClipBoxReference.Keep(newStaticBox) }));
+				Assert.IsFalse(_store.Remove(oldLights[i]), $"Light {i}: a handle from before the release removed a new light.");
+			}
+
+			Assert.AreEqual(oldStaticBox.Slot, newStaticBox.Slot, "The setup should repeat the box's slot and version.");
+			Assert.AreEqual(oldDynamicBox.Slot, newDynamicBox.Slot);
+			Assert.IsFalse(_store.Contains(oldStaticBox), "A box handle from before the release is valid again.");
+			Assert.IsFalse(_store.Contains(oldDynamicBox));
+			Assert.IsFalse(_store.Remove(oldStaticBox));
+			Assert.IsFalse(_store.SetClipBoxShape(oldDynamicBox, ClipBoxData.Default));
+			Assert.IsFalse(_store.SetClipBoxes(newLights[0], new[] { ClipBoxReference.Keep(oldStaticBox) }),
+				"An old box handle must not become a reference to the new box in its slot.");
+
+			Assert.AreEqual(2, _store.SpotLightCount);
+			Assert.AreEqual(2, _store.PointLightCount);
+			Assert.AreEqual(2, _store.ClipBoxCount);
 		}
 
 		// ---------- Static pool ----------
@@ -366,6 +500,98 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.AreEqual(0, _store.DynamicSpotLightCount);
 		}
 
+		// ---------- FakePointLight component ----------
+
+		[Test]
+		public void FakePointLight_RegistersOnEnable_AndRemovesOnDisable()
+		{
+			var light = CreateFakePointLight(syncTransform: false);
+			light.transform.position = new Vector3(1f, 2f, 3f);
+
+			light.gameObject.SetActive(true);
+			Assert.AreEqual(1, _store.StaticPointLightCount);
+			Assert.AreEqual(0, _store.SpotLightCount);
+			AssertPosition(new float3(1f, 2f, 3f), _store.GetPointLightTransforms(LightTransformMode.Static)[0].Position);
+			Assert.AreEqual(PointData(6f).Pack(), _store.GetPointLights(LightTransformMode.Static)[0]);
+
+			light.enabled = false;
+			Assert.AreEqual(0, _store.PointLightCount);
+
+			light.enabled = true;
+			Assert.AreEqual(1, _store.StaticPointLightCount);
+		}
+
+		[Test]
+		public void FakePointLight_TogglingSyncTransform_MovesLightBetweenPools()
+		{
+			var light = CreateFakePointLight(syncTransform: false);
+			light.gameObject.SetActive(true);
+
+			light.SyncTransform = true;
+			Assert.AreEqual(0, _store.StaticPointLightCount);
+			Assert.AreEqual(1, _store.DynamicPointLightCount);
+
+			light.SyncTransform = false;
+			Assert.AreEqual(1, _store.StaticPointLightCount);
+			Assert.AreEqual(0, _store.DynamicPointLightCount);
+		}
+
+		[Test]
+		public void FakePointLight_StaticLight_MovesOnlyOnApplyTransform_AndKeepsItsRange()
+		{
+			var light = CreateFakePointLight(syncTransform: false);
+			light.gameObject.SetActive(true);
+
+			light.transform.position = new Vector3(4f, 0f, 0f);
+			light.transform.localScale = new Vector3(3f, 3f, 3f);
+			AssertPosition(float3.zero, _store.GetPointLightTransforms(LightTransformMode.Static)[0].Position);
+
+			light.ApplyTransform();
+			var transform = _store.GetPointLightTransforms(LightTransformMode.Static)[0];
+			AssertPosition(new float3(4f, 0f, 0f), transform.Position);
+			Assert.AreEqual(6f, transform.Range, Tolerance, "Moving (or scaling) must not change the range.");
+		}
+
+		[Test]
+		public void FakePointLight_DynamicLight_FollowsItsTransform()
+		{
+			var light = CreateFakePointLight(syncTransform: true);
+			light.gameObject.SetActive(true);
+
+			light.transform.position = new Vector3(0f, 5f, 0f);
+			_store.ScheduleDynamicPointLightSync();
+			_store.CompletePointLightJobs(LightTransformMode.Dynamic);
+
+			var transform = _store.GetPointLightTransforms(LightTransformMode.Dynamic)[0];
+			AssertPosition(new float3(0f, 5f, 0f), transform.Position);
+			Assert.AreEqual(6f, transform.Range, Tolerance);
+		}
+
+		[Test]
+		public void FakePointLight_DataSetter_PushesToStore()
+		{
+			var light = CreateFakePointLight(syncTransform: true);
+			light.gameObject.SetActive(true);
+
+			light.Data = PointData(12f);
+
+			Assert.AreEqual(12f, _store.GetPointLightTransforms(LightTransformMode.Dynamic)[0].Range, Tolerance);
+			Assert.AreEqual(PointData(12f).Pack(), _store.GetPointLights(LightTransformMode.Dynamic)[0]);
+		}
+
+		[Test]
+		public void FakePointLight_ChangingOverrideStore_MovesLightBetweenStores()
+		{
+			var other = Track(ScriptableObject.CreateInstance<LightStore>());
+			var light = CreateFakePointLight(syncTransform: false);
+			light.gameObject.SetActive(true);
+
+			light.OverrideStore = other;
+
+			Assert.AreEqual(0, _store.PointLightCount);
+			Assert.AreEqual(1, other.StaticPointLightCount);
+		}
+
 		// ---------- Play-mode switch (FulumaLifecycle) ----------
 
 		[Test]
@@ -479,6 +705,25 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 		// ---------- Helpers ----------
 
+		/// <summary>
+		/// A light of the given kind (spot or point, static or following a new Transform), placed at x.
+		/// </summary>
+		private LightHandle AddLight(FakeLightType type, LightTransformMode mode, float x)
+		{
+			var point = new PointLightData { Color = new Color32(255, 255, 255, 255), Intensity = 1f, Range = 2f };
+			if (mode == LightTransformMode.Dynamic)
+			{
+				var transform = CreateTransform(new Vector3(x, 0f, 0f));
+				return type == FakeLightType.Point ? _store.AddPointLight(transform, point) : _store.AddSpotLight(transform, SpotData(2f));
+			}
+
+			return type == FakeLightType.Point
+				? _store.AddPointLight(new float3(x, 0f, 0f), point)
+				: _store.AddSpotLight(StaticAt(x), SpotData(2f));
+		}
+
+		private int CountOf(FakeLightType type) => type == FakeLightType.Point ? _store.PointLightCount : _store.SpotLightCount;
+
 		private T Track<T>(T obj) where T : Object
 		{
 			_created.Add(obj);
@@ -504,6 +749,22 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			light.OverrideStore = _store;
 			light.SyncTransform = syncTransform;
 			light.Data = SpotData(1f);
+
+			return light;
+		}
+
+		/// <summary>
+		/// Creates an inactive point light (range 6) pointing at the test store; activate it to register.
+		/// </summary>
+		private FakePointLight CreateFakePointLight(bool syncTransform)
+		{
+			var go = Track(new GameObject("Fuluma Test FakePointLight"));
+			go.SetActive(false);
+
+			var light = go.AddComponent<FakePointLight>();
+			light.OverrideStore = _store;
+			light.SyncTransform = syncTransform;
+			light.Data = PointData(6f);
 
 			return light;
 		}

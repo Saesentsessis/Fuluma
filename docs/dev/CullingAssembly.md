@@ -99,6 +99,76 @@ visible-light path added:
 Not tried yet: a two-pass bucket sort per batch (store each light's bucket as a byte, then compact) to break the
 store-forwarding chain.
 
+## Burst review, December 2026
+
+Every Burst job and kernel of the runtime assembly dumped for X64_SSE4, AVX2 and ARMV8A_AARCH64
+(`~/.claude/docs/scripts/burst_dump.sh`; static instruction counts of the job bodies, SSE4 / AVX2 / ARMv8):
+
+| Job | Instructions | Job | Instructions |
+|---|---|---|---|
+| SpotLightCullingJob | 609 / 513 / 433 | PointLightCullingJob | 259 / 252 / 223 |
+| SpotLightCullingFastJob | 595 / 512 / 426 | PointLightCullingFastJob | 264 / 247 / 224 |
+| LightClassJob (each light type) | 369 / 360 / 350 | PointLightRecordGatherJob | 103 / 103 / 89 |
+| PackDynamicTransformsJob | 750 / 600 / 617 | PackDynamicPointTransformsJob | 134 / 132 / 155 |
+| PackDynamicClipBoxesJob | 568 / 438 / 496 | SetStaticTransformsJob | 426 / 353 / 345 |
+| PointLightSqrtColumnsBakeJob | 223 / 610 / 461 | PointLightAsinhColumnsBakeJob | 472 / 442 / 408 |
+
+Benchmarks: i5-11400F, Burst AVX2 (Editor), 65536 static lights; "1 thread" = `JobWorkerCount = 0`.
+
+### Spot light profile mean (`SpotLightProfileFit.SampleAngularMeanKernel`)
+
+256 points x 256 midpoint steps of a piecewise-linear profile, run per spot light profile at every angular profile edit
+and by every new spot pass (was plain C#: 4.8 ms). The scalar Burst loop: one point at a time, two dependent table loads
+per step, every step adding into one sum (a chain of dependent adds), 0.20 ms. Changes, each keeping every value
+bit for bit (each lane sums its steps in the scalar order with the scalar operations; `SpotLightProfileFitTests`):
+
+| Version | ms |
+|---|---:|
+| Plain C# (Mono) | 4.8 |
+| Burst, scalar | 0.20 |
+| 8 points at a time (two `float4`s: independent sums overlap) | 0.12 |
+| + table of pairs (P[k], P[k+1] - P[k]): one 8-byte load per lane instead of two; indices as `uint` (no sign extension) | 0.068 |
+| + leading steps where every lane clamps add P[last] without reading the table | **0.046** |
+
+The inner loop is then about 9 instructions per point and step on x64 (index extraction, loads, shuffles to transpose
+the pairs), 8 on ARMv8. Not done: an AVX2 path with `vgatherdps` (two 8-wide gathers per step instead of eight loads
+and the shuffles), with the `float4` path as the fallback.
+
+### Culling: per-LOD values in fixed arrays
+
+`SpotLightCullingCamera`'s four per-LOD shape values and `PointLightCullingCamera`'s inflation were two `float4`s each,
+read by lane (`math.select(b[lod & 3], a[lod & 3], lod < 4)`): on x64 both vectors went through the stack and were
+read back by index for every visible light (ARMv8 read them from the camera struct directly). Now `fixed float` arrays
+(spot: one record of four floats per LOD): one load. Spot LOD job, all in front: 8.7 -> 8.3 ns per light (1 thread);
+the rest unchanged within noise. The per-light cost is otherwise the work itself: frustum test, LOD pick, branch on
+culled lights (mispredicted where visible and culled lights mix), and the branch-free append's count through memory.
+A further step would be an AVX2 path testing 8 lights at once with a left-packing permute of the visible ones; at the
+target 2-3k lights culling is ~0.005 ms with workers, so not done.
+
+### Class partition (`LightClassJob`)
+
+Ordering each bucket's visible lights by clip class and profile flag, after culling, one job per bucket. It was an
+in-place American flag sort that computed every light's key twice (count, then swap) and swapped in scattered order.
+Now a stable counting sort: keys computed once into a byte per light (`Allocator.Temp`), counts, then each index copied
+from a copy of the region into its class's range; raw pointers (no per-access container checks in the Editor).
+Benchmark `PointLightCullingTests.Benchmark_Culling65536Lights_ProfilePartition` (a third of the lights two-color, a
+third profiled):
+
+| Case | Culling alone | + partition, before | + partition, after |
+|---|---:|---:|---:|
+| All around (17.7k visible), 11 workers | 0.072 ms | 0.323 | 0.153 |
+| All in front (64.5k visible), 11 workers | 0.092 ms | 0.807 | 0.320 |
+| All in front, 1 thread | 0.41 ms | 1.40 | 0.75 (partition ~5.3 ns per visible light) |
+
+Still one bucket per thread: a bucket holding most visible lights is sorted on one core. Splitting large buckets
+(per-chunk key counts in parallel, a prefix pass, a parallel scatter) would spread it; not done.
+
+### Other jobs
+
+The dynamic packing jobs (`PackDynamic*`), static batch setters, record gathers and box tables call nothing but the
+transform access and the job system, with few divisions or square roots; nothing cheap to take out. Bake jobs run only
+on CPU table bakes.
+
 `Scripts/burst_dump.sh` now passes `--cache-directory` and runs the compiler from its work folder: without the option,
 the compiler writes `Library/BurstCache` into its current directory. Two earlier runs (2026-11-17, before that fix) left caches at the repository root and in
 `Runtime/Rendering/Culling/Library` inside the package (deleted 2026-11-19; the `.gitignore` files now ignore any

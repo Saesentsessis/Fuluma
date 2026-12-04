@@ -18,7 +18,7 @@ Unity's manual moved: `docs.unity3d.com/6000.x` links now redirect to `docs.unit
 | Did a shader change make it cheaper (static)? | DXBC instruction counts | 4 |
 | Cycles, registers, bottleneck on a specific mobile/desktop GPU? | Mali Offline Compiler, Adreno Offline Compiler, Radeon GPU Analyzer | 5 |
 | What happens in a real frame, per pixel? | RenderDoc, PIX, Xcode Metal debugger | 6 |
-| Roughly how many cycles per pixel / vertex? | `docs/dev/Scripts/dxbc_cost.py` (a model, not vendor output) | 4, 10 |
+| Roughly how many cycles per pixel / vertex? | `~/.claude/docs/scripts/dxbc_cost.py` (a model, not vendor output) | 4, 10 |
 | Is it faster on the GPU? | `Benchmark_ManyOverlappingLights`, `Benchmark_LightsBehindWall` | 8 |
 
 ## 2. In the editor: the Shader Inspector (documented)
@@ -106,14 +106,14 @@ instructions yourself:
 awk '/^ *(dcl_|\/\/|vs_|ps_)/{next} /^ *[a-z]/{n++; split($1,a,"_"); op[a[1]]++} END{print n; for (k in op) print k, op[k]}' SpotLight/1FulumaSpotLightOutside_D3D11_default_Fragment.asm
 ```
 
-`docs/dev/Scripts/dxbc_cost.py` goes further:
+`~/.claude/docs/scripts/dxbc_cost.py` (global since 2026-12-04) goes further:
 - It counts scalar operations by class: ALU, transcendental (SFU), and memory. A vec3 `mul` counts as 3, `div` as `rcp` + `mul`.
 - It does so for the whole program and for its shortest and longest path through `if`/`else`/`endif`, like `malioc`'s
   shortest and longest path.
 - It applies two simple throughput models, desktop (Ampere-like) and mobile (Valhall-like); section 10 uses them.
 
 ```bash
-python "docs/dev/Scripts/dxbc_cost.py" SpotLight/1FulumaSpotLightOutside_D3D11_default_Vertex.asm SpotLight/1FulumaSpotLightOutside_D3D11_default_Fragment.asm
+python ~/.claude/docs/scripts/dxbc_cost.py SpotLight/1FulumaSpotLightOutside_D3D11_default_Vertex.asm SpotLight/1FulumaSpotLightOutside_D3D11_default_Fragment.asm
 ```
 
 DXBC counts are a static, vendor-neutral proxy. The driver recompiles DXBC/SPIR-V into the GPU's ISA, so use them to

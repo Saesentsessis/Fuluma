@@ -39,16 +39,22 @@ Code entry points for the usual suspects:
   and `AddRenderPasses`.
 - Store registration and lifecycle: `FakeLightComponent`, `LinkedFakeLight(System)`, `Core/Lifecycle/FulumaLifecycle`
   (stores release on every play mode switch and code reload).
-- Upload: `Rendering/Buffers/SpotLightGpuMirror*` (dirty ranges, rings written once per `Time.frameCount`).
+- Upload: `Rendering/Buffers/LightGpuMirror.cs` and its sections (`SpotLightGpuSection`, `PointLightGpuSection`, `ClipBoxGpuSection`, base `LightGpuSection`: dirty ranges, rings written once per `Time.frameCount`).
 - Culling: `Rendering/Culling/SpotLightCuller`, `SpotLightCullingJob` (buckets, LODs, inside/outside pass).
 - Editor diagnosis the user sees: `Editor/Scripts/Components/RegistrationStatus.cs`, `StoreFeatureLookup.cs`,
   `ClipBoxSlotsDrawer.cs`.
 - Variants: `Editor/Scripts/Build/FulumaShaderKeywords.cs` (schema; must match the shader's keywords),
   `FulumaShaderStrippingSource.cs` (Automatic rules; the GPU buffer type group per compiler platform from
-  `Runtime/Rendering/URP/GpuBufferApiSupport.cs`), `FulumaBufferTypeBuildCheck.cs` (the Custom-mode build warning).
-- Two URP paths: `FulumaSpotLightRenderPass.RenderGraph.cs` / `.Compatibility.cs` and the same pair for
-  `DownsampledLightBuffer`, sharing the draw loop. Which one compiles depends on the Editor
+  `Runtime/Rendering/URP/GpuBufferApiSupport.cs`), `FulumaStrippingBuildCheck.cs` (the build warnings: Custom selections and excluded combinations that strip what a feature draws with).
+- Two URP paths: `FulumaSpotLightRenderPass.RenderGraph.cs` / `.Compatibility.cs` and the same pairs for
+  `FulumaLightBufferPass` and `DownsampledLightBuffer`, sharing the draw loop. Which one compiles depends on the Editor
   (`FULUMA_RENDER_GRAPH` / `FULUMA_COMPATIBILITY_PATH`; design and measurements in `docs/dev/CompatibilityPath.md`).
+- Light buffer (scale below 1): its own pass, `FulumaLightBufferPass` (feature's `LightBufferPass`, null at full
+  resolution), enqueued after the light passes at their event; it downsamples, asks each `ILightBufferClient` (the spot
+  pass) for its low-resolution draws, then composites. The light passes draw only at full resolution. Per-camera
+  sharing: `FulumaCameraContext` (RenderGraph: `frameData`; Compatibility: owned by the feature, reset in
+  `AddRenderPasses`). Test flags `LastRecordedLowResolutionPasses` / `LastRecordedLightBufferBeforeOpaques` are on the
+  buffer pass.
 - GPU buffer types: `GpuBufferTypes.Resolve` (setting + `GpuCapabilities` from ShaderWorks → `GpuBufferStorage`), the
   feature's `ActiveGpuBufferType`. Constant-buffer path: `SpotLightCuller.UploadRecords`, `SpotLightRecordGatherJob`,
   `SpotLightClipBoxTableJob`, `SpotLightRecords` (record layout L1; L3 archived in `Fuluma/Assets/Archive/RecordLayoutL3`),
@@ -101,7 +107,7 @@ close it otherwise). Editor: `C:/Program Files/Unity/Hub/Editor/6000.7.0b4/Edito
 - Desktop GPU detail: Nsight Graphics traces via `Fuluma/Builds/Profiling/gpu_trace.ps1` / `compare_light_buffer.ps1`
   (run long commands through a script file in the user's Terminal panel).
 
-**Shaders.** `SpotLightShaderDump` + `fxc` + `docs/dev/Scripts/dxbc_cost.py` for instruction cost per variant
+**Shaders.** `SpotLightShaderDump` + `fxc` + `~/.claude/docs/scripts/dxbc_cost.py` for instruction cost per variant
 (`docs/dev/ShaderInspection.md`). On OpenGL ES the light data goes through constant buffers (GPU Buffer Type Auto)
 since 0.3.0, so a driver link error in logcat such as "GLSL link error: The number of vertex shader storage blocks (5)
 is greater than the maximum number allowed (0)" now means a **structured** variant ran there. The pass never picks
@@ -120,7 +126,7 @@ build is the cheapest way to see GL-level errors of the GLES path.
 - **Event After Rendering Opaques** lets the skybox cover glow in front of the sky (default is After Rendering Skybox
   since 2026-11-23; older renderer assets keep 300).
 - **Frame guards:** dynamic rings are written once per `Time.frameCount`; batch-mode renders don't advance it, so tests
-  call `SpotLightGpuMirror.ForgetFrameGuardsForTests()` between renders (a missing call shows stale dynamic lights).
+  call `LightGpuMirror.ForgetFrameGuardsForTests()` between renders (a missing call shows stale dynamic lights).
 - **A mirror released mid-frame stays until `endContextRendering`** (URP rebuilds renderers mid-frame); a fresh one
   draws nothing that frame.
 - **`Library/BurstCache` under the wrong folder** comes from running Unity or `bcl` from inside `Assets/`; launch from

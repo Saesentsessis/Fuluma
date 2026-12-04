@@ -44,6 +44,11 @@ namespace Saesentsessis.Fuluma.Editor.Drawing
 		private static readonly Vector3[] InnerLines = new Vector3[ConeLinePoints];
 
 		/// <summary>
+		/// A point light's three circles (xy, xz, yz planes), <see cref="RimSegments"/> lines each.
+		/// </summary>
+		private static readonly Vector3[] SphereLines = new Vector3[3 * 2 * RimSegments];
+
+		/// <summary>
 		/// A spot light's volume: the outer cone with its spherical cap, and the inner cone when it differs, in light space
 		/// (apex at the origin, +z along the axis) under <paramref name="lightToWorld"/>.
 		/// </summary>
@@ -71,6 +76,38 @@ namespace Saesentsessis.Fuluma.Editor.Drawing
 				Gizmos.color = innerColor;
 				Gizmos.DrawLineList(InnerLines);
 			}
+
+			Gizmos.matrix = previousMatrix;
+			Gizmos.color = previousColor;
+		}
+
+		/// <summary>
+		/// A point light's sphere as three circles of radius <paramref name="range"/> in the light-space planes (like Unity's
+		/// point Light), under <paramref name="lightToWorld"/>.
+		/// </summary>
+		public static void PointLightGizmo(in Matrix4x4 lightToWorld, float range, Color color)
+		{
+			range = math.max(0f, range);
+
+			var index = 0;
+			for (var i = 0; i < RimSegments; i++)
+			{
+				var a = UnitCircle[i] * range;
+				var b = UnitCircle[i + 1] * range;
+				SphereLines[index++] = new Vector3(a.x, a.y, 0f);
+				SphereLines[index++] = new Vector3(b.x, b.y, 0f);
+				SphereLines[index++] = new Vector3(a.x, 0f, a.y);
+				SphereLines[index++] = new Vector3(b.x, 0f, b.y);
+				SphereLines[index++] = new Vector3(0f, a.x, a.y);
+				SphereLines[index++] = new Vector3(0f, b.x, b.y);
+			}
+
+			var previousMatrix = Gizmos.matrix;
+			var previousColor = Gizmos.color;
+
+			Gizmos.matrix = lightToWorld;
+			Gizmos.color = color;
+			Gizmos.DrawLineList(SphereLines);
 
 			Gizmos.matrix = previousMatrix;
 			Gizmos.color = previousColor;

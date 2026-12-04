@@ -51,48 +51,6 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		/// </summary>
 		public NativeArray<int> Stats;
 
-		public void Execute()
-		{
-			for (var box = 0; box < Remap.Length; box++)
-				Remap[box] = -1;
-
-			var used = 0;
-			var needed = 0;
-			var skipped = 0;
-			var storeBoxCount = StoreBoxes.Length / SpotLightRecords.BoxRows;
-
-			for (var slot = 0; slot < Slots.Length; slot++)
-			{
-				var layout = Slots[slot];
-				for (var local = layout.w; local < layout.y; local++)
-				{
-					var row = layout.z + SpotLightRecords.RowInSlot(local, layout.w);
-					var references = Records[row + 2].xy;
-					var fits = true;
-
-					references.x = Remap16(references.x, storeBoxCount, ref used, ref needed, ref fits);
-					references.y = Remap16(references.y, storeBoxCount, ref used, ref needed, ref fits);
-
-					if (fits)
-					{
-						Records[row + 2] = new uint4(references, 0u, 0u);
-						continue;
-					}
-
-					// Range 0 (the float's bits are 0 too): the proxy collapses onto the light's position and draws nothing.
-					var data = Records[row + 1];
-					data.y = 0u;
-					Records[row + 1] = data;
-					Records[row + 2] = new uint4(uint.MaxValue, uint.MaxValue, 0u, 0u);
-					skipped++;
-				}
-			}
-
-			Stats[SkippedLightsStat] = skipped;
-			Stats[UsedBoxesStat] = used;
-			Stats[NeededBoxesStat] = needed;
-		}
-
 		/// <summary>
 		/// Both 16-bit references of <paramref name="pair"/> rewritten to table indices (Subtract bit kept).
 		/// </summary>
@@ -136,6 +94,48 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			}
 
 			return (uint)tableIndex | (reference & SubtractBit);
+		}
+
+		public void Execute()
+		{
+			for (var box = 0; box < Remap.Length; box++)
+				Remap[box] = -1;
+
+			var used = 0;
+			var needed = 0;
+			var skipped = 0;
+			var storeBoxCount = StoreBoxes.Length / SpotLightRecords.BoxRows;
+
+			for (var slot = 0; slot < Slots.Length; slot++)
+			{
+				var layout = Slots[slot];
+				for (var local = layout.w; local < layout.y; local++)
+				{
+					var row = layout.z + SpotLightRecords.RowInSlot(local, layout.w);
+					var references = Records[row + 2].xy;
+					var fits = true;
+
+					references.x = Remap16(references.x, storeBoxCount, ref used, ref needed, ref fits);
+					references.y = Remap16(references.y, storeBoxCount, ref used, ref needed, ref fits);
+
+					if (fits)
+					{
+						Records[row + 2] = new uint4(references, 0u, 0u);
+						continue;
+					}
+
+					// Range 0 (the float's bits are 0 too): the proxy collapses onto the light's position and draws nothing.
+					var data = Records[row + 1];
+					data.y = 0u;
+					Records[row + 1] = data;
+					Records[row + 2] = new uint4(uint.MaxValue, uint.MaxValue, 0u, 0u);
+					skipped++;
+				}
+			}
+
+			Stats[SkippedLightsStat] = skipped;
+			Stats[UsedBoxesStat] = used;
+			Stats[NeededBoxesStat] = needed;
 		}
 	}
 }

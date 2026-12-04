@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Saesentsessis.Fuluma.Data;
+using Saesentsessis.Fuluma.Rendering.Lookup;
 using Saesentsessis.Fuluma.Rendering.Components;
 using Saesentsessis.Fuluma.Rendering.URP;
 using UnityEditor;
@@ -63,20 +64,32 @@ public static class ReadmeCaptures
 
 		var feature = FindFeature();
 		var saved = FeatureSettings.From(feature);
+		var savedFidelity = feature.FidelityFeatures;
 		var asyncCompilation = ShaderUtil.allowAsyncCompilation;
 		ShaderUtil.allowAsyncCompilation = false;
 		try
 		{
+			// The lookup table and profile features on (the feature's defaults), whatever the renderer asset says.
+			feature.UseSpotLightLookupTable = true;
+			feature.UsePointLightLookupTable = true;
+			feature.UseSpotLightProfiles = true;
+			feature.UseSpotLightProfileColors = true;
+			feature.UsePointLightProfiles = true;
+			feature.UsePointLightProfileColors = true;
 			foreach (var setup in config.setups)
 			{
 				(setup.overrideFeature ? setup.feature : config.feature).ApplyTo(feature);
-				RenderSetup(config, setup);
+				var pointProfiles = setup.pointProfiles.Select(CreateProfile).ToArray();
+				var spotProfiles = setup.spotProfiles.Select(CreateProfile).ToArray();
+				WriteProfileCurves(config, setup, pointProfiles, spotProfiles);
+				RenderSetup(config, setup, pointProfiles, spotProfiles);
 			}
 		}
 		finally
 		{
 			ShaderUtil.allowAsyncCompilation = asyncCompilation;
 			saved.ApplyTo(feature);
+			feature.FidelityFeatures = savedFidelity;
 		}
 	}
 
@@ -92,7 +105,11 @@ public static class ReadmeCaptures
 		throw new InvalidOperationException("No renderer of the active URP asset has a Fuluma Render Feature.");
 	}
 
-	private static void RenderSetup(CaptureConfig config, CaptureSetup setup)
+	/// <summary>
+	/// Renders one setup's shots; each light takes its profile (<see cref="LightSpec.profile"/>) from
+	/// <paramref name="pointProfiles"/> or <paramref name="spotProfiles"/>, through its component.
+	/// </summary>
+	private static void RenderSetup(CaptureConfig config, CaptureSetup setup, LightProfile[] pointProfiles, LightProfile[] spotProfiles)
 	{
 		var scene = string.IsNullOrEmpty(setup.scene)
 			? EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single)
@@ -107,7 +124,7 @@ public static class ReadmeCaptures
 		var boxes = setup.boxes.Select(CreateBox).ToArray();
 		var outlines = setup.boxes.Select((box, i) => box.outline ? CreateOutline(box, setup.outlineWidth, i) : null)
 			.Where(outline => outline != null).ToArray();
-		var lights = setup.lights.Select(CreateLight).ToArray();
+		var lights = setup.lights.Select((spec, i) => CreateLight(spec, i, pointProfiles, spotProfiles)).ToArray();
 		var camera = CreateCamera(setup);
 
 		foreach (var shot in setup.shots)
@@ -167,9 +184,117 @@ public static class ReadmeCaptures
 		return box;
 	}
 
-	private static FakeSpotLight CreateLight(LightSpec spec, int index)
+	/// <summary>
+	/// A profile from its description (never saved): a Spot Light Profile when it has an angular curve; a profile asset
+	/// of the project, as it is, when <see cref="ProfileSpec.asset"/> names one.
+	/// </summary>
+	private static LightProfile CreateProfile(ProfileSpec spec)
 	{
+		if (string.IsNullOrEmpty(spec.asset) == false)
+		{
+			var asset = AssetDatabase.LoadAssetAtPath<LightProfile>(spec.asset);
+			if (asset == null)
+				throw new InvalidOperationException($"No Light Profile at {spec.asset}.");
+			return asset;
+		}
+
+		var profile = spec.angular.Length > 0 ? ScriptableObject.CreateInstance<SpotLightProfile>() : ScriptableObject.CreateInstance<LightProfile>();
+		profile.name = spec.name;
+		profile.hideFlags = HideFlags.DontSave;
+		profile.Source = (LightProfileSource)Enum.Parse(typeof(LightProfileSource), spec.source);
+		profile.Anisotropy = spec.anisotropy;
+		if (spec.radial.Length > 0)
+			profile.RadialProfile = CurveOf(spec.radial);
+		profile.ColorMode = (LightProfileColorMode)Enum.Parse(typeof(LightProfileColorMode), spec.colorMode);
+		profile.CoreColor = spec.coreColor;
+		profile.EdgeColor = spec.edgeColor;
+		if (spec.blend.Length > 0)
+			profile.ColorBlend = CurveOf(spec.blend);
+		if (profile is SpotLightProfile spot)
+			spot.AngularProfile = CurveOf(spec.angular);
+		return profile;
+	}
+
+	/// <summary>
+	/// Writes <c>&lt;setup&gt;.curves.json</c> next to the renders: every profile of the setup with its source, colors and
+	/// its curves sampled at 65 points, so the compose script can plot exactly what was drawn.
+	/// </summary>
+	private static void WriteProfileCurves(CaptureConfig config, CaptureSetup setup, LightProfile[] pointProfiles,
+		LightProfile[] spotProfiles)
+	{
+		if (setup.pointProfiles.Length == 0 && setup.spotProfiles.Length == 0)
+			return;
+
+		var dump = new ProfileCurvesDump
+		{
+			point = pointProfiles.Select(SampleProfile).ToArray(),
+			spot = spotProfiles.Select(SampleProfile).ToArray()
+		};
+		File.WriteAllText(Path.Combine(config.outputFolder, setup.name + ".curves.json"), JsonUtility.ToJson(dump, true));
+	}
+
+	private static SampledProfile SampleProfile(LightProfile profile) => new()
+	{
+		name = profile.name,
+		source = profile.Source.ToString(),
+		anisotropy = profile.Anisotropy,
+		colorMode = profile.ColorMode.ToString(),
+		coreColor = profile.CoreColor,
+		edgeColor = profile.EdgeColor,
+		radial = Sample(profile.RadialProfile),
+		blend = Sample(profile.ColorBlend),
+		angular = profile is SpotLightProfile spot ? Sample(spot.AngularProfile) : Array.Empty<float>()
+	};
+
+	private static float[] Sample(AnimationCurve curve)
+	{
+		const int count = 65;
+		var values = new float[count];
+		for (var i = 0; i < count; i++)
+			values[i] = curve?.Evaluate(i / (count - 1f)) ?? 0f;
+		return values;
+	}
+
+	/// <summary>
+	/// A curve through the keys, with linear tangents (x = time, y = value).
+	/// </summary>
+	private static AnimationCurve CurveOf(Vector2[] keys)
+	{
+		var curve = new AnimationCurve(keys.Select(key => new Keyframe(key.x, key.y)).ToArray());
+		for (var i = 0; i < keys.Length; i++)
+		{
+			AnimationUtility.SetKeyLeftTangentMode(curve, i, AnimationUtility.TangentMode.Linear);
+			AnimationUtility.SetKeyRightTangentMode(curve, i, AnimationUtility.TangentMode.Linear);
+		}
+
+		return curve;
+	}
+
+	/// <summary>
+	/// A fake light from its description, with its profile (<see cref="LightSpec.profile"/>: 1 for the first of the setup's
+	/// profiles of its type, 0 for none).
+	/// </summary>
+	private static FakeLightComponent CreateLight(LightSpec spec, int index, LightProfile[] pointProfiles,
+		LightProfile[] spotProfiles)
+	{
+		static LightProfile ProfileAt(LightProfile[] profiles, int profile)
+			=> profile > 0 && profile <= profiles.Length ? profiles[profile - 1] : null;
+
 		var gameObject = new GameObject($"Capture Light {index}");
+		if (spec.type == "point")
+		{
+			gameObject.transform.position = spec.position;
+			var point = gameObject.AddComponent<FakePointLight>();
+			point.Data = new PointLightData
+			{
+				Color = spec.color,
+				Intensity = spec.intensity,
+				Range = spec.range
+			};
+			point.Profile = ProfileAt(pointProfiles, spec.profile);
+			return point;
+		}
+
 		gameObject.transform.SetPositionAndRotation(spec.position,
 			Quaternion.LookRotation(spec.target - spec.position, Math.Abs((spec.target - spec.position).normalized.y) > 0.99f ? Vector3.forward : Vector3.up));
 		var light = gameObject.AddComponent<FakeSpotLight>();
@@ -181,6 +306,7 @@ public static class ReadmeCaptures
 			InnerAngleDegrees = spec.inner,
 			OuterAngleDegrees = spec.outer
 		};
+		light.Profile = ProfileAt(spotProfiles, spec.profile);
 		return light;
 	}
 
@@ -309,15 +435,6 @@ public static class ReadmeCaptures
 	[Serializable]
 	private class FeatureSettings
 	{
-		/// <summary>After the skybox, so the sky doesn't overwrite glow drawn over it.</summary>
-		public RenderPassEvent renderPassEvent = RenderPassEvent.AfterRenderingSkybox;
-		public float lightIntensity = 1f;
-		public ScatteringPhase scatteringPhase = ScatteringPhase.Isotropic;
-		public float scatteringAnisotropy = 0.7f;
-		public DistanceFalloff distanceFalloff = DistanceFalloff.RangeScaled;
-		public LampGlare lampGlare = LampGlare.None;
-		public float lightBufferScale = 0.5f;
-
 		public static FeatureSettings From(FulumaRenderFeature feature) => new()
 		{
 			renderPassEvent = feature.RenderPassEvent,
@@ -328,6 +445,15 @@ public static class ReadmeCaptures
 			lampGlare = feature.LampGlare,
 			lightBufferScale = feature.LightBufferScale
 		};
+
+		/// <summary>After the skybox, so the sky doesn't overwrite glow drawn over it.</summary>
+		public RenderPassEvent renderPassEvent = RenderPassEvent.AfterRenderingSkybox;
+		public float lightIntensity = 1f;
+		public ScatteringPhase scatteringPhase = ScatteringPhase.Isotropic;
+		public float scatteringAnisotropy = 0.7f;
+		public DistanceFalloff distanceFalloff = DistanceFalloff.RangeScaled;
+		public LampGlare lampGlare = LampGlare.None;
+		public float lightBufferScale = 0.5f;
 
 		public void ApplyTo(FulumaRenderFeature feature)
 		{
@@ -358,13 +484,63 @@ public static class ReadmeCaptures
 		public Color background = Color.black;
 		public float outlineWidth = 0.03f;
 		public LightSpec[] lights = Array.Empty<LightSpec>();
+		/// <summary>The point lights' profiles for this setup (a light's profile 1 is the first).</summary>
+		public ProfileSpec[] pointProfiles = Array.Empty<ProfileSpec>();
+		/// <summary>The spot lights' profiles for this setup.</summary>
+		public ProfileSpec[] spotProfiles = Array.Empty<ProfileSpec>();
 		public BoxSpec[] boxes = Array.Empty<BoxSpec>();
 		public Shot[] shots = Array.Empty<Shot>();
 	}
 
 	[Serializable]
+	private class ProfileCurvesDump
+	{
+		public SampledProfile[] point;
+		public SampledProfile[] spot;
+	}
+
+	[Serializable]
+	private class SampledProfile
+	{
+		public string name;
+		public string source;
+		public float anisotropy;
+		public string colorMode;
+		public Color coreColor;
+		public Color edgeColor;
+		public float[] radial;
+		public float[] blend;
+		public float[] angular;
+	}
+
+	[Serializable]
+	private class ProfileSpec
+	{
+		/// <summary>A Light Profile asset path (e.g. "Assets/Custom Light Profile.asset"), used as it is; empty: built from
+		/// the fields below.</summary>
+		public string asset;
+		public string name = "Capture Profile";
+		/// <summary>A <see cref="LightProfileSource"/> name (Model, Curve; Raw Table needs a texture).</summary>
+		public string source = "Model";
+		public float anisotropy;
+		/// <summary>Radial Profile keys (distance / range, brightness); empty keeps the default.</summary>
+		public Vector2[] radial = Array.Empty<Vector2>();
+		/// <summary>A <see cref="LightProfileColorMode"/> name.</summary>
+		public string colorMode = "None";
+		public Color coreColor = Color.white;
+		public Color edgeColor = Color.white;
+		public Vector2[] blend = Array.Empty<Vector2>();
+		/// <summary>Angular Profile keys (inner 0 to outer 1, brightness); non-empty makes a Spot Light Profile.</summary>
+		public Vector2[] angular = Array.Empty<Vector2>();
+	}
+
+	[Serializable]
 	private class LightSpec
 	{
+		/// <summary>"spot" (default) or "point" (position only).</summary>
+		public string type = "spot";
+		/// <summary>Index into the setup's profiles of the light's type, 1 for the first; 0 for the Scattering settings.</summary>
+		public int profile;
 		public Vector3 position;
 		public Vector3 target;
 		public Color color = Color.white;

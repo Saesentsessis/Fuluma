@@ -1,0 +1,866 @@
+diff --git b/Fuluma/Assets/root/Editor/Scripts/Build/FulumaShaderKeywords.cs a/Fuluma/Assets/root/Editor/Scripts/Build/FulumaShaderKeywords.cs
+index d712c20..486e45d 100644
+--- b/Fuluma/Assets/root/Editor/Scripts/Build/FulumaShaderKeywords.cs
++++ a/Fuluma/Assets/root/Editor/Scripts/Build/FulumaShaderKeywords.cs
+@@ -95,8 +95,10 @@ namespace Saesentsessis.Fuluma.Editor.Build
+ 		/// </summary>
+ 		public static readonly KeywordGroup PointLightLookupAccuracy = new("pointLightLookupAccuracy", "Point Light Lookup Accuracy", new[]
+ 		{
+-			KeywordValue.None("Sqrt Chord Columns"),
+-			KeywordValue.Of("_FULUMA_ACCURATE_CHORD_COLUMNS", "Accurate Chord Columns")
++			KeywordValue.None("Fast Angle Columns"),
++			KeywordValue.Of("_FULUMA_ACCURATE_CHORD_COLUMNS", "Accurate Chord Columns"),
++			KeywordValue.Of("_FULUMA_LOG_CHORD_COLUMNS", "Log Chord Columns"),
++			KeywordValue.Of("_FULUMA_SQRT_CHORD_COLUMNS", "Sqrt Chord Columns")
+ 		});
+ 
+ 		public const int QualityAccurate = 0;
+diff --git b/Fuluma/Assets/root/Runtime/Rendering/Lookup/PointLightAngleColumnsBakeJob.cs a/Fuluma/Assets/root/Runtime/Rendering/Lookup/PointLightAngleColumnsBakeJob.cs
+new file mode 100644
+index 0000000..30a8698
+--- /dev/null
++++ a/Fuluma/Assets/root/Runtime/Rendering/Lookup/PointLightAngleColumnsBakeJob.cs
+@@ -0,0 +1,79 @@
++using Unity.Burst;
++using Unity.Collections;
++using Unity.Jobs;
++using Unity.Mathematics;
++
++namespace Saesentsessis.Fuluma.Rendering.Lookup
++{
++	/// <summary>
++	/// Bakes the chord table's angle columns (<see cref="PointLightLookupAccuracy.FastAngleColumns"/>), one row per
++	/// iteration: x = tan(phi / 2), the same for every row. Shared steps: <see cref="PointLightChordBake"/>.
++	/// </summary>
++	[BurstCompile]
++	internal struct PointLightAngleColumnsBakeJob : IJobParallelFor
++	{
++		public int Columns;
++		public int Rows;
++		public PointLightChordModel Model;
++
++		/// <summary>
++		/// A <see cref="LightProfileSource.Curve"/> profile's radial profile (<see cref="PointLightChordIntegrand"/>), or
++		/// empty.
++		/// </summary>
++		[ReadOnly] public NativeArray<float> Curve;
++
++		[NativeDisableParallelForRestriction, WriteOnly] public NativeArray<half2> Table;
++
++		public PointLightAngleColumnsBakeJob(int rows, int columns, in PointLightChordModel model, NativeArray<float> curve,
++			NativeArray<half2> table)
++		{
++			Columns = columns;
++			Rows = rows;
++			Model = model;
++			Curve = curve;
++			Table = table;
++		}
++
++		/// <summary>
++		/// u = tan(phi) = 2x / (1 - x^2) at <paramref name="x"/> = tan(phi / 2), and dphi/dx = 2 / (1 + x^2); false at
++		/// x = +-1 (phi = +-90 degrees: u is infinite, past the sphere).
++		/// </summary>
++		public static bool ToU(double x, out double u, out double dPhiDx)
++		{
++			dPhiDx = 2.0 / (1.0 + x * x);
++			var denominator = 1.0 - x * x;
++			u = denominator > 0.0 ? 2.0 * x / denominator : 0.0;
++			return denominator > 0.0;
++		}
++
++		/// <summary>
++		/// x = tan(phi / 2) of <paramref name="u"/> = tan(phi), without trigonometry.
++		/// </summary>
++		public static double ToColumn(double u) => u / (1.0 + math.sqrt(1.0 + u * u));
++
++		public void Execute(int row)
++		{
++			var integrand = new PointLightChordIntegrand(PointLightChordTable.RowToDistance(row, Rows), Model, Curve);
++			var walk = new Walk(PointLightChordBake.NodeStep(Columns));
++			PointLightChordBake.IntegrateRow(ref walk, integrand, Table, row, Columns);
++		}
++
++		private struct Walk : IPointLightChordColumnWalk
++		{
++			private readonly double _step;
++			private int _node;
++
++			public Walk(double step)
++			{
++				_step = step;
++				_node = 0;
++			}
++
++			public double Next(in PointLightChordIntegrand integrand)
++			{
++				var x = PointLightChordBake.NodeX(_node++, _step);
++				return ToU(x, out var u, out var dPhiDx) ? integrand.Evaluate(u, dPhiDx) : 0.0;
++			}
++		}
++	}
++}
+diff --git b/Fuluma/Assets/root/Runtime/Rendering/Lookup/PointLightAngleColumnsBakeJob.cs.meta a/Fuluma/Assets/root/Runtime/Rendering/Lookup/PointLightAngleColumnsBakeJob.cs.meta
+new file mode 100644
+index 0000000..e5e0f59
+--- /dev/null
++++ a/Fuluma/Assets/root/Runtime/Rendering/Lookup/PointLightAngleColumnsBakeJob.cs.meta
+@@ -0,0 +1,2 @@
++fileFormatVersion: 2
++guid: c2ac456e30851544e998a035e348d2ea
+\ No newline at end of file
+diff --git b/Fuluma/Assets/root/Runtime/Rendering/Lookup/PointLightChordBake.cs a/Fuluma/Assets/root/Runtime/Rendering/Lookup/PointLightChordBake.cs
+index 0e54f75..51795d4 100644
+--- b/Fuluma/Assets/root/Runtime/Rendering/Lookup/PointLightChordBake.cs
++++ a/Fuluma/Assets/root/Runtime/Rendering/Lookup/PointLightChordBake.cs
+@@ -6,7 +6,8 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
+ 	/// <summary>
+ 	/// The steps every CPU bake of the chord table (<see cref="PointLightChordTable"/>) shares; one Burst job per column
+ 	/// layout holds only that layout's span, its x-to-u mapping and its walk along the nodes
+-	/// (<see cref="PointLightSqrtColumnsBakeJob"/>, <see cref="PointLightAsinhColumnsBakeJob"/>).
++	/// (<see cref="PointLightAngleColumnsBakeJob"/>, <see cref="PointLightAsinhColumnsBakeJob"/>,
++	/// <see cref="PointLightLogColumnsBakeJob"/>, <see cref="PointLightSqrtColumnsBakeJob"/>).
+ 	/// </summary>
+ 	/// <remarks>
+ 	/// A row is the cumulative integral of window^2 * Henyey-Greenstein phase over the airlight angle
+diff --git b/Fuluma/Assets/root/Runtime/Rendering/Lookup/PointLightChordModel.cs a/Fuluma/Assets/root/Runtime/Rendering/Lookup/PointLightChordModel.cs
+index 5acbebf..59129ea 100644
+--- b/Fuluma/Assets/root/Runtime/Rendering/Lookup/PointLightChordModel.cs
++++ a/Fuluma/Assets/root/Runtime/Rendering/Lookup/PointLightChordModel.cs
+@@ -25,7 +25,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
+ 		/// <param name="anisotropy">Clamped to 0 to <see cref="PointLightChordTable.MaxAnisotropy"/>.</param>
+ 		/// <param name="columns"><see cref="Columns"/>.</param>
+ 		public PointLightChordModel(float anisotropy, DistanceFalloff falloff, LampGlare glare,
+-			PointLightLookupAccuracy columns = PointLightLookupAccuracy.SqrtChordColumns)
++			PointLightLookupAccuracy columns = PointLightLookupAccuracy.FastAngleColumns)
+ 		{
+ 			Anisotropy = PointLightChordTable.ClampAnisotropy(anisotropy);
+ 			Falloff = falloff;
+diff --git b/Fuluma/Assets/root/Runtime/Rendering/Lookup/PointLightChordTable.cs a/Fuluma/Assets/root/Runtime/Rendering/Lookup/PointLightChordTable.cs
+index a24dd14..e01a05d 100644
+--- b/Fuluma/Assets/root/Runtime/Rendering/Lookup/PointLightChordTable.cs
++++ a/Fuluma/Assets/root/Runtime/Rendering/Lookup/PointLightChordTable.cs
+@@ -22,12 +22,17 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
+ 	/// </remarks>
+ 	/// <remarks>
+ 	/// Axes: row = sqrt(h / range) (uniform; dense near the lamp, where the glow changes fastest). Columns, x from -1 to 1
+-	/// (<see cref="ColumnToU"/>): each row spans its own chord through the sphere, u = s / H the position along the ray in
+-	/// lamp-padded units, u_b the sphere's edge (<see cref="ChordEdge"/>), in one of two layouts
+-	/// (<see cref="PointLightLookupAccuracy"/>, the model's <see cref="PointLightChordModel.Columns"/>), each baked by its own
+-	/// job (<see cref="PointLightChordBake"/>): sqrt, x = sign(u) sqrt(|u| / u_b) (the default), or asinh (Accurate),
+-	/// x = asinh(u / k) / asinh(u_b / k), k = <see cref="ColumnSoftness"/>. Costs and accuracy, and the angle and log
+-	/// layouts compared with them (archived): docs/dev/LookupTextures.md, "Per-row chord columns".
++	/// (<see cref="ColumnToU"/>), in one of four layouts (<see cref="PointLightLookupAccuracy"/>, the model's
++	/// <see cref="PointLightChordModel.Columns"/>), each baked by its own job (<see cref="PointLightChordBake"/>):
++	/// <list type="bullet">
++	/// <item>Angle columns (Fast): x = tan(phi / 2), the same for every row; the shader needs no transcendental per ray
++	/// (<c>sinPhi / (1 + cosPhi)</c>). They crowd the outer half of rays passing near the lamp into 2-3 columns, so a
++	/// camera inside a light looking away from it sees rings (90% off at 128 rows, the camera at 0.8 of the range).</item>
++	/// <item>Chord columns: each row spans its own chord through the sphere, u = s / H the position along the ray in
++	/// lamp-padded units, u_b the sphere's edge (<see cref="ChordEdge"/>), k = <see cref="ColumnSoftness"/>. Asinh
++	/// (Accurate): x = asinh(u / k) / asinh(u_b / k). Log: x = sign(u) log(1 + |u| / k) / log(1 + u_b / k). Sqrt:
++	/// x = sign(u) sqrt(|u| / u_b). Costs and accuracy: docs/dev/LookupTextures.md, "Per-row chord columns".</item>
++	/// </list>
+ 	/// RG16F, bilinear, clamp. The size is set by the rows; the table is always twice as wide. The constants here must
+ 	/// match <c>FulumaLightConstants.hlsl</c>; the GPU bake (<c>FulumaPointChordTableIntegrand.hlsl</c>) and the shader
+ 	/// repeat this file's axes.
+@@ -123,14 +128,19 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
+ 		public static double ChordEdge(double h, bool pointLamp) => math.sqrt(math.max(1.0 - h * h, 0.0)) / PaddedH(h, pointLamp);
+ 
+ 		/// <summary>
+-		/// A row's column span (each layout's bake job's <c>Span</c>); 0 for a ray grazing the sphere (the last row).
++		/// A row's column span in a chord layout (each layout's bake job's <c>Span</c>); 0 for the angle columns and for a ray
++		/// grazing the sphere (the last row).
+ 		/// </summary>
+ 		public static double ColumnSpan(double h, bool pointLamp, PointLightLookupAccuracy columns)
+ 		{
+ 			var edge = ChordEdge(h, pointLamp);
+-			return columns == PointLightLookupAccuracy.AccurateChordColumns
+-				? PointLightAsinhColumnsBakeJob.Span(edge)
+-				: PointLightSqrtColumnsBakeJob.Span(edge);
++			return columns switch
++			{
++				PointLightLookupAccuracy.AccurateChordColumns => PointLightAsinhColumnsBakeJob.Span(edge),
++				PointLightLookupAccuracy.LogChordColumns => PointLightLogColumnsBakeJob.Span(edge),
++				PointLightLookupAccuracy.SqrtChordColumns => PointLightSqrtColumnsBakeJob.Span(edge),
++				_ => 0.0
++			};
+ 		}
+ 
+ 		/// <summary>
+@@ -140,21 +150,36 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
+ 
+ 		/// <summary>
+ 		/// u = s / H at column coordinate <paramref name="x"/> in a row with column span <paramref name="span"/>
+-		/// (<see cref="ColumnSpan"/>), and dphi/dx there (phi = atan u): each layout's bake job's <c>ToU</c>.
++		/// (<see cref="ColumnSpan"/>), and dphi/dx there (phi = atan u): each layout's bake job's <c>ToU</c>. Angle columns at
++		/// x = +-1: u = +-<see cref="double.MaxValue"/> (past the sphere).
+ 		/// </summary>
+ 		public static double ColumnToU(double x, double span, PointLightLookupAccuracy columns, out double dPhiDx)
+-			=> columns == PointLightLookupAccuracy.AccurateChordColumns
+-				? PointLightAsinhColumnsBakeJob.ToU(x, span, out dPhiDx)
+-				: PointLightSqrtColumnsBakeJob.ToU(x, span, out dPhiDx);
++		{
++			switch (columns)
++			{
++				case PointLightLookupAccuracy.AccurateChordColumns:
++					return PointLightAsinhColumnsBakeJob.ToU(x, span, out dPhiDx);
++				case PointLightLookupAccuracy.LogChordColumns:
++					return PointLightLogColumnsBakeJob.ToU(x, span, out dPhiDx);
++				case PointLightLookupAccuracy.SqrtChordColumns:
++					return PointLightSqrtColumnsBakeJob.ToU(x, span, out dPhiDx);
++				default:
++					return PointLightAngleColumnsBakeJob.ToU(x, out var u, out dPhiDx) ? u : math.sign(x) * double.MaxValue;
++			}
++		}
+ 
+ 		/// <summary>
+ 		/// The column coordinate x (-1 to 1, clamped) of u = s / H in a row with column span <paramref name="span"/>: each
+ 		/// layout's bake job's <c>ToColumn</c>.
+ 		/// </summary>
+ 		public static double UToColumn(double u, double span, PointLightLookupAccuracy columns)
+-			=> columns == PointLightLookupAccuracy.AccurateChordColumns
+-				? PointLightAsinhColumnsBakeJob.ToColumn(u, span)
+-				: PointLightSqrtColumnsBakeJob.ToColumn(u, span);
++			=> columns switch
++			{
++				PointLightLookupAccuracy.AccurateChordColumns => PointLightAsinhColumnsBakeJob.ToColumn(u, span),
++				PointLightLookupAccuracy.LogChordColumns => PointLightLogColumnsBakeJob.ToColumn(u, span),
++				PointLightLookupAccuracy.SqrtChordColumns => PointLightSqrtColumnsBakeJob.ToColumn(u, span),
++				_ => PointLightAngleColumnsBakeJob.ToColumn(u)
++			};
+ 
+ 		/// <summary>
+ 		/// asinh, odd and without cancellation for negative arguments.
+@@ -263,9 +288,16 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
+ 			if (ownCurve)
+ 				curve = new NativeArray<float>(0, Allocator.Persistent);
+ 
+-			var handle = model.Columns == PointLightLookupAccuracy.AccurateChordColumns
+-				? new PointLightAsinhColumnsBakeJob(rows, columns, model, curve, table).Schedule(rows, 1, dependsOn)
+-				: new PointLightSqrtColumnsBakeJob(rows, columns, model, curve, table).Schedule(rows, 1, dependsOn);
++			var handle = model.Columns switch
++			{
++				PointLightLookupAccuracy.AccurateChordColumns
++					=> new PointLightAsinhColumnsBakeJob(rows, columns, model, curve, table).Schedule(rows, 1, dependsOn),
++				PointLightLookupAccuracy.LogChordColumns
++					=> new PointLightLogColumnsBakeJob(rows, columns, model, curve, table).Schedule(rows, 1, dependsOn),
++				PointLightLookupAccuracy.SqrtChordColumns
++					=> new PointLightSqrtColumnsBakeJob(rows, columns, model, curve, table).Schedule(rows, 1, dependsOn),
++				_ => new PointLightAngleColumnsBakeJob(rows, columns, model, curve, table).Schedule(rows, 1, dependsOn)
++			};
+ 
+ 			return ownCurve ? curve.Dispose(handle) : handle;
+ 		}
+diff --git b/Fuluma/Assets/root/Runtime/Rendering/Lookup/PointLightChordTableGpuBaker.cs a/Fuluma/Assets/root/Runtime/Rendering/Lookup/PointLightChordTableGpuBaker.cs
+index 86da253..8b59db7 100644
+--- b/Fuluma/Assets/root/Runtime/Rendering/Lookup/PointLightChordTableGpuBaker.cs
++++ a/Fuluma/Assets/root/Runtime/Rendering/Lookup/PointLightChordTableGpuBaker.cs
+@@ -203,7 +203,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
+ 
+ 		private static void SetResampleProperties(MaterialPropertyBlock properties, int rows, int slice, Texture raw)
+ 		{
+-			properties.SetVector(SizeId, SizeVector(rows, slice, PointLightLookupAccuracy.SqrtChordColumns));
++			properties.SetVector(SizeId, SizeVector(rows, slice, PointLightLookupAccuracy.FastAngleColumns));
+ 			properties.SetTexture(RawId, raw);
+ 		}
+ 
+diff --git b/Fuluma/Assets/root/Runtime/Rendering/Lookup/PointLightLogColumnsBakeJob.cs a/Fuluma/Assets/root/Runtime/Rendering/Lookup/PointLightLogColumnsBakeJob.cs
+new file mode 100644
+index 0000000..dea34e2
+--- /dev/null
++++ a/Fuluma/Assets/root/Runtime/Rendering/Lookup/PointLightLogColumnsBakeJob.cs
+@@ -0,0 +1,115 @@
++using Unity.Burst;
++using Unity.Collections;
++using Unity.Jobs;
++using Unity.Mathematics;
++
++namespace Saesentsessis.Fuluma.Rendering.Lookup
++{
++	/// <summary>
++	/// Bakes the chord table's log columns (<see cref="PointLightLookupAccuracy.LogChordColumns"/>), one row per
++	/// iteration: each row spans its own chord, u = sign(x) k (exp(|x| span) - 1), span = log(1 + u_b / k), u_b the
++	/// sphere's edge, k = <see cref="PointLightChordTable.ColumnSoftness"/>. Shared steps:
++	/// <see cref="PointLightChordBake"/>.
++	/// </summary>
++	/// <remarks>
++	/// exp(|x| span) from one exp per row and a geometric recurrence (shrinking up to x = 0, a node, then growing): no
++	/// transcendental per node.
++	/// </remarks>
++	[BurstCompile]
++	internal struct PointLightLogColumnsBakeJob : IJobParallelFor
++	{
++		public int Columns;
++		public int Rows;
++		public PointLightChordModel Model;
++
++		/// <summary>
++		/// A <see cref="LightProfileSource.Curve"/> profile's radial profile (<see cref="PointLightChordIntegrand"/>), or
++		/// empty.
++		/// </summary>
++		[ReadOnly] public NativeArray<float> Curve;
++
++		[NativeDisableParallelForRestriction, WriteOnly] public NativeArray<half2> Table;
++
++		public PointLightLogColumnsBakeJob(int rows, int columns, in PointLightChordModel model, NativeArray<float> curve,
++			NativeArray<half2> table)
++		{
++			Columns = columns;
++			Rows = rows;
++			Model = model;
++			Curve = curve;
++			Table = table;
++		}
++
++		/// <summary>
++		/// The row's column span from its edge u_b (<see cref="PointLightChordTable.ChordEdge"/>): log(1 + u_b / k).
++		/// </summary>
++		public static double Span(double edge) => math.log(1.0 + edge / PointLightChordTable.ColumnSoftness);
++
++		/// <summary>
++		/// u = sign(x) k (exp(|x| span) - 1), and dphi/dx = k span exp(|x| span) / (1 + u^2).
++		/// </summary>
++		public static double ToU(double x, double span, out double dPhiDx)
++		{
++			const double k = PointLightChordTable.ColumnSoftness;
++			var grow = math.exp(math.abs(x) * span);
++			var u = math.sign(x) * k * (grow - 1.0);
++			dPhiDx = k * span * grow / (1.0 + u * u);
++			return u;
++		}
++
++		/// <summary>
++		/// x = sign(u) log(1 + |u| / k) / span, clamped to -1 to 1.
++		/// </summary>
++		public static double ToColumn(double u, double span)
++			=> span > 0.0
++				? math.clamp(math.sign(u) * math.log(1.0 + math.abs(u) / PointLightChordTable.ColumnSoftness) / span, -1.0, 1.0)
++				: 0.0;
++
++		public void Execute(int row)
++		{
++			var h = PointLightChordTable.RowToDistance(row, Rows);
++			var span = Span(PointLightChordTable.ChordEdge(h, Model.PointLamp));
++			if (span <= 0.0)
++			{
++				PointLightChordBake.ClearRow(Table, row, Columns);
++				return;
++			}
++
++			var walk = new Walk(span, PointLightChordBake.NodeStep(Columns), PointLightChordBake.Intervals(Columns) / 2);
++			PointLightChordBake.IntegrateRow(ref walk, new PointLightChordIntegrand(h, Model, Curve), Table, row, Columns);
++		}
++
++		/// <summary>
++		/// grow = exp(|x| span), from x = -1: one step's inverse per node up to x = 0 (node <c>middle</c>), then one step.
++		/// </summary>
++		private struct Walk : IPointLightChordColumnWalk
++		{
++			private readonly double _kSpan;
++			private readonly double _step;
++			private readonly double _stepInverse;
++			private readonly int _middle;
++			private double _grow;
++			private int _node;
++
++			public Walk(double span, double step, int middle)
++			{
++				_kSpan = PointLightChordTable.ColumnSoftness * span;
++				_step = math.exp(step * span);
++				_stepInverse = 1.0 / _step;
++				_middle = middle;
++				_grow = math.exp(span);
++				_node = 0;
++			}
++
++			public double Next(in PointLightChordIntegrand integrand)
++			{
++				var before = _node < _middle;
++				var u = (before ? -PointLightChordTable.ColumnSoftness : PointLightChordTable.ColumnSoftness) * (_grow - 1.0);
++				var value = integrand.Evaluate(u, _kSpan * _grow / (1.0 + u * u));
++				_grow *= before ? _stepInverse : _step;
++				_node++;
++				return value;
++			}
++		}
++	}
++}
+diff --git b/Fuluma/Assets/root/Runtime/Rendering/Lookup/PointLightLogColumnsBakeJob.cs.meta a/Fuluma/Assets/root/Runtime/Rendering/Lookup/PointLightLogColumnsBakeJob.cs.meta
+new file mode 100644
+index 0000000..399f99a
+--- /dev/null
++++ a/Fuluma/Assets/root/Runtime/Rendering/Lookup/PointLightLogColumnsBakeJob.cs.meta
+@@ -0,0 +1,2 @@
++fileFormatVersion: 2
++guid: 7d6556de6e36b944bad654746c96962a
+\ No newline at end of file
+diff --git b/Fuluma/Assets/root/Runtime/Rendering/Lookup/PointLightLookupAccuracy.cs a/Fuluma/Assets/root/Runtime/Rendering/Lookup/PointLightLookupAccuracy.cs
+index feadc1f..eb58057 100644
+--- b/Fuluma/Assets/root/Runtime/Rendering/Lookup/PointLightLookupAccuracy.cs
++++ a/Fuluma/Assets/root/Runtime/Rendering/Lookup/PointLightLookupAccuracy.cs
+@@ -1,28 +1,40 @@
+ namespace Saesentsessis.Fuluma.Rendering.Lookup
+ {
+ 	/// <summary>
+-	/// How the point light lookup table lays out its columns (feature-wide: every slice and shader variant follow it). Each
+-	/// row's columns follow its own chord through the light, so no viewpoint sees rings (a camera inside a light looking
+-	/// away from its lamp, or a surface inside a light); the layouts differ in how they spread the columns along the chord.
++	/// How the point light lookup table lays out its columns (feature-wide: every slice and shader variant follow it).
+ 	/// </summary>
+ 	/// <remarks>
+-	/// Point fragment shader cost (DXBC, default variant): sqrt 84 instructions, asinh 103. The angle and log layouts
+-	/// measured against them are archived (Fuluma/Assets/Archive/PointLightColumnLayouts; docs/dev/LookupTextures.md,
+-	/// "Per-row chord columns").
++	/// The chord layouts give each row's columns its own chord through the light, so a camera inside a light looking away
++	/// from its lamp sees no rings; they differ in how they spread the columns along the chord and in shader cost (being
++	/// compared: docs/dev/LookupTextures.md, "Per-row chord columns"). Point fragment shader cost (DXBC, default variant):
++	/// angle 89 instructions, asinh 103, log 93, sqrt 84.
+ 	/// </remarks>
+ 	public enum PointLightLookupAccuracy
+ 	{
+ 		/// <summary>
+-		/// Uniform in sqrt(|u| / u_edge) (u = s / H): the cheapest, the most columns toward the sphere's edge; rays passing
+-		/// very close to a Point lamp (Lamp Glare) get few columns at their peak. The default.
++		/// The columns follow the angle seen from the lamp, the same for every row. A camera inside a light looking away from
++		/// its lamp, or a surface inside a light between the camera and the lamp, can show rings (the outer part of rays
++		/// passing close to the lamp gets few columns); a little dearer than <see cref="SqrtChordColumns"/>.
+ 		/// </summary>
+-		SqrtChordColumns = 0,
++		FastAngleColumns = 0,
+ 
+ 		/// <summary>
+-		/// Uniform in asinh(4u): denser at the ray's closest point to the lamp, so rays near a Point lamp are more accurate,
+-		/// for an asinh per ray and per chord end, about a fifth more point light shading
+-		/// (<c>_FULUMA_ACCURATE_CHORD_COLUMNS</c>).
++		/// Each row's columns follow its own chord, uniform in asinh(4u) (u = s / H). Accurate from every viewpoint, for an
++		/// asinh per ray and per chord end (<c>_FULUMA_ACCURATE_CHORD_COLUMNS</c>).
+ 		/// </summary>
+-		AccurateChordColumns = 1
++		AccurateChordColumns = 1,
++
++		/// <summary>
++		/// Each row's columns follow its own chord, uniform in log(1 + 4|u|): asinh's shape without its square root, as
++		/// accurate, for a few percent more than the angle columns (<c>_FULUMA_LOG_CHORD_COLUMNS</c>).
++		/// </summary>
++		LogChordColumns = 2,
++
++		/// <summary>
++		/// Each row's columns follow its own chord, uniform in sqrt(|u| / u_edge): cheaper than the angle columns, the most
++		/// columns toward the sphere's edge; rays passing very close to a Point lamp (Lamp Glare) get few columns at their
++		/// peak (<c>_FULUMA_SQRT_CHORD_COLUMNS</c>). The default.
++		/// </summary>
++		SqrtChordColumns = 3
+ 	}
+ }
+diff --git b/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaPointLightRenderPass.cs a/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaPointLightRenderPass.cs
+index 34e520e..a40cb1a 100644
+--- b/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaPointLightRenderPass.cs
++++ a/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaPointLightRenderPass.cs
+@@ -88,6 +88,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 		private const string ClipBoxExcludeKeywordName = "_FULUMA_CLIP_BOX_EXCLUDE";
+ 		private const string TwoColorGradientKeywordName = "_FULUMA_2COLOR_GRADIENT_PROFILE";
+ 		private const string AccurateChordColumnsKeywordName = "_FULUMA_ACCURATE_CHORD_COLUMNS";
++		private const string LogChordColumnsKeywordName = "_FULUMA_LOG_CHORD_COLUMNS";
++		private const string SqrtChordColumnsKeywordName = "_FULUMA_SQRT_CHORD_COLUMNS";
+ 		private const string StructuredBuffersKeywordName = "_FULUMA_STRUCTURED_BUFFERS";
+ 		private const string ConstantBuffersKeywordName = "_FULUMA_CONSTANT_BUFFERS";
+ 		private const string LargeConstantBuffersKeywordName = "_FULUMA_CONSTANT_BUFFERS_LARGE";
+@@ -311,6 +313,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 		private LocalKeyword _clipBoxExcludeKeyword;
+ 		private LocalKeyword _twoColorGradientKeyword;
+ 		private LocalKeyword _accurateChordColumnsKeyword;
++		private LocalKeyword _logChordColumnsKeyword;
++		private LocalKeyword _sqrtChordColumnsKeyword;
+ 
+ 		/// <summary>
+ 		/// The materials each pool draws with, by clip class (<see cref="ClipClassJob"/>). Each pool needs its own because
+@@ -1091,6 +1095,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 			_clipBoxExcludeKeyword = new LocalKeyword(shader, ClipBoxExcludeKeywordName);
+ 			_twoColorGradientKeyword = new LocalKeyword(shader, TwoColorGradientKeywordName);
+ 			_accurateChordColumnsKeyword = new LocalKeyword(shader, AccurateChordColumnsKeywordName);
++			_logChordColumnsKeyword = new LocalKeyword(shader, LogChordColumnsKeywordName);
++			_sqrtChordColumnsKeyword = new LocalKeyword(shader, SqrtChordColumnsKeywordName);
+ 			_material.SetKeyword(_depthNoneKeyword, _useSceneDepth == false);
+ 			_material.SetFloat(OutsideZTestId, (float)(_useSceneDepth ? CompareFunction.LessEqual : CompareFunction.Always));
+ 			ApplyModelKeywords(_material);
+@@ -1365,6 +1371,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 			material.SetKeyword(_falloffUnityKeyword, _lookupModel.UnityFalloff);
+ 			material.SetKeyword(_pointLampKeyword, _lookupModel.PointLamp);
+ 			material.SetKeyword(_accurateChordColumnsKeyword, _lookupModel.Columns == PointLightLookupAccuracy.AccurateChordColumns);
++			material.SetKeyword(_logChordColumnsKeyword, _lookupModel.Columns == PointLightLookupAccuracy.LogChordColumns);
++			material.SetKeyword(_sqrtChordColumnsKeyword, _lookupModel.Columns == PointLightLookupAccuracy.SqrtChordColumns);
+ 		}
+ 
+ 		/// <summary>
+diff --git b/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaRenderFeature.cs a/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaRenderFeature.cs
+index 9b5168e..4514a08 100644
+--- b/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaRenderFeature.cs
++++ a/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaRenderFeature.cs
+@@ -164,7 +164,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 		[Tooltip("How the lookup table is baked: compute shader, a full-screen triangle (devices without compute shaders), or a CPU job. Each falls back to the next one when the device can't do it.")]
+ 		[SerializeField] private LookupTableBaking pointLightLookupBaking = LookupTableBaking.PreferGPUCompute;
+ 
+-		[Tooltip("How the lookup table lays out its columns, each row along its own chord through the light. Sqrt Chord Columns (default): the cheapest shading, accurate from every viewpoint (rays very close to a Point lamp glare are a little less accurate). Accurate Chord Columns: denser at the ray's closest point to the lamp, also accurate there, for about a fifth more point light shading. Changing it rebakes the table.")]
++		[Tooltip("How the lookup table lays out its columns. Sqrt Chord Columns (default): each row along its own chord through the light, accurate from every viewpoint and the cheapest shading (rays very close to a Point lamp glare are a little less accurate). Fast Angle Columns: by the angle seen from the lamp; a camera inside a light looking away from its lamp, or a surface inside a light, can show rings. Accurate (asinh) and Log Chord Columns: chord layouts denser at the ray's closest point to the lamp, for about a fifth and a few percent more point light shading. Changing it rebakes the table.")]
+ 		[SerializeField] private PointLightLookupAccuracy pointLightLookupAccuracy = PointLightLookupAccuracy.SqrtChordColumns;
+ 
+ 		[Tooltip("Light profiles for the lookup table: a point light's Profile 1 uses the first entry, 2 the second, and so on; 0 uses the Scattering settings above. A profile takes a slice of the table (rows x rows x 8 bytes) only while lights use it.")]
+@@ -518,7 +518,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 
+ 		/// <summary>
+ 		/// How the point light lookup table lays out its columns (<see cref="Rendering.Lookup.PointLightLookupAccuracy"/>):
+-		/// sqrt or asinh (accurate) chord columns. Applies from the next camera (every slice
++		/// angle columns, or one of the chord layouts accurate from every viewpoint. Applies from the next camera (every slice
+ 		/// rebakes; the shader variant follows).
+ 		/// </summary>
+ 		public PointLightLookupAccuracy PointLightLookupAccuracy
+@@ -1400,7 +1400,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 			if ((uint)pointLightLookupBaking > (uint)LookupTableBaking.CPU)
+ 				pointLightLookupBaking = LookupTableBaking.PreferGPUCompute;
+ 
+-			if ((uint)pointLightLookupAccuracy > (uint)PointLightLookupAccuracy.AccurateChordColumns)
++			if ((uint)pointLightLookupAccuracy > (uint)PointLightLookupAccuracy.SqrtChordColumns)
+ 				pointLightLookupAccuracy = PointLightLookupAccuracy.SqrtChordColumns;
+ 
+ 			lightProfileReleaseDelay = ClampFinite(lightProfileReleaseDelay, 0f, float.MaxValue,
+diff --git b/Fuluma/Assets/root/Shaders/Analytical/PointLight/FulumaPointLight.shader a/Fuluma/Assets/root/Shaders/Analytical/PointLight/FulumaPointLight.shader
+index 5c7ad40..4a2fe6f 100644
+--- b/Fuluma/Assets/root/Shaders/Analytical/PointLight/FulumaPointLight.shader
++++ a/Fuluma/Assets/root/Shaders/Analytical/PointLight/FulumaPointLight.shader
+@@ -83,9 +83,9 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
+             // them apart, so monochrome lights keep the variant without it.
+             #pragma multi_compile_local _ _FULUMA_2COLOR_GRADIENT_PROFILE
+ 
+-            // The lookup table's column layout (feature setting Point Light Lookup Accuracy): each row along its own chord,
+-            // spread in sqrt (default) or asinh.
+-            #pragma multi_compile_local _ _FULUMA_ACCURATE_CHORD_COLUMNS
++            // The lookup table's column layout (feature setting Point Light Lookup Accuracy): angle columns, or each row
++            // along its own chord (accurate inside lights too), spread in asinh, log or sqrt (being compared).
++            #pragma multi_compile_local _ _FULUMA_ACCURATE_CHORD_COLUMNS _FULUMA_LOG_CHORD_COLUMNS _FULUMA_SQRT_CHORD_COLUMNS
+ 
+             #include "FulumaPointLightInput.hlsl"
+             #include "FulumaPointLightForwardPass.hlsl"
+@@ -126,9 +126,9 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
+             // them apart, so monochrome lights keep the variant without it.
+             #pragma multi_compile_local _ _FULUMA_2COLOR_GRADIENT_PROFILE
+ 
+-            // The lookup table's column layout (feature setting Point Light Lookup Accuracy): each row along its own chord,
+-            // spread in sqrt (default) or asinh.
+-            #pragma multi_compile_local _ _FULUMA_ACCURATE_CHORD_COLUMNS
++            // The lookup table's column layout (feature setting Point Light Lookup Accuracy): angle columns, or each row
++            // along its own chord (accurate inside lights too), spread in asinh, log or sqrt (being compared).
++            #pragma multi_compile_local _ _FULUMA_ACCURATE_CHORD_COLUMNS _FULUMA_LOG_CHORD_COLUMNS _FULUMA_SQRT_CHORD_COLUMNS
+ 
+             #include "FulumaPointLightInput.hlsl"
+             #include "FulumaPointLightForwardPass.hlsl"
+diff --git b/Fuluma/Assets/root/Shaders/Analytical/PointLight/FulumaPointLightScattering.hlsl a/Fuluma/Assets/root/Shaders/Analytical/PointLight/FulumaPointLightScattering.hlsl
+index 32ef9ed..9bf379d 100644
+--- b/Fuluma/Assets/root/Shaders/Analytical/PointLight/FulumaPointLightScattering.hlsl
++++ a/Fuluma/Assets/root/Shaders/Analytical/PointLight/FulumaPointLightScattering.hlsl
+@@ -68,7 +68,9 @@ struct FulumaPointConstants
+     float inverseH;
+     float tableRow;     // the chord table's texture row for this ray
+     float tableSlice;   // the light's slice of the table array
++#if defined(_FULUMA_ACCURATE_CHORD_COLUMNS) || defined(_FULUMA_LOG_CHORD_COLUMNS) || defined(_FULUMA_SQRT_CHORD_COLUMNS)
+     float columnScale;  // texture columns per unit of the layout's warp: half the columns over the row's span
++#endif
+ };
+ 
+ // range2: range^2, inverseRange2: 1 / range^2 (per light, from the vertex stage).
+@@ -87,7 +89,7 @@ FulumaPointConstants FulumaMakePointConstants(FulumaPointRay ray, float range2,
+     constants.tableRow = sqrt(sqrt(ray.h2 * inverseRange2)) * _FulumaPointChordScale.z + _FulumaPointChordScale.w;
+     constants.tableSlice = s_FulumaPointChordSlice;
+ 
+-    // The row's columns span its chord through the sphere (PointLightChordTable.ColumnSpan, ColumnToU),
++    // Chord columns: the row's columns span its chord through the sphere (PointLightChordTable.ColumnSpan, ColumnToU),
+     // u_b = sqrt(range^2 - h^2) / H the sphere's edge. Every caller has h^2 < range^2, and the chord's half-length is
+     // written as the glow computes it, so the compiler can share it.
+ #if defined(_FULUMA_ACCURATE_CHORD_COLUMNS)
+@@ -95,15 +97,20 @@ FulumaPointConstants FulumaMakePointConstants(FulumaPointRay ray, float range2,
+     float edge = sqrt(range2 - ray.h2) * constants.inverseH * (1.0 / FULUMA_POINT_CHORD_COLUMN_SOFTNESS);
+     float span = log(edge + sqrt(edge * edge + 1.0));
+     constants.columnScale = 0.5 * _FulumaPointChordScale.x * rcp(max(span, 1.0e-6));
+-#else
+-    // Sqrt columns: x = sqrt(|u| / u_b) = sqrt(|s| / sqrt(range^2 - h^2)): the lamp size cancels.
++#elif defined(_FULUMA_LOG_CHORD_COLUMNS)
++    // x = log2(1 + |u| / k) / log2(1 + u_b / k) (the base cancels).
++    float edge = sqrt(range2 - ray.h2) * constants.inverseH * (1.0 / FULUMA_POINT_CHORD_COLUMN_SOFTNESS);
++    constants.columnScale = 0.5 * _FulumaPointChordScale.x * rcp(max(log2(1.0 + edge), 1.0e-6));
++#elif defined(_FULUMA_SQRT_CHORD_COLUMNS)
++    // x = sqrt(|u| / u_b) = sqrt(|s| / sqrt(range^2 - h^2)): the lamp size cancels.
+     constants.columnScale = 0.5 * _FulumaPointChordScale.x * rsqrt(max(sqrt(range2 - ray.h2), 1.0e-12));
+ #endif
+     return constants;
+ }
+ 
+-// The texture column of the ray's point at t, at texel centers: sqrt(|s|), or asinh(u / k) (accurate), scaled to the
+-// row's span, odd (negative s loses no digits). The angle and log layouts: Fuluma/Assets/Archive/PointLightColumnLayouts.
++// The texture column of the ray's point at t, at texel centers. Angle columns: tan(phi / 2) = sin / (1 + cos) with
++// cos = rsqrt(1 + u^2), sin = u cos (no trigonometry). Chord columns: asinh(u / k) scaled to the row's span (odd, so
++// negative u loses no digits).
+ float FulumaPointChordColumn(FulumaPointRay ray, FulumaPointConstants constants, float t)
+ {
+ #if defined(_FULUMA_ACCURATE_CHORD_COLUMNS)
+@@ -111,10 +118,19 @@ float FulumaPointChordColumn(FulumaPointRay ray, FulumaPointConstants constants,
+     float a = abs(v);
+     float asinhA = log(a + sqrt(a * a + 1.0));
+     return (v < 0.0 ? -asinhA : asinhA) * constants.columnScale + (0.5 * _FulumaPointChordScale.x + _FulumaPointChordScale.y);
+-#else
++#elif defined(_FULUMA_LOG_CHORD_COLUMNS)
++    float v = (t - ray.tClosest) * constants.inverseH * (1.0 / FULUMA_POINT_CHORD_COLUMN_SOFTNESS);
++    float warped = log2(1.0 + abs(v));
++    return (v < 0.0 ? -warped : warped) * constants.columnScale + (0.5 * _FulumaPointChordScale.x + _FulumaPointChordScale.y);
++#elif defined(_FULUMA_SQRT_CHORD_COLUMNS)
+     float s = t - ray.tClosest;
+     float warped = sqrt(abs(s));
+     return (s < 0.0 ? -warped : warped) * constants.columnScale + (0.5 * _FulumaPointChordScale.x + _FulumaPointChordScale.y);
++#else
++    float u = (t - ray.tClosest) * constants.inverseH;
++    float cosPhi = rsqrt(1.0 + u * u);
++    float tanHalf = u * cosPhi * rcp(1.0 + cosPhi);
++    return (0.5 * tanHalf + 0.5) * _FulumaPointChordScale.x + _FulumaPointChordScale.y;
+ #endif
+ }
+ 
+diff --git b/Fuluma/Assets/root/Shaders/Lookup/FulumaPointChordTableIntegrand.hlsl a/Fuluma/Assets/root/Shaders/Lookup/FulumaPointChordTableIntegrand.hlsl
+index 47de9ca..2fca3a5 100644
+--- b/Fuluma/Assets/root/Shaders/Lookup/FulumaPointChordTableIntegrand.hlsl
++++ a/Fuluma/Assets/root/Shaders/Lookup/FulumaPointChordTableIntegrand.hlsl
+@@ -57,8 +57,10 @@ float FulumaBakeAsinh(float v)
+ 
+ // window^2 (or the radial profile) * phase at angle phi for a ray at distance h (h2 = h^2) with padded distance H.
+ // The table's column layout (_FulumaBakeSize.w: PointLightLookupAccuracy's value).
+-#define FULUMA_BAKE_SQRT_COLUMNS 0
++#define FULUMA_BAKE_ANGLE_COLUMNS 0
+ #define FULUMA_BAKE_ASINH_COLUMNS 1
++#define FULUMA_BAKE_LOG_COLUMNS 2
++#define FULUMA_BAKE_SQRT_COLUMNS 3
+ 
+ uint FulumaBakeColumnLayout()
+ {
+@@ -66,8 +68,8 @@ uint FulumaBakeColumnLayout()
+ }
+ 
+ // The integrand at column coordinate x: the radial weight times the phase times dphi/dx, as the CPU jobs
+-// (PointLightChordIntegrand, each layout job's ToU). Sqrt: u = span x^2 (span = the sphere's edge). Asinh:
+-// u = k sinh(x span).
++// (PointLightChordIntegrand, each layout job's ToU). Angle columns: u = 2x / (1 - x^2), 0 at x = +-1 (past the sphere). Asinh:
++// u = k sinh(x span). Log: u = k (exp(|x| span) - 1). Sqrt: u = span x^2 (span = the sphere's edge).
+ float FulumaBakeIntegrand(float x, float h2, float H, float span)
+ {
+     float u, dUDx;
+@@ -77,11 +79,26 @@ float FulumaBakeIntegrand(float x, float h2, float H, float span)
+         u = FULUMA_POINT_CHORD_COLUMN_SOFTNESS * sinh(x * span);
+         dUDx = FULUMA_POINT_CHORD_COLUMN_SOFTNESS * span * cosh(x * span);
+     }
+-    else
++    else if (layout == FULUMA_BAKE_LOG_COLUMNS)
++    {
++        float grow = exp(abs(x) * span);
++        u = (x < 0.0 ? -1.0 : 1.0) * FULUMA_POINT_CHORD_COLUMN_SOFTNESS * (grow - 1.0);
++        dUDx = FULUMA_POINT_CHORD_COLUMN_SOFTNESS * span * grow;
++    }
++    else if (layout == FULUMA_BAKE_SQRT_COLUMNS)
+     {
+         u = (x < 0.0 ? -1.0 : 1.0) * span * x * x;
+         dUDx = 2.0 * span * abs(x);
+     }
++    else
++    {
++        float denominator = 1.0 - x * x;
++        if (denominator <= 0.0)
++            return 0.0;
++
++        u = 2.0 * x / denominator;
++        dUDx = 2.0 * (1.0 + x * x) / (denominator * denominator);
++    }
+ 
+     float dPhiDx = dUDx / (1.0 + u * u);
+ 
+@@ -111,17 +128,24 @@ float FulumaBakePaddedH(float h2)
+ }
+ 
+ // The integral of the segment between column - 1 and column of a row: Simpson's rule in the column coordinate, as the
+-// CPU job. A row grazing the sphere (span 0) has none.
++// CPU job. With chord columns, a row grazing the sphere (span 0) has none.
+ float FulumaBakeSegment(uint row, uint column)
+ {
+     float h = FulumaBakeRowDistance(row);
+     float h2 = h * h;
+     float H = FulumaBakePaddedH(h2);
+     // The row's span (PointLightChordTable.ColumnSpan) from the sphere's edge in u.
+-    float edge = sqrt(max(1.0 - h2, 0.0)) / H;
+-    float span = FulumaBakeColumnLayout() == FULUMA_BAKE_ASINH_COLUMNS ? FulumaBakeAsinh(edge / FULUMA_POINT_CHORD_COLUMN_SOFTNESS) : edge;
+-    if (span <= 0.0)
+-        return 0.0;
++    float span = 0.0;
++    uint layout = FulumaBakeColumnLayout();
++    if (layout != FULUMA_BAKE_ANGLE_COLUMNS)
++    {
++        float edge = sqrt(max(1.0 - h2, 0.0)) / H;
++        span = layout == FULUMA_BAKE_ASINH_COLUMNS ? FulumaBakeAsinh(edge / FULUMA_POINT_CHORD_COLUMN_SOFTNESS)
++            : layout == FULUMA_BAKE_LOG_COLUMNS ? log(1.0 + edge / FULUMA_POINT_CHORD_COLUMN_SOFTNESS)
++            : edge;
++        if (span <= 0.0)
++            return 0.0;
++    }
+ 
+     float x0 = FulumaBakeColumnX(column - 1);
+     float x1 = FulumaBakeColumnX(column);
+diff --git b/Fuluma/Assets/root/Tests/Editor/FulumaPointLightRenderPassTests.cs a/Fuluma/Assets/root/Tests/Editor/FulumaPointLightRenderPassTests.cs
+index 3cb3c23..175b93c 100644
+--- b/Fuluma/Assets/root/Tests/Editor/FulumaPointLightRenderPassTests.cs
++++ a/Fuluma/Assets/root/Tests/Editor/FulumaPointLightRenderPassTests.cs
+@@ -156,13 +156,16 @@ namespace Saesentsessis.Fuluma.Tests.Editor
+ 
+ 		/// <summary>
+ 		/// A camera inside the light, far from the lamp, looking away from it: only the outer part of each ray is in front of
+-		/// the camera, which the table's columns must resolve along rays passing close to the lamp. Angle columns (archived)
+-		/// left those to two or three texels and drew rings around the direction straight away from the lamp (90% off at
+-		/// 128 rows with the camera at 0.8 of the range); the chord columns follow every row's chord.
++		/// the camera, which the table's columns must resolve along rays passing close to the lamp. The angle columns (Fast)
++		/// leave those to two or three texels and draw rings around the direction straight away from the lamp (90% off at
++		/// 128 rows with the camera at 0.8 of the range); the chord columns (Accurate) follow every row's chord.
+ 		/// </summary>
+ 		[TestCase(PointLightLookupAccuracy.AccurateChordColumns, 0.8f, 0f, 0.035f)]
+ 		[TestCase(PointLightLookupAccuracy.AccurateChordColumns, 0.8f, 0.8f, 0.035f)]
+ 		[TestCase(PointLightLookupAccuracy.AccurateChordColumns, 0.5f, 0f, 0.01f)]
++		[TestCase(PointLightLookupAccuracy.LogChordColumns, 0.8f, 0f, 0.035f)]
++		[TestCase(PointLightLookupAccuracy.LogChordColumns, 0.8f, 0.8f, 0.035f)]
++		[TestCase(PointLightLookupAccuracy.LogChordColumns, 0.5f, 0f, 0.01f)]
+ 		[TestCase(PointLightLookupAccuracy.SqrtChordColumns, 0.8f, 0f, 0.035f)]
+ 		[TestCase(PointLightLookupAccuracy.SqrtChordColumns, 0.8f, 0.8f, 0.035f)]
+ 		[TestCase(PointLightLookupAccuracy.SqrtChordColumns, 0.5f, 0f, 0.01f)]
+@@ -180,7 +183,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
+ 		/// </summary>
+ 		[Test]
+ 		public void Render_EveryLayout_MatchesBruteForce(
+-			[Values(PointLightLookupAccuracy.SqrtChordColumns, PointLightLookupAccuracy.AccurateChordColumns)] PointLightLookupAccuracy layout,
++			[Values(PointLightLookupAccuracy.FastAngleColumns, PointLightLookupAccuracy.AccurateChordColumns,
++				PointLightLookupAccuracy.LogChordColumns, PointLightLookupAccuracy.SqrtChordColumns)] PointLightLookupAccuracy layout,
+ 			[Values(0f, 0.8f)] float anisotropy,
+ 			[Values(LookupTableBaking.CPU, LookupTableBaking.PreferGPUCompute, LookupTableBaking.GPURaster)] LookupTableBaking baking)
+ 		{
+diff --git b/Fuluma/Assets/root/Tests/Editor/FulumaShaderStrippingTests.cs a/Fuluma/Assets/root/Tests/Editor/FulumaShaderStrippingTests.cs
+index 4fb2221..e5788fd 100644
+--- b/Fuluma/Assets/root/Tests/Editor/FulumaShaderStrippingTests.cs
++++ a/Fuluma/Assets/root/Tests/Editor/FulumaShaderStrippingTests.cs
+@@ -95,11 +95,11 @@ namespace Saesentsessis.Fuluma.Tests.Editor
+ 		// the downsample pass and the
+ 		// camera depth texture in the downsample and depth-aware composite passes (2 x 2 + 1 + 2, in each of the light
+ 		// buffer's two SubShaders: gathers and loads). The point light shader (every variant reads the chord
+-		// table): 5 depth sources x 6 clip classes x 2 falloffs x 2 glares x 3 GPU buffer types x 2 profile colors x 2 column
+-		// layouts, times 2 in the inside pass (near fade): 2880 + 1440.
++		// table): 5 depth sources x 6 clip classes x 2 falloffs x 2 glares x 3 GPU buffer types x 2 profile colors x 4 column
++		// layouts, times 2 in the inside pass (near fade): 5760 + 2880.
+ 		// Keeping one value per group keeps exactly one variant per pass.
+ 		[TestCase("spotLight", 8640, 2)]
+-		[TestCase("pointLight", 4320, 2)]
++		[TestCase("pointLight", 8640, 2)]
+ 		[TestCase("lightBuffer", 14, 6)]
+ 		public void Preview_CountsEveryPassWithItsOwnGroups(string schemaId, long variants, long oneValueEach)
+ 		{
+diff --git b/Fuluma/Assets/root/Tests/Editor/PointLightChordTableGpuBakeTests.cs a/Fuluma/Assets/root/Tests/Editor/PointLightChordTableGpuBakeTests.cs
+index 95f11a5..cac4364 100644
+--- b/Fuluma/Assets/root/Tests/Editor/PointLightChordTableGpuBakeTests.cs
++++ a/Fuluma/Assets/root/Tests/Editor/PointLightChordTableGpuBakeTests.cs
+@@ -160,8 +160,14 @@ namespace Saesentsessis.Fuluma.Tests.Editor
+ 		[TestCase(128, 0.6f, false, false, PointLightLookupAccuracy.AccurateChordColumns)]
+ 		[TestCase(128, 0.6f, true, true, PointLightLookupAccuracy.AccurateChordColumns)]
+ 		[TestCase(50, 0.8f, false, false, PointLightLookupAccuracy.AccurateChordColumns)]
++		[TestCase(128, 0.6f, false, false, PointLightLookupAccuracy.LogChordColumns)]
++		[TestCase(128, 0.6f, true, true, PointLightLookupAccuracy.LogChordColumns)]
++		[TestCase(50, 0.8f, false, false, PointLightLookupAccuracy.LogChordColumns)]
++		[TestCase(128, 0.6f, false, false, PointLightLookupAccuracy.SqrtChordColumns)]
++		[TestCase(128, 0.6f, true, true, PointLightLookupAccuracy.SqrtChordColumns)]
++		[TestCase(50, 0.8f, false, false, PointLightLookupAccuracy.SqrtChordColumns)]
+ 		public void Compute_MatchesTheCpuBake(int rows, float g, bool unity, bool lamp,
+-			PointLightLookupAccuracy layout = PointLightLookupAccuracy.SqrtChordColumns)
++			PointLightLookupAccuracy layout = PointLightLookupAccuracy.FastAngleColumns)
+ 		{
+ 			if (GpuCapabilities.Current.SupportsComputeShaders == false || PointLightChordTableGpuBaker.KernelSupported(_compute) == false)
+ 				Assert.Ignore("No compute shaders.");
+@@ -235,8 +241,14 @@ namespace Saesentsessis.Fuluma.Tests.Editor
+ 		[TestCase(128, 0.6f, false, false, PointLightLookupAccuracy.AccurateChordColumns)]
+ 		[TestCase(128, 0.6f, true, true, PointLightLookupAccuracy.AccurateChordColumns)]
+ 		[TestCase(50, 0.8f, false, false, PointLightLookupAccuracy.AccurateChordColumns)]
++		[TestCase(128, 0.6f, false, false, PointLightLookupAccuracy.LogChordColumns)]
++		[TestCase(128, 0.6f, true, true, PointLightLookupAccuracy.LogChordColumns)]
++		[TestCase(50, 0.8f, false, false, PointLightLookupAccuracy.LogChordColumns)]
++		[TestCase(128, 0.6f, false, false, PointLightLookupAccuracy.SqrtChordColumns)]
++		[TestCase(128, 0.6f, true, true, PointLightLookupAccuracy.SqrtChordColumns)]
++		[TestCase(50, 0.8f, false, false, PointLightLookupAccuracy.SqrtChordColumns)]
+ 		public void Triangle_MatchesTheCpuBake(int rows, float g, bool unity, bool lamp,
+-			PointLightLookupAccuracy layout = PointLightLookupAccuracy.SqrtChordColumns)
++			PointLightLookupAccuracy layout = PointLightLookupAccuracy.FastAngleColumns)
+ 		{
+ 			var target = BakeWithTriangle(rows, g, unity, lamp, layout);
+ 			try
+diff --git b/Fuluma/Assets/root/Tests/Editor/PointLightChordTableTests.cs a/Fuluma/Assets/root/Tests/Editor/PointLightChordTableTests.cs
+index 99527f7..e1745a8 100644
+--- b/Fuluma/Assets/root/Tests/Editor/PointLightChordTableTests.cs
++++ a/Fuluma/Assets/root/Tests/Editor/PointLightChordTableTests.cs
+@@ -88,13 +88,19 @@ namespace Saesentsessis.Fuluma.Tests.Editor
+ 		[TestCase(0.8f, false, false, 0.4f, 0.9f, TestName = "Bake_MatchesTheReference(g 0.8)")]
+ 		[TestCase(0.9f, false, false, 0.6f, 1.6f, TestName = "Bake_MatchesTheReference(g 0.9)")]
+ 		[TestCase(0.6f, true, false, 0.2f, 0.4f, TestName = "Bake_MatchesTheReference(unity falloff)")]
+-		[TestCase(0.6f, false, true, 1.0f, 1.0f, TestName = "Bake_MatchesTheReference(point lamp)")]
++		[TestCase(0.6f, false, true, 0.2f, 0.4f, TestName = "Bake_MatchesTheReference(point lamp)")]
+ 		[TestCase(0f, false, false, 0.1f, 0.2f, PointLightLookupAccuracy.AccurateChordColumns, TestName = "Bake_MatchesTheReference(asinh columns, isotropic)")]
+ 		[TestCase(0.8f, false, false, 0.4f, 0.9f, PointLightLookupAccuracy.AccurateChordColumns, TestName = "Bake_MatchesTheReference(asinh columns, g 0.8)")]
+ 		[TestCase(0.6f, true, false, 0.2f, 0.4f, PointLightLookupAccuracy.AccurateChordColumns, TestName = "Bake_MatchesTheReference(asinh columns, unity falloff)")]
+ 		[TestCase(0.6f, false, true, 0.2f, 0.4f, PointLightLookupAccuracy.AccurateChordColumns, TestName = "Bake_MatchesTheReference(asinh columns, point lamp)")]
++		[TestCase(0f, false, false, 0.1f, 0.2f, PointLightLookupAccuracy.LogChordColumns, TestName = "Bake_MatchesTheReference(log columns, isotropic)")]
++		[TestCase(0.8f, false, false, 0.4f, 0.9f, PointLightLookupAccuracy.LogChordColumns, TestName = "Bake_MatchesTheReference(log columns, g 0.8)")]
++		[TestCase(0.6f, false, true, 0.2f, 0.4f, PointLightLookupAccuracy.LogChordColumns, TestName = "Bake_MatchesTheReference(log columns, point lamp)")]
++		[TestCase(0f, false, false, 0.1f, 0.2f, PointLightLookupAccuracy.SqrtChordColumns, TestName = "Bake_MatchesTheReference(sqrt columns, isotropic)")]
++		[TestCase(0.8f, false, false, 0.4f, 0.9f, PointLightLookupAccuracy.SqrtChordColumns, TestName = "Bake_MatchesTheReference(sqrt columns, g 0.8)")]
++		[TestCase(0.6f, false, true, 1.0f, 1.0f, PointLightLookupAccuracy.SqrtChordColumns, TestName = "Bake_MatchesTheReference(sqrt columns, point lamp)")]
+ 		public void Bake_MatchesTheReference(float anisotropy, bool unityFalloff, bool pointLamp, float p99Limit, float maxLimit,
+-			PointLightLookupAccuracy layout = PointLightLookupAccuracy.SqrtChordColumns)
++			PointLightLookupAccuracy layout = PointLightLookupAccuracy.FastAngleColumns)
+ 		{
+ 			var table = PointLightChordTable.Create(ChordTableReference.Model(anisotropy, unityFalloff, pointLamp, layout));
+ 			try
+@@ -155,7 +161,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
+ 		/// </summary>
+ 		[Test]
+ 		public void Columns_MappingsAreInversesWithTheirDerivative(
+-			[Values(PointLightLookupAccuracy.SqrtChordColumns, PointLightLookupAccuracy.AccurateChordColumns)] PointLightLookupAccuracy layout,
++			[Values(PointLightLookupAccuracy.FastAngleColumns, PointLightLookupAccuracy.AccurateChordColumns,
++				PointLightLookupAccuracy.LogChordColumns, PointLightLookupAccuracy.SqrtChordColumns)] PointLightLookupAccuracy layout,
+ 			[Values(0.0, 0.3, 0.9)] double h)
+ 		{
+ 			var span = PointLightChordTable.ColumnSpan(h, false, layout);
+diff --git b/Fuluma/Assets/root/Tests/Editor/Utils/ChordTableReference.cs a/Fuluma/Assets/root/Tests/Editor/Utils/ChordTableReference.cs
+index 3d7af42..dde9754 100644
+--- b/Fuluma/Assets/root/Tests/Editor/Utils/ChordTableReference.cs
++++ a/Fuluma/Assets/root/Tests/Editor/Utils/ChordTableReference.cs
+@@ -39,7 +39,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
+ 		/// The bake's light model from the tests' flags.
+ 		/// </summary>
+ 		public static PointLightChordModel Model(float anisotropy, bool unityFalloff = false, bool pointLamp = false,
+-			PointLightLookupAccuracy columns = PointLightLookupAccuracy.SqrtChordColumns)
++			PointLightLookupAccuracy columns = PointLightLookupAccuracy.FastAngleColumns)
+ 			=> new(anisotropy, unityFalloff ? DistanceFalloff.Unity : DistanceFalloff.RangeScaled, pointLamp ? LampGlare.Point : LampGlare.None,
+ 				columns);
+ 
+@@ -57,7 +57,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
+ 		/// </summary>
+ 		public static double Chord(NativeArray<half2> data, double h, double phi0, double phi1, int rows = PointLightChordTable.Rows,
+ 			int columns = PointLightChordTable.Columns, bool pointLamp = false,
+-			PointLightLookupAccuracy layout = PointLightLookupAccuracy.SqrtChordColumns)
++			PointLightLookupAccuracy layout = PointLightLookupAccuracy.FastAngleColumns)
+ 		{
+ 			var near = Lookup(data, h, phi0, rows, columns, pointLamp, layout);
+ 			var far = Lookup(data, h, phi1, rows, columns, pointLamp, layout);
+@@ -70,7 +70,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
+ 		/// </summary>
+ 		public static double2 Lookup(NativeArray<half2> data, double h, double phi, int rows = PointLightChordTable.Rows,
+ 			int columns = PointLightChordTable.Columns, bool pointLamp = false,
+-			PointLightLookupAccuracy layout = PointLightLookupAccuracy.SqrtChordColumns)
++			PointLightLookupAccuracy layout = PointLightLookupAccuracy.FastAngleColumns)
+ 		{
+ 			var row = math.sqrt(h) * (rows - 1);
+ 			var span = PointLightChordTable.ColumnSpan(h, pointLamp, layout);

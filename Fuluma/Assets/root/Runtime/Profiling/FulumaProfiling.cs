@@ -54,6 +54,11 @@ namespace Saesentsessis.Fuluma.Profiling
 		public const string CullingJobName = "Fuluma.SpotLights.CullingJob";
 
 		/// <summary>
+		/// Worker threads: the point light culling job, summed over every batch and thread.
+		/// </summary>
+		public const string PointCullingJobName = "Fuluma.PointLights.CullingJob";
+
+		/// <summary>
 		/// Main thread, per camera: waiting for the culling jobs when the draw executes.
 		/// </summary>
 		public const string CullingWaitName = "Fuluma.SpotLights.CullingWait";
@@ -84,6 +89,62 @@ namespace Saesentsessis.Fuluma.Profiling
 		public const string DownsampleDepthName = "Fuluma Downsample Depth";
 
 		/// <summary>
+		/// Point lights: scheduling one camera's culling (main thread).
+		/// </summary>
+		public const string PointCullingScheduleName = "Fuluma.PointLights.CullingSchedule";
+
+		/// <summary>
+		/// Point lights: binding the store's buffers to one camera's materials (main thread).
+		/// </summary>
+		public const string PointMaterialBindingName = "Fuluma.PointLights.MaterialBinding";
+
+		/// <summary>
+		/// Point lights: waiting for one camera's culling, the first time its draws need it (main thread).
+		/// </summary>
+		public const string PointCullingWaitName = "Fuluma.PointLights.CullingWait";
+
+		/// <summary>
+		/// Point lights: uploading one camera's visible light indices (main thread).
+		/// </summary>
+		public const string PointCullingUploadName = "Fuluma.PointLights.CullingUpload";
+
+		/// <summary>
+		/// Point lights: the chord lookup table's CPU bake on the main thread: scheduling a CPU bake when a setting
+		/// changes, and at the next camera completing it (waiting for what's left of its jobs) and uploading it.
+		/// </summary>
+		public const string PointLookupBakeName = "Fuluma.PointLights.LookupBake";
+
+		/// <summary>
+		/// The lookup table registry's settle on the main thread, once per rendering context: every consumer's requests,
+		/// the slices' counts, re-keying, releases and capacities (a table's texture and bakes are under
+		/// <see cref="PointLookupBakeName"/>).
+		/// </summary>
+		public const string LookupSettleName = "Fuluma.Lookup.Settle";
+
+		/// <summary>
+		/// The chord lookup table's GPU bake pass: the compute dispatch, or the raster path's second draw (sampler, GPU
+		/// timing like <see cref="DrawName"/>).
+		/// </summary>
+		public const string PointLookupTableName = "Fuluma Bake PointLight Chord Table";
+
+		/// <summary>
+		/// The raster GPU bake's first draw: the column segments (sampler).
+		/// </summary>
+		public const string PointLookupSegmentsName = "Fuluma Bake PointLight Chord Segments";
+
+		/// <summary>
+		/// The point light draw pass: every point light at full resolution (sampler, GPU timing like
+		/// <see cref="DrawName"/>).
+		/// </summary>
+		public const string PointDrawName = "Fuluma Draw PointLightPass (Instanced)";
+
+		/// <summary>
+		/// With a Large Only light buffer: the large and camera-inside point lights drawn into it (sampler, GPU timing like
+		/// <see cref="DrawName"/>).
+		/// </summary>
+		public const string PointDrawLowResolutionName = "Fuluma Draw PointLightPass Low Resolution (Instanced)";
+
+		/// <summary>
 		/// Downsampled light buffer: upscaling it onto the camera color (sampler, GPU timing like <see cref="DrawName"/>).
 		/// </summary>
 		public const string CompositeName = "Fuluma Composite Light Buffer";
@@ -93,13 +154,26 @@ namespace Saesentsessis.Fuluma.Profiling
 		internal static readonly ProfilerMarker CullingSchedule = new(ProfilerCategory.Render, CullingScheduleName);
 		internal static readonly ProfilerMarker MaterialBinding = new(ProfilerCategory.Render, MaterialBindingName);
 		internal static readonly ProfilerMarker CullingJob = new(ProfilerCategory.Render, CullingJobName);
+		internal static readonly ProfilerMarker PointCullingJob = new(ProfilerCategory.Render, PointCullingJobName);
 		internal static readonly ProfilerMarker CullingWait = new(ProfilerCategory.Render, CullingWaitName);
 		internal static readonly ProfilerMarker CullingUpload = new(ProfilerCategory.Render, CullingUploadName);
+		internal static readonly ProfilerMarker PointCullingSchedule = new(ProfilerCategory.Render, PointCullingScheduleName);
+		internal static readonly ProfilerMarker PointMaterialBinding = new(ProfilerCategory.Render, PointMaterialBindingName);
+		internal static readonly ProfilerMarker PointCullingWait = new(ProfilerCategory.Render, PointCullingWaitName);
+		internal static readonly ProfilerMarker PointCullingUpload = new(ProfilerCategory.Render, PointCullingUploadName);
+		internal static readonly ProfilerMarker PointLookupBake = new(ProfilerCategory.Render, PointLookupBakeName);
+		internal static readonly ProfilerMarker LookupSettle = new(ProfilerCategory.Render, LookupSettleName);
 
 		/// <summary>
 		/// Written by the pass: lights per proxy LOD of the last culled camera (see <see cref="LastSpotLightsPerLod"/>).
 		/// </summary>
 		internal static readonly int[] SpotLightsPerLod = new int[8];
+
+		/// <summary>
+		/// Written by the point light pass: lights per proxy LOD of the last culled camera (see
+		/// <see cref="LastPointLightsPerLod"/>).
+		/// </summary>
+		internal static readonly int[] PointLightsPerLod = new int[8];
 
 		/// <summary>
 		/// Sampler of the draw pass (see <see cref="DrawName"/>).
@@ -120,6 +194,26 @@ namespace Saesentsessis.Fuluma.Profiling
 		/// Sampler of the composite pass (see <see cref="CompositeName"/>).
 		/// </summary>
 		public static ProfilingSampler CompositeSampler { get; } = new(CompositeName);
+
+		/// <summary>
+		/// Sampler of the point light draw pass (see <see cref="PointDrawName"/>).
+		/// </summary>
+		public static ProfilingSampler PointDrawSampler { get; } = new(PointDrawName);
+
+		/// <summary>
+		/// Sampler of the point light low-resolution draw pass (see <see cref="PointDrawLowResolutionName"/>).
+		/// </summary>
+		public static ProfilingSampler PointDrawLowResolutionSampler { get; } = new(PointDrawLowResolutionName);
+
+		/// <summary>
+		/// Sampler of the chord lookup table's GPU bake (see <see cref="PointLookupTableName"/>).
+		/// </summary>
+		public static ProfilingSampler PointLookupTableSampler { get; } = new(PointLookupTableName);
+
+		/// <summary>
+		/// Sampler of the raster bake's segments draw (see <see cref="PointLookupSegmentsName"/>).
+		/// </summary>
+		public static ProfilingSampler PointLookupSegmentsSampler { get; } = new(PointLookupSegmentsName);
 
 		/// <summary>
 		/// Lights the last culled camera draws, after the cap.
@@ -144,6 +238,22 @@ namespace Saesentsessis.Fuluma.Profiling
 		public static ReadOnlySpan<int> LastSpotLightsPerLod => SpotLightsPerLod;
 
 		/// <summary>
+		/// Point lights the last culled camera draws, after the cap.
+		/// </summary>
+		public static int LastVisiblePointLights { get; internal set; }
+
+		/// <summary>
+		/// Proxy triangles the last culled camera draws for its point lights (every LOD and pass).
+		/// </summary>
+		public static long LastPointLightTriangles { get; internal set; }
+
+		/// <summary>
+		/// Point lights the last culled camera draws with each proxy LOD (index = LOD), inside-pass lights counted as LOD0.
+		/// Entries past the LOD count are 0.
+		/// </summary>
+		public static ReadOnlySpan<int> LastPointLightsPerLod => PointLightsPerLod;
+
+		/// <summary>
 		/// Clears the last-camera statistics (the markers and samplers stay).
 		/// </summary>
 		internal static void ResetStatistics()
@@ -152,6 +262,9 @@ namespace Saesentsessis.Fuluma.Profiling
 			LastSpotLightTriangles = 0;
 			LastSkippedClipBoxSpotLights = 0;
 			Array.Clear(SpotLightsPerLod, 0, SpotLightsPerLod.Length);
+			LastVisiblePointLights = 0;
+			LastPointLightTriangles = 0;
+			Array.Clear(PointLightsPerLod, 0, PointLightsPerLod.Length);
 		}
 
 #if FULUMA_LIFECYCLE_ATTRIBUTES

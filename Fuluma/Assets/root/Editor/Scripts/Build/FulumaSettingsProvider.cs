@@ -33,14 +33,6 @@ namespace Saesentsessis.Fuluma.Editor.Build
 		{
 		}
 
-		public override void OnActivate(string searchContext, UnityEngine.UIElements.VisualElement rootElement)
-		{
-			Undo.undoRedoPerformed += OnUndoRedo;
-			_strippingGui.MarkPreviewStale();
-		}
-
-		public override void OnDeactivate() => Undo.undoRedoPerformed -= OnUndoRedo;
-
 		public override void OnGUI(string searchContext)
 		{
 			var settings = FulumaProjectSettings.instance;
@@ -49,6 +41,14 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			if (_strippingGui.Draw(settings, settings.Stripping, _source))
 				settings.SaveSettings();
 		}
+
+		public override void OnActivate(string searchContext, UnityEngine.UIElements.VisualElement rootElement)
+		{
+			Undo.undoRedoPerformed += OnUndoRedo;
+			_strippingGui.MarkPreviewStale();
+		}
+
+		public override void OnDeactivate() => Undo.undoRedoPerformed -= OnUndoRedo;
 
 		private void OnUndoRedo()
 		{

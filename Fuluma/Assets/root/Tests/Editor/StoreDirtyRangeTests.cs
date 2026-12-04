@@ -10,8 +10,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 {
 	public class StoreDirtyRangeTests
 	{
-		private LightStore _store;
 		private readonly List<Object> _created = new();
+		private LightStore _store;
 
 		[SetUp]
 		public void SetUp() => _store = Track(ScriptableObject.CreateInstance<LightStore>());

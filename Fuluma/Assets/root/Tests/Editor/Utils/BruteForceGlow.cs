@@ -41,55 +41,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		private const float SpotMaxDistance = 30f;
 		private const int PointSteps = 20000;
 
-		private static bool s_verified;
-
-		/// <summary>
-		/// A spot light as the spot reference reads it: apex, unit axis and the packed light's range and angles.
-		/// </summary>
-		public readonly struct SpotLight
-		{
-			public readonly float3 Apex;
-			public readonly float3 Axis;
-			public readonly float Range;
-			public readonly float CosOuter;
-			public readonly float AngleScale;
-
-			public SpotLight(float3 apex, float3 axis, in SpotLightData data)
-			{
-				var packed = data.Pack();
-				Apex = apex;
-				Axis = axis;
-				Range = packed.Range;
-				CosOuter = packed.CosOuter;
-				AngleScale = (float)packed.AngleScale;
-			}
-		}
-
-		/// <summary>
-		/// A point light as the point reference reads it (white, intensity 1).
-		/// </summary>
-		public readonly struct PointLight
-		{
-			public readonly float3 Position;
-			public readonly double Range;
-
-			/// <summary>
-			/// Henyey-Greenstein's g; 0: isotropic.
-			/// </summary>
-			public readonly double Anisotropy;
-
-			public readonly bool UnityFalloff;
-			public readonly bool PointLamp;
-
-			public PointLight(float3 position, double range, double anisotropy, bool unityFalloff, bool pointLamp)
-			{
-				Position = position;
-				Range = range;
-				Anisotropy = anisotropy;
-				UnityFalloff = unityFalloff;
-				PointLamp = pointLamp;
-			}
-		}
+		private static bool _verified;
 
 		// ---------- The specification: one ray ----------
 
@@ -102,7 +54,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		/// </summary>
 		/// <param name="direction">Unit ray direction.</param>
 		/// <param name="region">Only points in it count (a clipped light's region); default: all.</param>
-		public static float Spot(float3 origin, float3 direction, in SpotLight light, in LightModel model, in ClipRegion region)
+		public static float Spot(float3 origin, float3 direction, in BruteForceSpotLight light, in LightModel model, in ClipRegion region)
 		{
 			var range = light.Range;
 			var epsilon = model.Glare == LampGlare.None ? 0.02f * range : 0f;
@@ -129,7 +81,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 				if (falloff <= 0f)
 					continue;
 
-				var angular = falloff * falloff;
+				var angular = light.AngularPower == 2f ? falloff * falloff : math.pow(falloff, light.AngularPower);
 				var rangeFraction = d2 / (range * range);
 				var window = model.Falloff == DistanceFalloff.Unity
 					? math.saturate(1f - rangeFraction * rangeFraction)
@@ -149,7 +101,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		/// </summary>
 		/// <param name="direction">Unit ray direction.</param>
 		/// <param name="region">Only points in it count (a clipped light's region); default: all.</param>
-		public static double Point(float3 origin, float3 direction, in PointLight light, in ClipRegion region)
+		public static double Point(float3 origin, float3 direction, in BruteForcePointLight light, in ClipRegion region)
 			=> PointRelative((double3)(origin - light.Position), math.normalize((double3)direction), light.Range,
 				light.Anisotropy, light.UnityFalloff, light.PointLamp, region, origin, direction);
 
@@ -161,56 +113,12 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			bool pointLamp)
 			=> PointRelative(origin, direction, range, g, unityFalloff, pointLamp, default, float3.zero, float3.zero);
 
-		/// <param name="worldOrigin">The ray in world space, for the clip region only.</param>
-		private static double PointRelative(double3 origin, double3 direction, double r, double g, bool unityFalloff,
-			bool pointLamp, in ClipRegion region, float3 worldOrigin, float3 worldDirection)
-		{
-			var tClosest = -math.dot(origin, direction);
-			var closest = origin + direction * tClosest;
-			var h2 = math.dot(closest, closest);
-			if (h2 >= r * r)
-				return 0.0;
-
-			var half = math.sqrt(r * r - h2);
-			var near = math.max(tClosest - half, 0.0);
-			var far = tClosest + half;
-			if (far <= near)
-				return 0.0;
-
-			// The lamp size pads h (FULUMA_SOURCE_RADIUS), or keeps it above FULUMA_POINT_LAMP_MIN_H for a point lamp.
-			var paddedH2 = pointLamp ? math.max(h2, 1e-8 * r * r) : h2 + 0.02 * 0.02 * r * r;
-
-			var ds = (far - near) / PointSteps;
-			var sum = 0.0;
-			for (var i = 0; i < PointSteps; i++)
-			{
-				var t = near + (i + 0.5) * ds;
-				var s = t - tClosest;
-				if (region.IsClipped && region.Contains(worldOrigin + worldDirection * (float)t) == false)
-					continue;
-
-				var d2 = h2 + s * s;
-				var x = d2 / (r * r);
-				var window = unityFalloff ? math.saturate(1.0 - x * x) : math.saturate(1.0 - x);
-				var phase = 1.0;
-				if (g > 0.0)
-				{
-					var cos = -s / math.sqrt(math.max(d2, 1e-24));
-					phase = (1.0 - g * g) / math.pow(1.0 + g * g - 2.0 * g * cos, 1.5);
-				}
-
-				sum += window * window * phase / (paddedH2 + s * s) * ds;
-			}
-
-			return unityFalloff ? sum : sum * r / (4.0 * math.PI_DBL);
-		}
-
 		// ---------- Batches: the same functions in Burst, one ray per job index ----------
 
 		/// <summary>
 		/// The single-ray overload for every ray, in parallel.
 		/// </summary>
-		public static float[] Spot(IReadOnlyList<Ray> rays, in SpotLight light, in LightModel model, in ClipRegion region)
+		public static float[] Spot(IReadOnlyList<Ray> rays, in BruteForceSpotLight light, in LightModel model, in ClipRegion region)
 		{
 			VerifyOnce();
 			return RunSpot(rays, light, model, region);
@@ -219,7 +127,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		/// <summary>
 		/// The single-ray Point overload for every ray, in parallel.
 		/// </summary>
-		public static double[] Point(IReadOnlyList<Ray> rays, in PointLight light, in ClipRegion region)
+		public static double[] Point(IReadOnlyList<Ray> rays, in BruteForcePointLight light, in ClipRegion region)
 		{
 			VerifyOnce();
 			return RunPoint(rays, light, region);
@@ -235,8 +143,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			VerifyOnce();
 			return RunPointRelative(origins, directions, range, g, unityFalloff, pointLamp);
 		}
-
-		// ---------- Verification ----------
 
 		/// <summary>
 		/// Runs a fixed set of rays through Mono and through the Burst jobs and fails the calling test when any result
@@ -291,13 +197,59 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			       $"{(BurstCompiler.IsEnabled ? "on" : "off")})";
 		}
 
+		// ---------- Verification ----------
+
+		/// <param name="worldOrigin">The ray in world space, for the clip region only.</param>
+		private static double PointRelative(double3 origin, double3 direction, double r, double g, bool unityFalloff,
+			bool pointLamp, in ClipRegion region, float3 worldOrigin, float3 worldDirection)
+		{
+			var tClosest = -math.dot(origin, direction);
+			var closest = origin + direction * tClosest;
+			var h2 = math.dot(closest, closest);
+			if (h2 >= r * r)
+				return 0.0;
+
+			var half = math.sqrt(r * r - h2);
+			var near = math.max(tClosest - half, 0.0);
+			var far = tClosest + half;
+			if (far <= near)
+				return 0.0;
+
+			// The lamp size pads h (FULUMA_SOURCE_RADIUS), or keeps it above FULUMA_POINT_LAMP_MIN_H for a point lamp.
+			var paddedH2 = pointLamp ? math.max(h2, 1e-8 * r * r) : h2 + 0.02 * 0.02 * r * r;
+
+			var ds = (far - near) / PointSteps;
+			var sum = 0.0;
+			for (var i = 0; i < PointSteps; i++)
+			{
+				var t = near + (i + 0.5) * ds;
+				var s = t - tClosest;
+				if (region.IsClipped && region.Contains(worldOrigin + worldDirection * (float)t) == false)
+					continue;
+
+				var d2 = h2 + s * s;
+				var x = d2 / (r * r);
+				var window = unityFalloff ? math.saturate(1.0 - x * x) : math.saturate(1.0 - x);
+				var phase = 1.0;
+				if (g > 0.0)
+				{
+					var cos = -s / math.sqrt(math.max(d2, 1e-24));
+					phase = (1.0 - g * g) / math.pow(1.0 + g * g - 2.0 * g * cos, 1.5);
+				}
+
+				sum += window * window * phase / (paddedH2 + s * s) * ds;
+			}
+
+			return unityFalloff ? sum : sum * r / (4.0 * math.PI_DBL);
+		}
+
 		private static void VerifyOnce()
 		{
-			if (s_verified)
+			if (_verified)
 				return;
 
 			VerifyBurstMatchesManaged();
-			s_verified = true;
+			_verified = true;
 		}
 
 		private static double Check(double mono, double burst, string what)
@@ -314,10 +266,10 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		/// Spot lights with every light model, a clip region (keep minus subtract), rays from outside, from inside the cone
 		/// and missing it.
 		/// </summary>
-		private static IEnumerable<(SpotLight, LightModel, ClipRegion, Ray[])> SpotCases()
+		private static IEnumerable<(BruteForceSpotLight, LightModel, ClipRegion, Ray[])> SpotCases()
 		{
 			var data = new SpotLightData { Color = new Color32(255, 255, 255, 255), Intensity = 1f, Range = 5f, InnerAngleDegrees = 30f, OuterAngleDegrees = 60f };
-			var light = new SpotLight(new float3(0f, -2.5f, 6f), new float3(0f, 1f, 0f), data);
+			var light = new BruteForceSpotLight(new float3(0f, -2.5f, 6f), new float3(0f, 1f, 0f), data);
 			var rays = new[]
 			{
 				new Ray(Vector3.zero, new Vector3(0.05f, 0f, 1f)), new Ray(Vector3.zero, new Vector3(-0.2f, -0.3f, 1f)),
@@ -340,7 +292,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		/// Point lights isotropic and Henyey-Greenstein, Unity falloff, a point lamp, a clip region; rays from outside, from
 		/// inside and missing.
 		/// </summary>
-		private static IEnumerable<(PointLight, ClipRegion, Ray[])> PointCases()
+		private static IEnumerable<(BruteForcePointLight, ClipRegion, Ray[])> PointCases()
 		{
 			var position = new float3(0f, 0.3f, 6f);
 			var rays = new[]
@@ -355,15 +307,15 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 				(Matrix4x4.TRS(new Vector3(0.4f, 0f, 6f), Quaternion.identity, Vector3.one), new ClipBoxData { Size = new Vector3(0.6f, 3f, 0.6f) }, ClipBoxRole.Subtract)
 			});
 
-			yield return (new PointLight(position, 3.0, 0.0, false, false), default, rays);
-			yield return (new PointLight(position, 3.0, 0.3, false, false), default, rays);
-			yield return (new PointLight(position, 3.0, 0.0, true, true), default, rays);
-			yield return (new PointLight(position, 3.0, 0.0, false, false), region, rays);
+			yield return (new BruteForcePointLight(position, 3.0, 0.0, false, false), default, rays);
+			yield return (new BruteForcePointLight(position, 3.0, 0.3, false, false), default, rays);
+			yield return (new BruteForcePointLight(position, 3.0, 0.0, true, true), default, rays);
+			yield return (new BruteForcePointLight(position, 3.0, 0.0, false, false), region, rays);
 		}
 
 		// ---------- Jobs ----------
 
-		private static float[] RunSpot(IReadOnlyList<Ray> rays, in SpotLight light, in LightModel model, in ClipRegion region)
+		private static float[] RunSpot(IReadOnlyList<Ray> rays, in BruteForceSpotLight light, in LightModel model, in ClipRegion region)
 		{
 			using var origins = Origins(rays);
 			using var directions = Directions(rays);
@@ -375,7 +327,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			return glow.ToArray();
 		}
 
-		private static double[] RunPoint(IReadOnlyList<Ray> rays, in PointLight light, in ClipRegion region)
+		private static double[] RunPoint(IReadOnlyList<Ray> rays, in BruteForcePointLight light, in ClipRegion region)
 		{
 			using var origins = Origins(rays);
 			using var directions = Directions(rays);
@@ -424,7 +376,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		{
 			[ReadOnly] public NativeArray<float3> Origins;
 			[ReadOnly] public NativeArray<float3> Directions;
-			public SpotLight Light;
+			public BruteForceSpotLight Light;
 			public LightModel Model;
 			public ClipRegion Region;
 			[WriteOnly] public NativeArray<float> Glow;
@@ -437,7 +389,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		{
 			[ReadOnly] public NativeArray<float3> Origins;
 			[ReadOnly] public NativeArray<float3> Directions;
-			public PointLight Light;
+			public BruteForcePointLight Light;
 			public ClipRegion Region;
 			[WriteOnly] public NativeArray<double> Glow;
 

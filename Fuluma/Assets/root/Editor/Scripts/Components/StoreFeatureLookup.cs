@@ -35,7 +35,7 @@ namespace Saesentsessis.Fuluma.Editor.Components
 		/// Fills <paramref name="result"/> for the store a component names by <paramref name="overrideStore"/> (null: the
 		/// default store).
 		/// </summary>
-		public static void Find(LightStore overrideStore, Result result)
+		public static void Find(LightStore overrideStore, StoreFeatureLookupResult result)
 		{
 			result.Clear();
 			ScannedAssets.Clear();
@@ -61,10 +61,42 @@ namespace Saesentsessis.Fuluma.Editor.Components
 		}
 
 		/// <summary>
+		/// Fills <paramref name="features"/> with the active features drawing the store a component names by
+		/// <paramref name="overrideStore"/> (null: the default store), each once, in quality level order.
+		/// </summary>
+		public static void FindFeatures(LightStore overrideStore, List<FulumaRenderFeature> features)
+		{
+			features.Clear();
+
+			for (var level = 0; level < QualitySettings.count; level++)
+			{
+				var asset = QualitySettings.GetRenderPipelineAssetAt(level);
+				if (asset == null)
+					asset = GraphicsSettings.defaultRenderPipeline;
+
+				if (asset is not UniversalRenderPipelineAsset universal)
+					continue;
+
+				foreach (var renderer in UrpRendererDataList.Of(universal))
+				{
+					if (renderer == null)
+						continue;
+
+					foreach (var feature in renderer.rendererFeatures)
+					{
+						if (feature is FulumaRenderFeature fuluma && fuluma.isActive && fuluma.OverrideStore == overrideStore
+						    && features.Contains(fuluma) == false)
+							features.Add(fuluma);
+					}
+				}
+			}
+		}
+
+		/// <summary>
 		/// Whether any renderer of <paramref name="asset"/> has an active feature drawing the store; collects the renderer
 		/// names on the first visit of each asset.
 		/// </summary>
-		private static bool Draws(RenderPipelineAsset asset, LightStore overrideStore, Result result)
+		private static bool Draws(RenderPipelineAsset asset, LightStore overrideStore, StoreFeatureLookupResult result)
 		{
 			foreach (var scanned in ScannedAssets)
 			{
@@ -89,7 +121,7 @@ namespace Saesentsessis.Fuluma.Editor.Components
 			return draws;
 		}
 
-		private static bool ScanRenderer(ScriptableRendererData renderer, LightStore overrideStore, Result result)
+		private static bool ScanRenderer(ScriptableRendererData renderer, LightStore overrideStore, StoreFeatureLookupResult result)
 		{
 			var draws = false;
 
@@ -109,6 +141,16 @@ namespace Saesentsessis.Fuluma.Editor.Components
 
 				if (fuluma.UseClipBoxes == false)
 					AddOnce(result.NoClipBoxRenderers, renderer.name);
+
+				if (fuluma.UseSpotLightProfiles == false)
+					AddOnce(result.NoSpotProfileRenderers, renderer.name);
+				else if (fuluma.UseSpotLightProfileColors == false)
+					AddOnce(result.NoSpotProfileColorRenderers, renderer.name);
+
+				if (fuluma.UsePointLightProfiles == false)
+					AddOnce(result.NoPointProfileRenderers, renderer.name);
+				else if (fuluma.UsePointLightProfileColors == false)
+					AddOnce(result.NoPointProfileColorRenderers, renderer.name);
 			}
 
 			return draws;
@@ -118,40 +160,6 @@ namespace Saesentsessis.Fuluma.Editor.Components
 		{
 			if (list.Contains(name) == false)
 				list.Add(name);
-		}
-
-		/// <summary>
-		/// What the lookup found for one store. Lists hold renderer and quality level names, without duplicates.
-		/// </summary>
-		internal sealed class Result
-		{
-			/// <summary>Renderers with an active feature drawing the store.</summary>
-			public readonly List<string> DrawingRenderers = new();
-
-			/// <summary>Renderers whose feature for the store is disabled.</summary>
-			public readonly List<string> DisabledRenderers = new();
-
-			/// <summary>Renderers drawing the store with the feature's Clip Boxes fidelity feature off.</summary>
-			public readonly List<string> NoClipBoxRenderers = new();
-
-			/// <summary>Quality levels whose pipeline draws the store on no renderer.</summary>
-			public readonly List<string> MissingLevels = new();
-
-			/// <summary>Whether any quality level renders with URP.</summary>
-			public bool AnyUniversalPipeline;
-
-			/// <summary>Number of quality levels.</summary>
-			public int LevelCount;
-
-			internal void Clear()
-			{
-				DrawingRenderers.Clear();
-				DisabledRenderers.Clear();
-				NoClipBoxRenderers.Clear();
-				MissingLevels.Clear();
-				AnyUniversalPipeline = false;
-				LevelCount = 0;
-			}
 		}
 	}
 }

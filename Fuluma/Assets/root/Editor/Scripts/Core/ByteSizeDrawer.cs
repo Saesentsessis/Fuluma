@@ -18,7 +18,7 @@ namespace Saesentsessis.Fuluma.Editor.Core
 		/// <summary>
 		/// GPU bytes per item, including the per-buffer part times the sibling buffer count field (1 if it isn't found).
 		/// </summary>
-		private static long GpuBytesPerItem(ByteSizeAttribute size, SerializedProperty property)
+		internal static long GpuBytesPerItem(ByteSizeAttribute size, SerializedProperty property)
 		{
 			if (size.BufferCountField == null)
 				return size.GpuBytesPerItem;
@@ -32,7 +32,7 @@ namespace Saesentsessis.Fuluma.Editor.Core
 			return size.GpuBytesPerItem + (long)size.GpuBytesPerItemPerBuffer * count;
 		}
 
-		private static string SizeLabel(ByteSizeAttribute size, int value, long gpuBytesPerItem)
+		internal static string SizeLabel(ByteSizeAttribute size, int value, long gpuBytesPerItem)
 		{
 			var count = size.AllocatedCount(value);
 
@@ -47,15 +47,6 @@ namespace Saesentsessis.Fuluma.Editor.Core
 				text += $" (allocates {count})";
 
 			return text;
-		}
-
-		/// <inheritdoc/>
-		public override float GetPropertyHeight(SerializedProperty property, GUIContent label)
-		{
-			if (property.propertyType != SerializedPropertyType.Integer)
-				return EditorGUI.GetPropertyHeight(property, label);
-
-			return LabelHeight + EditorGUI.GetPropertyHeight(property, label);
 		}
 
 		/// <inheritdoc/>
@@ -74,6 +65,15 @@ namespace Saesentsessis.Fuluma.Editor.Core
 			var size = (ByteSizeAttribute)attribute;
 			EditorGUI.LabelField(labelRect, SizeLabel(size, property.intValue, GpuBytesPerItem(size, property)),
 				EditorStyles.centeredGreyMiniLabel);
+		}
+
+		/// <inheritdoc/>
+		public override float GetPropertyHeight(SerializedProperty property, GUIContent label)
+		{
+			if (property.propertyType != SerializedPropertyType.Integer)
+				return EditorGUI.GetPropertyHeight(property, label);
+
+			return LabelHeight + EditorGUI.GetPropertyHeight(property, label);
 		}
 	}
 }

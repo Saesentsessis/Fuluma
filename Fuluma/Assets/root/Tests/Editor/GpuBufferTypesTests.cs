@@ -18,13 +18,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 	{
 		// ---------- Helpers ----------
 
-		private static GpuCapabilities Device(GraphicsDeviceType api = GraphicsDeviceType.Direct3D12, bool instancing = true,
-			int vertexStructuredBuffers = 8, bool constant = true, int maxConstantBufferSize = 65536, int alignment = 256)
-			=> new(api, (instancing ? GpuCapabilityFlags.Instancing : GpuCapabilityFlags.None)
-			            | (vertexStructuredBuffers > 0 ? GpuCapabilityFlags.ComputeShaders : GpuCapabilityFlags.None)
-			            | (constant ? GpuCapabilityFlags.SetConstantBuffer : GpuCapabilityFlags.None),
-				vertexStructuredBuffers, maxConstantBufferSize, alignment);
-
 		// The 15C on OpenGL ES (Mali-G52: no vertex structured buffers) and on Vulkan, the S4 (Adreno 320: no instancing,
 		// no constant buffers), a desktop on D3D12 and on OpenGL Core.
 		private static readonly GpuCapabilities MaliGles = Device(GraphicsDeviceType.OpenGLES3, vertexStructuredBuffers: 0, alignment: 16);
@@ -33,6 +26,13 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			vertexStructuredBuffers: 0, constant: false, maxConstantBufferSize: 0, alignment: 16);
 		private static readonly GpuCapabilities Desktop = Device();
 		private static readonly GpuCapabilities DesktopGl = Device(GraphicsDeviceType.OpenGLCore);
+
+		private static GpuCapabilities Device(GraphicsDeviceType api = GraphicsDeviceType.Direct3D12, bool instancing = true,
+			int vertexStructuredBuffers = 8, bool constant = true, int maxConstantBufferSize = 65536, int alignment = 256)
+			=> new(api, (instancing ? GpuCapabilityFlags.Instancing : GpuCapabilityFlags.None)
+			            | (vertexStructuredBuffers > 0 ? GpuCapabilityFlags.ComputeShaders : GpuCapabilityFlags.None)
+			            | (constant ? GpuCapabilityFlags.SetConstantBuffer : GpuCapabilityFlags.None),
+				vertexStructuredBuffers, maxConstantBufferSize, alignment);
 
 		private static GpuBufferStorage Resolve(GpuBufferType type, in GpuCapabilities device)
 			=> GpuBufferTypes.Resolve(type, device);

@@ -35,18 +35,14 @@ MonoBehaviour:
   overrideStore: {fileID: 11400000, guid: 8f2c1a7d9e3b4c5a6b7d8e9f0a1b2c3d, type: 2}
   syncTransform: 0
   clipBoxes:
-    Slot0:
-      Box: {fileID: 0}
-      Role: 0
-    Slot1:
-      Box: {fileID: 0}
-      Role: 0
-    Slot2:
-      Box: {fileID: 0}
-      Role: 0
-    Slot3:
-      Box: {fileID: 0}
-      Role: 0
+    box0: {fileID: 0}
+    box1: {fileID: 0}
+    box2: {fileID: 0}
+    box3: {fileID: 0}
+    role0: 0
+    role1: 0
+    role2: 0
+    role3: 0
   data:
     Color:
       serializedVersion: 2
@@ -72,18 +68,14 @@ MonoBehaviour:
   overrideStore: {fileID: 11400000, guid: 8f2c1a7d9e3b4c5a6b7d8e9f0a1b2c3d, type: 2}
   syncTransform: 0
   clipBoxes:
-    Slot0:
-      Box: {fileID: 0}
-      Role: 0
-    Slot1:
-      Box: {fileID: 0}
-      Role: 0
-    Slot2:
-      Box: {fileID: 0}
-      Role: 0
-    Slot3:
-      Box: {fileID: 0}
-      Role: 0
+    box0: {fileID: 0}
+    box1: {fileID: 0}
+    box2: {fileID: 0}
+    box3: {fileID: 0}
+    role0: 0
+    role1: 0
+    role2: 0
+    role3: 0
   data:
     Color:
       serializedVersion: 2
@@ -109,18 +101,14 @@ MonoBehaviour:
   overrideStore: {fileID: 11400000, guid: 8f2c1a7d9e3b4c5a6b7d8e9f0a1b2c3d, type: 2}
   syncTransform: 0
   clipBoxes:
-    Slot0:
-      Box: {fileID: 0}
-      Role: 0
-    Slot1:
-      Box: {fileID: 0}
-      Role: 0
-    Slot2:
-      Box: {fileID: 0}
-      Role: 0
-    Slot3:
-      Box: {fileID: 0}
-      Role: 0
+    box0: {fileID: 0}
+    box1: {fileID: 0}
+    box2: {fileID: 0}
+    box3: {fileID: 0}
+    role0: 0
+    role1: 0
+    role2: 0
+    role3: 0
   data:
     Color:
       serializedVersion: 2

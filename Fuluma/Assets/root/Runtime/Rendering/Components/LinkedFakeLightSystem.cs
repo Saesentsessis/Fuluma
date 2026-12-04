@@ -36,12 +36,17 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 
 		public static int Count => Lights.Count;
 
+		/// <summary>
+		/// Adds a light, once: O(1), its <see cref="LinkedFakeLight.SystemSlot"/> tells whether it is in.
+		/// </summary>
 		public static void Add(LinkedFakeLight light)
 		{
-			if (Lights.Contains(light))
+			var slot = light.SystemSlot - 1;
+			if ((uint)slot < (uint)Lights.Count && ReferenceEquals(Lights[slot], light))
 				return;
 
 			Lights.Add(light);
+			light.SystemSlot = Lights.Count;
 
 			if (_subscribed == false)
 			{
@@ -50,16 +55,17 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 			}
 		}
 
+		/// <summary>
+		/// Removes a light: O(1), the last light takes its place (order doesn't matter) and is told its new slot.
+		/// </summary>
 		public static void Remove(LinkedFakeLight light)
 		{
-			var index = Lights.IndexOf(light);
-			
-			if (index < 0)
+			var index = light.SystemSlot - 1;
+			if ((uint)index >= (uint)Lights.Count || ReferenceEquals(Lights[index], light) == false)
 				return;
 
-			// Order doesn't matter: swap with the last one.
-			Lights[index] = Lights[^1];
-			Lights.RemoveAt(Lights.Count - 1);
+			RemoveAt(index);
+			light.SystemSlot = 0;
 
 			if (Lights.Count == 0 && _subscribed)
 			{
@@ -82,7 +88,7 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 				
 				if (light == null)
 				{
-					Lights.RemoveAt(i);
+					RemoveAt(i);
 					continue;
 				}
 
@@ -101,13 +107,27 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 
 			for (var i = Lights.Count - 1; i >= 0; i--)
 				if (Lights[i] == null)
-					Lights.RemoveAt(i);
+					RemoveAt(i);
 
 			if (Lights.Count == 0 && _subscribed)
 			{
 				GpuUploadEvents.BeforeUpload -= OnBeforeUpload;
 				_subscribed = false;
 			}
+		}
+
+		/// <summary>
+		/// Swap-back removal of the entry at <paramref name="index"/>; the moved light (if alive) learns its new slot.
+		/// Destroyed entries are removed while iterating backwards, so the moved entry was already visited.
+		/// </summary>
+		private static void RemoveAt(int index)
+		{
+			var last = Lights.Count - 1;
+			var moved = Lights[last];
+			Lights[index] = moved;
+			Lights.RemoveAt(last);
+			if (index < last && moved != null)
+				moved.SystemSlot = index + 1;
 		}
 
 #if FULUMA_LIFECYCLE_ATTRIBUTES

@@ -5,7 +5,7 @@ Component: `FakeSpotLight` (**GameObject > Light > Volumetric > Fake Spot Light*
 A standalone fake volumetric spot light: a glowing cone along the GameObject's forward (+Z) axis, drawn by the
 Fuluma render feature. It needs no Unity `Light`.
 
-![A selected Fake Spot Light: its cone gizmo with range and angle handles, and its inspector with the status box](https://raw.githubusercontent.com/Saesentsessis/Fuluma/main/resources/images/FakeSpotLightGizmos.png)
+![A selected Fake Spot Light: its cone gizmo with range and angle handles, and its inspector with the status box and the Profile field](https://raw.githubusercontent.com/Saesentsessis/Fuluma/main/resources/images/FakeSpotLightGizmos.png)
 
 ## Overview
 
@@ -25,7 +25,8 @@ renderers draw it.
 The glow's brightness is the product of **Intensity**, the color's alpha and the render feature's **Light
 Intensity**; all three scale it linearly. The glow fades with distance from the apex and is zero at **Range**.
 
-For a fake light that follows an existing Unity spot `Light`, use [Fake Light (Linked)](LinkedFakeLight.md).
+For a fake light that follows an existing Unity spot `Light`, use [Fake Light (Linked)](LinkedFakeLight.md); for a
+glowing sphere, [Fake Point Light](FakePointLight.md).
 
 ## Properties
 
@@ -35,19 +36,22 @@ For a fake light that follows an existing Unity spot `Light`, use [Fake Light (L
 | Light Settings > Intensity   | Brightness multiplier (HDR). Stored as a half on the GPU: up to about 65504, with about three significant digits.                                                                                                                                                                                                         | 1              | ≥ 0             | Immediate                         |
 | Light Settings > Range       | Distance from the apex at which the glow fades to zero and the volume ends.                                                                                                                                                                                                                                               | 5              | ≥ 0             | Immediate                         |
 | Light Settings > Cone Angles | Inner angle (full brightness inside it; the angular falloff starts there) and outer angle (the edge of the volume), as full angles in degrees, on one slider. The inner angle never exceeds the outer one. Cones wider than about 160 degrees need the Wide Cone Precision fidelity feature for exact glow near the axis. | 20 / 30        | 0 to 179.8      | Immediate                         |
+| Profile                      | The [Light Profile](LightProfile.md) or [Spot Light Profile](SpotLightProfile.md) the light draws with, through the lookup table. None: the render feature's Scattering settings. The **…** button lists the project's profiles with a preview of each, **E** opens the chosen one (or the render feature), and the line under the field says what the light draws with. Drawn while the feature's Spot Light Profiles fidelity feature is on. | None           | Any profile     | Immediate                         |
 | Override Store               | Light store to register the light in. Empty: the default store (`LightStore.Default`).                                                                                                                                                                                                                                    | None           | Any Light Store | Re-registers the light            |
 | Sync Transform               | On: the light follows its Transform every frame (dynamic). Off: it is static and moves only when `ApplyTransform()` is called. See [Static vs Dynamic Lights](../README.md#static-vs-dynamic-lights).                                                                                                                     | Off            |                 | Re-registers the light (new pool) |
 | Clip Boxes                   | Four slots, each a clip box and its role (Keep or Subtract). An empty box leaves the slot unused. The inspector explains under a slot why its box has no effect (another store, disabled, already used). See [Clip Boxes](../README.md#clip-boxes).                                                                       | All unused     | 4 slots         | Immediate                         |
 
 > [!IMPORTANT]
 > **Static by default.** With Sync Transform off, moving the GameObject from code doesn't move the light until
-> `ApplyTransform()` is called. Edits in the Inspector and Scene view apply automatically.
+> `ApplyTransform()` is called. In the Editor outside play mode, moves made with the Scene view tools, the Inspector or
+> undo apply by themselves, like Unity's static objects can still be moved while editing.
 
 ## Scripting
 
 | Member                           | Description                                                                                  |
 |----------------------------------|----------------------------------------------------------------------------------------------|
 | `Data`                           | The light settings (`SpotLightData`); setting it pushes them to the store at once.           |
+| `Profile`                        | The light profile (`LightProfile`, null for none; on every `FakeLightComponent`); setting it pushes only the profile to the store, at once (the data stays as it is), and setting the same one does nothing. `Data` likewise pushes only the data. |
 | `OverrideStore`, `SyncTransform` | As in the Inspector.                                                                         |
 | `ClipBoxes`                      | The four clip box slots (`ClipBoxSlots`, a struct); assign a changed copy to apply it.       |
 | `ApplyTransform()`               | Copies the current position and rotation into the store (static lights only).                |

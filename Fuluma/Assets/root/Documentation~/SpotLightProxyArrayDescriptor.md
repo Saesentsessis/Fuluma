@@ -5,7 +5,7 @@ Asset (`ScriptableObject`): `SpotLightProxyArrayDescriptor`, created from **Asse
 The proxy mesh LODs a render feature draws spot lights with, picked per light by its size on screen, and how
 accurately each LOD's lights are shaded. When the feature has none, a built-in set is used.
 
-<!-- Image: a Spot Light Proxy Array asset's inspector with its LOD list, next to wireframes of a fine and a coarse proxy. -->
+![A Spot Light Proxy Array: the LOD bar (LOD 0 to 4 from 100% screen size down to 2%), the LOD list with each LOD's band resolutions, screen size and quality, and in the Scene view the ring of screen sizes LOD 1 covers](https://raw.githubusercontent.com/Saesentsessis/Fuluma/main/resources/images/SpotLightProxyArrayInspector.png)
 
 ## Overview
 
@@ -32,6 +32,10 @@ three LODs:
 | 0   | 16, 12, 9, 7, 4  | ≥ 0.25      | Accurate |
 | 1   | 12, 9, 7, 4      | ≥ 0.08      | Accurate |
 | 2   | 10, 7, 4         | the rest    | Accurate |
+
+The inspector shows the LODs on a bar above the list: drag a boundary to change where a LOD ends, right-click a LOD to
+insert or delete one. Selecting a LOD in the bar draws its range of screen sizes in the Scene view: a ring between the
+circles a light fills on screen at that LOD's largest and smallest size.
 
 > [!NOTE]
 > **Spot Light LODs off.** With the Spot Light LODs fidelity feature off, every light uses LOD0 only.

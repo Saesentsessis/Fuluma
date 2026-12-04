@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: profiles-off-after-upgrade
+expected_outcome: |
+  Finds that the project runs Fuluma 0.4.0 but the render feature's fidelityFeatures is still 65543, a value saved before 0.4.0: the Spot Light Profiles, Spot Light Profile Colors, Point Light Profiles and Point Light Profile Colors flags are off, so every profiled light draws like an unprofiled one (the feature's Scattering settings, no gradient) and edits to the profile change nothing. Proposes turning those flags on in the feature's Fidelity Features (or the full 0.4.0 default 33357831, which also turns on Point Light LODs and both lookup tables), notes what else changes (builds then keep the profiled variants under Automatic stripping; the light inspector status box warns about the off flags), and asks before changing.
+context:
+  scaffold_script: place-files.sh

@@ -8,8 +8,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// <summary>
 		/// On the GPU where supported, otherwise on the CPU. Only CPU culling exists so far.
 		/// </summary>
-		PreferGPU,
+		PreferGpu,
 
-		CPU
+		Cpu
 	}
 }

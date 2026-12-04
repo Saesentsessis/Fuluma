@@ -4,6 +4,85 @@ Known issues and ideas not scheduled for a release yet. Newest first.
 
 ## Issues
 
+### Per-device overrides of the render feature's enum settings (design idea, user, 2026-12-04)
+
+- **Why:** phones differ in what they are bound by, so the best setting differs per device. Measured with profiled spot
+  lights (`LookupTextures.md`, "Cutting the texture reads"): the trapezoid estimator costs +1% over unprofiled Accurate
+  on the Xiaomi 15C (Mali-G52, ALU bound) but +21% on the 11T (Mali-G77); a texture fetch is worth ~2 ALU units on the
+  11T, ~0.4 on the 15C. (Both phones still preferred texture reads over the ALU that replaced them.)
+- **Vision (user):** every enum setting of the feature gets an **Auto** value; Auto resolves at runtime from a
+  **device override list**, a ScriptableObject asset with entries (device filter -> values), falling back to the
+  feature's default. Relates to ShaderWorks' per-platform stripping design and device filter list
+  (`unity-shaderworks/docs/dev/PerPlatformStripping.md`: the list refines Auto only, custom wildcard matcher).
+- **Stripping:** a build keeps the union of the feature's values and every override whose device filter can match the
+  build's platform (not every variant): Automatic stripping stays possible, per platform.
+- **Not decided:** which settings get Auto first (candidates: spot light quality / profiled estimator, light buffer
+  scale and upsample, GPU buffer type already has Auto), where the list lives (feature field or project settings),
+  how runtime switching rebuilds passes.
+
+### Measure what each optional module costs when unused (before any compile-time opt-out defines)
+
+- **Idea (user, 2026-12-04):** scripting defines that compile whole modules out for projects that never use them, e.g.
+  `FULUMA_NO_CLIP_BOXES`. Technically viable: package runtime code compiles with the project's Scripting Define
+  Symbols. Not decided: first measure what each module costs while unused, then add defines only where the gain is
+  clear.
+- **Candidates:** clip boxes; point lights (shader, pass, culling, chord table code); lookup tables; the constant-buffer
+  (GLES) path; linked lights.
+- **Measure per module, with the module present but unused** (store with lights, no boxes / no point lights / table off /
+  structured buffers / no linked lights) against a build with its code removed (a throwaway branch with the code fenced
+  is enough for the measurement):
+  - native memory per light and fixed allocations (store, mirror, culler, registry);
+  - fixed per-frame CPU, main thread and workers (profiler markers, `Fuluma.*`);
+  - player code size (IL2CPP, `BuildReport`) and shader variants kept by Automatic stripping;
+  - GPU memory (buffers allocated with the mirror).
+- **Expected for clip boxes** (from reading the code, 2026-12-04): near zero per-frame CPU (the clip class partition
+  runs only when a store has boxes; reference uploads touch dirty ranges only), 8 B of references per light on the CPU
+  and on the GPU, the box array and its buffers allocated with the store (user's choice of 2026-11-20). They touch 39
+  runtime files (835 lines), 10 editor files, 13 shader files and 35 test files.
+- **Constraints if defines are added:** opt-out names (`FULUMA_NO_*`); keep serialized types and fields compiled
+  (`FakeLightClipBox`, the slots on every light: removing them loses data and leaves missing scripts when the define is
+  toggled), remove only behavior and memory; wire each define into the variant stripping (shaders don't see C# defines);
+  shared GPU layouts stay (the point light constant-buffer record keeps its clip box references); a compile-only CI job
+  per define, test runs for the risky ones (every define doubles the configurations).
+
+### One-off: Constant_DrawsClipClassesLikeStructured(False) on 6000.0 RenderGraph
+
+- **Seen:** 2026-12-03, once, in the 6000.0.85f2 RenderGraph suite of the scratch project `s60`: the constant-buffer
+  render differed from the structured one by 0.469 (limit 0.002). That run overlapped two Android builds compiling
+  shaders in the worktree and their processes being killed. Two reruns of the test alone right after: every case passes.
+- **Not investigated.** If it comes back, compare which clip class differs (the test's per-class images) and whether the
+  mirror or the constant-buffer windows were rebuilt between the two renders.
+
+### Point light lookup table: a disc at the lamp with the camera inside the lamp's core
+
+- **Seen:** 2026-12-02, by the user, WebGL 2 player (lookup table, Henyey-Greenstein g 0.8, CPU bake), with the camera
+  millimeters from a point light's center: a bright spot toward the lamp, like a small copy of the light, invisible from
+  farther away; the near-plane fade hides it.
+- **What is physical:** the model has a bright spot in the lamp's direction at every distance. With forward scattering
+  the glow peaks sharply toward the lamp (a cone-shaped peak the display saturates into a dot); up close, the little haze
+  left between the camera and the lamp scatters forward into the camera thousands of times more than the haze behind it
+  scatters back (g 0.8: phase 45 forward vs 0.012 back). Measured against the brute force (temporary Editor test, camera
+  at the lamp looking at it, every pixel of 128 x 128): down to 5% of the range from the lamp the table is within 0.8% at
+  every pixel; the closed form (+ 5 phase samples) draws the peak 20-26% too dim.
+- **What is wrong:** with the camera inside the lamp's core (closer than `FULUMA_SOURCE_RADIUS`, 2% of the range, to the
+  lamp), the table draws the spot as a wider disc with a visible edge:
+
+  | Camera from the lamp (of the range) | Table, worst pixel (60° / 10° field of view) | Closed form |
+  |---|---|---|
+  | 0.002 | 19% / 6% off | 100% off (twice too bright at the center) |
+  | 0.0005 | 49% / 12% off | 93% off (flat: no spot at all) |
+
+  Cause: those rays pass within a few thousandths of the range from the lamp (table rows 0-6, rows are uniform in
+  sqrt(h / range)), and the chord's near end sits within ~0.1 rad of the closest point (phi = 0), where the phase changes
+  from forward to backward over a width of h / H in phi. Bilinear interpolation between those rows and columns doesn't
+  follow it. The closed form's 5 phase samples fail there too.
+- **Proposed fixes:**
+  1. Fade the glow while the camera is inside a light's core, like the near-plane fade but by the camera's distance to
+     the lamp (per light, in the vertex stage: cheap). Hides the case rather than fixing it, as the near-plane fade does.
+  2. More table resolution near the lamp: more rows, or a row mapping denser near h = 0 relative to the lamp size (and
+     columns denser around phi = 0). Costs memory or a different addressing; measure the accuracy per mapping first
+     (the Python model in the scratch `inside_rings.py` / `anchor_compare.py` style, then the Editor comparison).
+
 ### Vulkan: one early frame draws without the visible light buffer
 
 - **Seen:** 2026-11-27, Xiaomi 15C (Vulkan), every run of the Android profiling player, with the old and the compact

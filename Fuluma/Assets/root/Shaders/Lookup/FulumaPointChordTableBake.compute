@@ -1,0 +1,92 @@
+// Bakes the point light chord table on the GPU: one thread group per row. Each of the group's 256 threads integrates its
+// consecutive columns' segments (Simpson, 32 intervals); after one barrier each thread adds the totals of the threads
+// before it, which gives the cumulative Q from -90 degrees (R), and the totals after it, which gives Q from +90 degrees (G;
+// summed, not the row's total minus R, so small values keep their digits). Up to 1024 columns (4 per thread).
+//
+// The output is an RG16F texture written through RWTexture2D<float2> (RGBA16F through float4 for a colored table). Only APIs that store into a typed UAV whatever its
+// declared component type get the kernel (as URP's own half-float compute writes, VolumetricLightingFiltering.compute):
+// OpenGL ES / OpenGL Core need a matching image format qualifier (float is declared r32f there) and WebGPU an explicit
+// storage format, so they have no kernel and PointLightChordTableHolder falls back to the full-screen triangle
+// (ComputeShader.IsSupported).
+#pragma only_renderers d3d11 playstation xboxone xboxseries vulkan metal switch
+#pragma kernel Bake
+// A colored table (LookupTableKind.PointColored, RGBA16F): the chord (RG) and the Blend-weighted integrals (BA) of each
+// texel, summed together.
+#pragma kernel BakeColored FULUMA_BAKE_COLORED
+
+#if defined(FULUMA_BAKE_COLORED)
+#define FULUMA_BAKE_KERNEL BakeColored
+#else
+#define FULUMA_BAKE_KERNEL Bake
+#endif
+
+#include "FulumaPointChordTableIntegrand.hlsl"
+
+#define FULUMA_BAKE_GROUP 256
+#define FULUMA_BAKE_MAX_PER_THREAD 4
+
+// The table array; this dispatch writes slice _FulumaBakeSize.z.
+#if defined(FULUMA_BAKE_COLORED)
+RWTexture2DArray<float4> _FulumaBakeOutput;
+#else
+RWTexture2DArray<float2> _FulumaBakeOutput;
+#endif
+
+groupshared FULUMA_BAKE_VALUE sums[FULUMA_BAKE_GROUP];
+
+[numthreads(FULUMA_BAKE_GROUP, 1, 1)]
+void FULUMA_BAKE_KERNEL(uint3 group : SV_GroupID, uint index : SV_GroupIndex)
+{
+    uint row = group.x;
+    uint columns = (uint)_FulumaBakeSize.y;
+    uint perThread = (columns + FULUMA_BAKE_GROUP - 1) / FULUMA_BAKE_GROUP;
+    uint first = index * perThread;
+
+    // This thread's columns, cumulative within the thread.
+    FULUMA_BAKE_VALUE local[FULUMA_BAKE_MAX_PER_THREAD];
+    FULUMA_BAKE_VALUE total = 0.0;
+
+    [loop]
+    for (uint k = 0; k < perThread; k++)
+    {
+        uint column = first + k;
+        if (column > 0 && column < columns)
+            total += FulumaBakeSegment(row, column);
+
+        local[k] = total;
+    }
+
+    sums[index] = total;
+    GroupMemoryBarrierWithGroupSync();
+
+    // The totals of the threads before and after this one: plain sums over shared memory after a single barrier. A
+    // Hillis-Steele scan (a barrier pair per step, 8 steps) hung the Mali-G77's Vulkan driver (1.1.177, Xiaomi 11T) for
+    // good; this costs 256 shared reads per thread, nothing next to the segment integrals.
+    FULUMA_BAKE_VALUE before = 0.0;
+    FULUMA_BAKE_VALUE after = 0.0;
+    [loop]
+    for (uint t = 0; t < FULUMA_BAKE_GROUP; t++)
+    {
+        FULUMA_BAKE_VALUE value = sums[t];
+        before += t < index ? value : 0.0;
+        after += t > index ? value : 0.0;
+    }
+
+    [loop]
+    for (uint j = 0; j < perThread; j++)
+    {
+        uint column = first + j;
+        if (column < columns)
+        {
+            // From +90 degrees: this thread's segments past the column (its total minus its cumulative: a few segments),
+            // then the later threads'.
+            FULUMA_BAKE_VALUE fromEnd = (total - local[j]) + after;
+            FULUMA_BAKE_VALUE fromStart = before + local[j];
+#if defined(FULUMA_BAKE_COLORED)
+            _FulumaBakeOutput[uint3(column, row, (uint)_FulumaBakeSize.z)] = float4(fromStart.x, fromEnd.x, fromStart.y, fromEnd.y);
+#else
+            _FulumaBakeOutput[uint3(column, row, (uint)_FulumaBakeSize.z)] = float2(fromStart, fromEnd);
+#endif
+        }
+    }
+}

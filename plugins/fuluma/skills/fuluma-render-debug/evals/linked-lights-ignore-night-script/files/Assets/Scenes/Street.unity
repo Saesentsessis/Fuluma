@@ -45,18 +45,14 @@ MonoBehaviour:
   overrideStore: {fileID: 0}
   syncTransform: 0
   clipBoxes:
-    Slot0:
-      Box: {fileID: 0}
-      Role: 0
-    Slot1:
-      Box: {fileID: 0}
-      Role: 0
-    Slot2:
-      Box: {fileID: 0}
-      Role: 0
-    Slot3:
-      Box: {fileID: 0}
-      Role: 0
+    box0: {fileID: 0}
+    box1: {fileID: 0}
+    box2: {fileID: 0}
+    box3: {fileID: 0}
+    role0: 0
+    role1: 0
+    role2: 0
+    role3: 0
   syncMode: 1
   intensityMultiplier: 0.05
 --- !u!4 &1103
@@ -87,18 +83,14 @@ MonoBehaviour:
   overrideStore: {fileID: 0}
   syncTransform: 0
   clipBoxes:
-    Slot0:
-      Box: {fileID: 0}
-      Role: 0
-    Slot1:
-      Box: {fileID: 0}
-      Role: 0
-    Slot2:
-      Box: {fileID: 0}
-      Role: 0
-    Slot3:
-      Box: {fileID: 0}
-      Role: 0
+    box0: {fileID: 0}
+    box1: {fileID: 0}
+    box2: {fileID: 0}
+    box3: {fileID: 0}
+    role0: 0
+    role1: 0
+    role2: 0
+    role3: 0
   syncMode: 1
   intensityMultiplier: 0.05
 --- !u!4 &1203
@@ -129,18 +121,14 @@ MonoBehaviour:
   overrideStore: {fileID: 0}
   syncTransform: 0
   clipBoxes:
-    Slot0:
-      Box: {fileID: 0}
-      Role: 0
-    Slot1:
-      Box: {fileID: 0}
-      Role: 0
-    Slot2:
-      Box: {fileID: 0}
-      Role: 0
-    Slot3:
-      Box: {fileID: 0}
-      Role: 0
+    box0: {fileID: 0}
+    box1: {fileID: 0}
+    box2: {fileID: 0}
+    box3: {fileID: 0}
+    role0: 0
+    role1: 0
+    role2: 0
+    role3: 0
   syncMode: 1
   intensityMultiplier: 0.05
 --- !u!4 &1303

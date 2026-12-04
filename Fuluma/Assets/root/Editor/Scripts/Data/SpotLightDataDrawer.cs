@@ -1,3 +1,4 @@
+using System;
 using Saesentsessis.Fuluma.Data;
 using Unity.Mathematics;
 using UnityEditor;
@@ -13,9 +14,10 @@ namespace Saesentsessis.Fuluma.Editor.Data
 	[NoAutoStaticsCleanup]
 #endif
 	/// <summary>
-	/// Draws <see cref="SpotLightData"/>: color with a line explaining what its alpha does, intensity, range, and both cone
+	/// Draws <see cref="SpotLightData"/>: color with a line explaining what its alpha does, intensity, range, both cone
 	/// angles as one min/max slider (inner = min, outer = max) with a number field at each end, limited to the
-	/// largest outer angle the shader supports.
+	/// largest outer angle the shader supports. The light's profile is the component's own field
+	/// (<see cref="LightProfileField"/>).
 	/// </summary>
 	/// <remarks>
 	/// Cheap per repaint: fixed height, cached labels, and the alpha line is formatted again only when the alpha or the
@@ -42,6 +44,23 @@ namespace Saesentsessis.Fuluma.Editor.Data
 			+ "Right: outer angle, the edge of the volume. The outer angle is limited to 179.8 degrees.");
 
 		private static readonly GUIContent MixedAlphaNote = new("Alpha multiplies the intensity (0 = off, 1 = full).");
+
+		internal static void ApplyAngles(SerializedProperty inner, SerializedProperty outer, float innerValue, float outerValue,
+			bool innerChanged, bool outerChanged)
+		{
+			if (outerChanged)
+			{
+				outer.floatValue = outerValue;
+
+				// A smaller outer angle pulls the inner angle along (on every selected light it would exceed).
+				if (innerChanged == false && inner.hasMultipleDifferentValues == false && inner.floatValue > outerValue)
+					innerChanged = true;
+				innerValue = math.min(innerValue, outerValue);
+			}
+
+			if (innerChanged)
+				inner.floatValue = innerValue;
+		}
 
 		/// <summary>
 		/// Inner and outer angle as one min/max slider between two number fields. The inner angle never exceeds the outer
@@ -98,31 +117,10 @@ namespace Saesentsessis.Fuluma.Editor.Data
 			EditorGUI.EndProperty();
 		}
 
-		private static void ApplyAngles(SerializedProperty inner, SerializedProperty outer, float innerValue, float outerValue,
-			bool innerChanged, bool outerChanged)
-		{
-			if (outerChanged)
-			{
-				outer.floatValue = outerValue;
-
-				// A smaller outer angle pulls the inner angle along (on every selected light it would exceed).
-				if (innerChanged == false && inner.hasMultipleDifferentValues == false && inner.floatValue > outerValue)
-					innerChanged = true;
-				innerValue = math.min(innerValue, outerValue);
-			}
-
-			if (innerChanged)
-				inner.floatValue = innerValue;
-		}
-
 		private readonly GUIContent _alphaNote = new();
+
 		private byte _noteAlpha;
 		private float _noteIntensity = float.NaN;
-
-		public override float GetPropertyHeight(SerializedProperty property, GUIContent label)
-		{
-			return RowCount * EditorGUIUtility.singleLineHeight + (RowCount - 1) * EditorGUIUtility.standardVerticalSpacing;
-		}
 
 		public override void OnGUI(Rect position, SerializedProperty property, GUIContent label)
 		{
@@ -152,7 +150,13 @@ namespace Saesentsessis.Fuluma.Editor.Data
 				DrawAngles(row,
 					property.FindPropertyRelative(nameof(SpotLightData.InnerAngleDegrees)),
 					property.FindPropertyRelative(nameof(SpotLightData.OuterAngleDegrees)));
+
 			}
+		}
+
+		public override float GetPropertyHeight(SerializedProperty property, GUIContent label)
+		{
+			return RowCount * EditorGUIUtility.singleLineHeight + (RowCount - 1) * EditorGUIUtility.standardVerticalSpacing;
 		}
 
 		/// <summary>
@@ -177,7 +181,8 @@ namespace Saesentsessis.Fuluma.Editor.Data
 				_noteIntensity = value;
 
 				var multiplier = alpha / 255f;
-				_alphaNote.text = $"Alpha multiplies the intensity: {value:0.###} × {multiplier:0.###} = {value * multiplier:0.###}";
+				_alphaNote.text = FormattableString.Invariant(
+					$"Alpha multiplies the intensity: {value:0.###} × {multiplier:0.###} = {value * multiplier:0.###}");
 				_alphaNote.tooltip = "The color's alpha is an extra 0..1 brightness multiplier (stored in 8 bits with the color), "
 				                     + "e.g. for fading a light without touching its intensity.";
 			}

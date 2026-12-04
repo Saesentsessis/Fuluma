@@ -12,6 +12,8 @@ namespace Saesentsessis.Fuluma.Data
 	/// Direct calls from managed code (structs by <c>in</c>/<c>ref</c>/<c>out</c>). Without Burst (disabled in the Editor,
 	/// or a platform it doesn't support) the same methods run as C#, with the same results.
 	/// </remarks>
+	// Performance-tuned on 2026-11-24 (docs/dev/StoreOperationCost.md). Remove this comment with any change to the
+	// class: performance passes skip what carries it.
 	[BurstCompile]
 	internal static class PackingKernels
 	{
@@ -43,7 +45,7 @@ namespace Saesentsessis.Fuluma.Data
 			out PackedTransformData transform, out float4 sphere)
 		{
 			transform = placement.Pack();
-			culling.Place(placement.Position, placement.Rotation);
+			culling.Place(placement.Position, placement.UnitRotation);
 			sphere = culling.BoundingSphere();
 		}
 
@@ -57,6 +59,30 @@ namespace Saesentsessis.Fuluma.Data
 			packed = light.Pack();
 			culling.Reshape(packed);
 			sphere = culling.BoundingSphere();
+		}
+
+		/// <summary>
+		/// Everything a new point light needs: packed light, packed transform (position and range) and bounding sphere.
+		/// </summary>
+		[BurstCompile(CompileSynchronously = true)]
+		public static void PlaceNewPointLight(in float3 position, in PointLightData light, out PackedPointLightData packed,
+			out PackedPointTransformData transform, out float4 sphere)
+		{
+			packed = light.Pack();
+			transform = new PackedPointTransformData { Position = position, Range = light.Range };
+			sphere = PointLightCulling.Sphere(transform, packed);
+		}
+
+		/// <summary>
+		/// Gives a point light new parameters: packed light, the range in its transform, and its bounding sphere.
+		/// </summary>
+		[BurstCompile(CompileSynchronously = true)]
+		public static void ReshapePointLight(in PointLightData light, ref PackedPointTransformData transform,
+			out PackedPointLightData packed, out float4 sphere)
+		{
+			packed = light.Pack();
+			transform.Range = light.Range;
+			sphere = PointLightCulling.Sphere(transform, packed);
 		}
 
 		/// <summary>

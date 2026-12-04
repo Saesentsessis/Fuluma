@@ -9,12 +9,17 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 	/// One camera as spot light culling sees it: its frustum, what decides which shader pass draws a visible light, and
 	/// the screen sizes that pick its proxy LOD.
 	/// </summary>
-	internal struct SpotLightCullingCamera
+	internal unsafe struct SpotLightCullingCamera
 	{
 		/// <summary>
 		/// Most LODs <see cref="LodThresholdsA"/> and <see cref="LodThresholdsB"/> can tell apart (7 thresholds).
 		/// </summary>
 		public const int MaxLodCount = SpotLightProxyArrayDescriptor.MaxLodCount;
+
+		/// <summary>
+		/// Floats per LOD in <see cref="LodShapes"/>.
+		/// </summary>
+		public const int ShapeFloats = 4;
 
 		/// <summary>
 		/// Builds the culling view of a camera from its matrices and the LOD settings.
@@ -56,6 +61,11 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			var tanHalfX = 1f / math.abs(projection.m00);
 			var tanHalfY = 1f / math.abs(projection.m11);
 
+			// The near rectangle's farthest corner at unit depth: an off-centre projection (a VR eye, lens shift) moves the
+			// rectangle by m02 and m12, so its far corner lies beyond the centred half-extents.
+			var cornerX = (1f + math.abs(projection.m02)) * tanHalfX;
+			var cornerY = (1f + math.abs(projection.m12)) * tanHalfY;
+
 			var camera = new SpotLightCullingCamera
 			{
 				SideX = new float4(left.x, right.x, bottom.x, top.x),
@@ -68,8 +78,8 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 				DepthW = new float4(near.w, far.w, near.w, far.w),
 				Position = position,
 				Orthographic = orthographic,
-				// A point at eye depth d inside the frustum is at most d * sqrt(1 + tanX^2 + tanY^2) from the camera.
-				NearPadding = 1.05f * (nearClipPlane + nearFadeDistance) * math.sqrt(1f + tanHalfX * tanHalfX + tanHalfY * tanHalfY),
+				// A point at eye depth d inside the frustum is at most d * sqrt(1 + cornerX^2 + cornerY^2) from the camera.
+				NearPadding = 1.05f * (nearClipPlane + nearFadeDistance) * math.sqrt(1f + cornerX * cornerX + cornerY * cornerY),
 				NearPlane = near - new float4(0f, 0f, 0f, nearFadeDistance)
 			};
 
@@ -145,34 +155,32 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		public int LargeBucketOffset;
 
 		/// <summary>
-		/// Per LOD (0..3, 4..7): <c>SpotLightProxyShape.CosSegment</c>, the cone the proxy is widened to.
+		/// Per LOD, four floats: <c>SpotLightProxyShape.CosSegment</c> (the cone the proxy is widened to),
+		/// <c>MaxInflation</c> (a conservative proxy radius per range), <c>CapAnglePerWidened</c> (for a light's exact
+		/// inflation) and <c>MaxCapAngle</c> (the cap on the face angle estimate). A fixed array, so a LOD's value is one
+		/// load (float4s picked by lane went through the stack on x64).
 		/// </summary>
-		public float4 LodCosSegmentA, LodCosSegmentB;
-
-		/// <summary>
-		/// Per LOD (0..3, 4..7): <c>SpotLightProxyShape.MaxInflation</c>, a conservative proxy radius per range.
-		/// </summary>
-		public float4 LodMaxInflationA, LodMaxInflationB;
-
-		/// <summary>
-		/// Per LOD (0..3, 4..7): <c>SpotLightProxyShape.CapAnglePerWidened</c>, for a light's exact inflation.
-		/// </summary>
-		public float4 LodCapAngleA, LodCapAngleB;
+		public fixed float LodShapes[ShapeFloats * MaxLodCount];
 
 		/// <summary>
 		/// Widened-cone cosine of LOD <paramref name="lod"/>.
 		/// </summary>
-		public readonly float CosSegment(int lod) => Lane(LodCosSegmentA, LodCosSegmentB, lod);
+		public readonly float CosSegment(int lod) => LodShapes[ShapeFloats * lod];
 
 		/// <summary>
 		/// Largest inflation of LOD <paramref name="lod"/>.
 		/// </summary>
-		public readonly float MaxInflation(int lod) => Lane(LodMaxInflationA, LodMaxInflationB, lod);
+		public readonly float MaxInflation(int lod) => LodShapes[ShapeFloats * lod + 1];
 
 		/// <summary>
 		/// Cap face angle per radian of widened half-angle of LOD <paramref name="lod"/>.
 		/// </summary>
-		public readonly float CapAnglePerWidened(int lod) => Lane(LodCapAngleA, LodCapAngleB, lod);
+		public readonly float CapAnglePerWidened(int lod) => LodShapes[ShapeFloats * lod + 2];
+
+		/// <summary>
+		/// Largest cap face angle of LOD <paramref name="lod"/>, in radians.
+		/// </summary>
+		public readonly float MaxCapAngle(int lod) => LodShapes[ShapeFloats * lod + 3];
 
 		private void SetLargeThreshold(float screenSize, float halfHeightScale)
 		{
@@ -185,25 +193,15 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 
 		private void SetLodShapes(ReadOnlySpan<SpotLightProxyShape> shapes)
 		{
-			// Lanes past the last LOD are never read; they repeat the last LOD.
-			Span<float> cosSegments = stackalloc float[MaxLodCount];
-			Span<float> maxInflations = stackalloc float[MaxLodCount];
-			Span<float> capAngles = stackalloc float[MaxLodCount];
-
+			// LODs past the last one are never read; they repeat the last LOD.
 			for (var lod = 0; lod < MaxLodCount; lod++)
 			{
 				var shape = shapes[math.min(lod, shapes.Length - 1)];
-				cosSegments[lod] = shape.CosSegment;
-				maxInflations[lod] = shape.MaxInflation;
-				capAngles[lod] = shape.CapAnglePerWidened;
+				LodShapes[ShapeFloats * lod] = shape.CosSegment;
+				LodShapes[ShapeFloats * lod + 1] = shape.MaxInflation;
+				LodShapes[ShapeFloats * lod + 2] = shape.CapAnglePerWidened;
+				LodShapes[ShapeFloats * lod + 3] = shape.MaxCapAngle;
 			}
-
-			LodCosSegmentA = new float4(cosSegments[0], cosSegments[1], cosSegments[2], cosSegments[3]);
-			LodCosSegmentB = new float4(cosSegments[4], cosSegments[5], cosSegments[6], cosSegments[7]);
-			LodMaxInflationA = new float4(maxInflations[0], maxInflations[1], maxInflations[2], maxInflations[3]);
-			LodMaxInflationB = new float4(maxInflations[4], maxInflations[5], maxInflations[6], maxInflations[7]);
-			LodCapAngleA = new float4(capAngles[0], capAngles[1], capAngles[2], capAngles[3]);
-			LodCapAngleB = new float4(capAngles[4], capAngles[5], capAngles[6], capAngles[7]);
 		}
 
 		private void SetLodThresholds(ReadOnlySpan<float> screenSizes, float halfHeightScale)

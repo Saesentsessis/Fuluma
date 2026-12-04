@@ -16,6 +16,13 @@ namespace Saesentsessis.Fuluma.Tests
 	[DisallowMultipleComponent]
 	public sealed class FlyCamera : MonoBehaviour
 	{
+		private const float MinMoveSpeed = 0.01f;
+		private const float MaxMoveSpeed = 10000f;
+
+		/// <returns>+1 while only <paramref name="positive"/> is held, -1 while only <paramref name="negative"/> is.</returns>
+		private static float KeyAxis(KeyCode positive, KeyCode negative)
+			=> (Input.GetKey(positive) ? 1f : 0f) - (Input.GetKey(negative) ? 1f : 0f);
+
 		[Header("Movement")]
 		[Tooltip("Units per second.")]
 		[SerializeField, Min(0.01f)] private float moveSpeed = 10f;
@@ -56,9 +63,6 @@ namespace Saesentsessis.Fuluma.Tests
 		[SerializeField] private KeyCode helpToggle = KeyCode.F1;
 		[SerializeField] private bool showHelp = true;
 
-		private const float MinMoveSpeed = 0.01f;
-		private const float MaxMoveSpeed = 10000f;
-
 		private Vector3 _startPosition;
 		private Quaternion _startRotation;
 		private bool _mouseLook;
@@ -88,6 +92,28 @@ namespace Saesentsessis.Fuluma.Tests
 			Rotate(deltaTime);
 			Move(deltaTime);
 			HandleResets();
+		}
+
+		private void OnGUI()
+		{
+			if (showHelp == false)
+				return;
+
+			// Scaled up on dense screens (phones): 1 up to 160 dpi.
+			_helpStyle ??= new GUIStyle(GUI.skin.box)
+			{
+				alignment = TextAnchor.UpperLeft,
+				fontSize = Mathf.RoundToInt(13 * Mathf.Max(1f, Screen.dpi / 160f)),
+				richText = false
+			};
+			_helpContent ??= new GUIContent();
+
+			// Rebuilt only when something it shows changes: no garbage per frame in a profiling build.
+			if (string.IsNullOrEmpty(_helpContent.text) ||_helpSpeed != moveSpeed || _helpMouseLook != _mouseLook)
+				UpdateHelpText();
+
+			var size = _helpStyle.CalcSize(_helpContent);
+			GUI.Box(new Rect(10f, Screen.height - size.y - 10f, size.x, size.y), _helpContent, _helpStyle);
 		}
 
 		private void HandleToggles()
@@ -151,32 +177,6 @@ namespace Saesentsessis.Fuluma.Tests
 			_mouseLook = enabled;
 			Cursor.lockState = enabled ? CursorLockMode.Locked : CursorLockMode.None;
 			Cursor.visible = enabled == false;
-		}
-
-		/// <returns>+1 while only <paramref name="positive"/> is held, -1 while only <paramref name="negative"/> is.</returns>
-		private static float KeyAxis(KeyCode positive, KeyCode negative)
-			=> (Input.GetKey(positive) ? 1f : 0f) - (Input.GetKey(negative) ? 1f : 0f);
-
-		private void OnGUI()
-		{
-			if (showHelp == false)
-				return;
-
-			// Scaled up on dense screens (phones): 1 up to 160 dpi.
-			_helpStyle ??= new GUIStyle(GUI.skin.box)
-			{
-				alignment = TextAnchor.UpperLeft,
-				fontSize = Mathf.RoundToInt(13 * Mathf.Max(1f, Screen.dpi / 160f)),
-				richText = false
-			};
-			_helpContent ??= new GUIContent();
-
-			// Rebuilt only when something it shows changes: no garbage per frame in a profiling build.
-			if (string.IsNullOrEmpty(_helpContent.text) ||_helpSpeed != moveSpeed || _helpMouseLook != _mouseLook)
-				UpdateHelpText();
-
-			var size = _helpStyle.CalcSize(_helpContent);
-			GUI.Box(new Rect(10f, Screen.height - size.y - 10f, size.x, size.y), _helpContent, _helpStyle);
 		}
 
 		private void UpdateHelpText()
