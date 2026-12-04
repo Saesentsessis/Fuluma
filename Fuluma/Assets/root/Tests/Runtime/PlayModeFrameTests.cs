@@ -31,6 +31,13 @@ namespace Saesentsessis.Fuluma.Tests
 		/// </summary>
 		private const double DarkFraction = 1e-3;
 
+		/// <summary>
+		/// How far two lights mirrored about the view axis may glow apart. Identical on GPUs (seven digits, D3D12), but
+		/// Mesa's llvmpipe on CI's GPU-less runners drew the two halves 0.2% apart (Unity 6000.6); a light drawn at the
+		/// origin or at the other light's place would be far more off.
+		/// </summary>
+		private const double MirrorFraction = 1e-2;
+
 		private static PointLightData PointLight(Color32 color)
 		{
 			var data = PointLightData.Default;
@@ -52,9 +59,9 @@ namespace Saesentsessis.Fuluma.Tests
 				Assert.Fail($"{what}: {value:G4}. Picture: {picture}");
 		}
 
-		private static void AssertSame(double expected, double actual, string what)
+		private static void AssertSame(double expected, double actual, string what, double fraction = DarkFraction)
 		{
-			if (math.abs(actual - expected) > DarkFraction * math.max(expected, 1.0))
+			if (math.abs(actual - expected) > fraction * math.max(expected, 1.0))
 				Assert.Fail($"{what}: {actual:G6}, expected {expected:G6}.");
 		}
 
@@ -190,7 +197,7 @@ namespace Saesentsessis.Fuluma.Tests
 			{
 				// Drawn already, at its own place: the resident light mirrored about the view axis.
 				AssertLit(sameFrame.Right, "Constant buffers: the new light draws in the frame it was added in", sameFrame);
-				AssertSame(sameFrame.Left, sameFrame.Right, "Constant buffers: the new light draws at its own place");
+				AssertSame(sameFrame.Left, sameFrame.Right, "Constant buffers: the new light draws at its own place", MirrorFraction);
 			}
 			else
 			{
@@ -202,8 +209,8 @@ namespace Saesentsessis.Fuluma.Tests
 			Debug.Log($"ADDED MID-FRAME first: {first}; same frame after the add: {sameFrame}; next frame: {nextFrame}");
 			AssertLit(nextFrame.Right, "The new light appears in the next frame", nextFrame);
 			AssertSame(first.Left, nextFrame.Left, "The resident light is still where it was");
-			// The same light mirrored about the view axis: the same glow (measured 2026-12-02: identical to seven digits).
-			AssertSame(nextFrame.Left, nextFrame.Right, "Both lights glow alike");
+			// The same light mirrored about the view axis: the same glow (on GPUs identical to seven digits; see MirrorFraction).
+			AssertSame(nextFrame.Left, nextFrame.Right, "Both lights glow alike", MirrorFraction);
 		}
 
 		/// <summary>
