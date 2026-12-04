@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Balanced spot lights (continuous, Simpson in phi) on one phone: 1024 static spot lights, 300 occluders, full resolution,
+# no MSAA, frozen lights, isotropic and Henyey-Greenstein g 0.8, spot lookup table on. Every LOD Accurate
+# (-fulumaFastFromLod 99), Balanced (-fulumaBalancedFromLod 0) or Fast (-fulumaFastFromLod 0). Fuluma_balanced.apk.
+# <rounds> rounds, 22 s each, GPU cycles of the last 3 s. Usage: ANDROID_SERIAL=<serial> balanced_matrix.sh <rounds>
+set -u
+DIR="$(dirname "$0")"
+ROUNDS=$1
+ADB="/c/Program Files/Unity/Hub/Editor/6000.7.0b4/Editor/Data/PlaybackEngines/AndroidPlayer/SDK/platform-tools/adb.exe"
+MODEL=$("$ADB" shell getprop ro.product.model | tr -d '\r')
+COMMON="-fulumaFreezeLights -fulumaLightCount 1024 -fulumaPointLightCount 0 -fulumaOccluders 300 -fulumaMsaa 1 -fulumaLightBufferScale 1 -fulumaFalloff RangeScaled -fulumaGlare None -fulumaPointLutRows 128"
+ISO="-fulumaPhase Isotropic"
+HG="-fulumaPhase HenyeyGreenstein -fulumaAnisotropy 0.8"
+
+run() { # label round args...
+	local name="balanced_r$2_$1"; shift 2
+	# shellcheck disable=SC2086
+	bash "$DIR/android_run.sh" "$name" 22 $COMMON "$@" > /dev/null
+	local log="$DIR/Captures/Android/$MODEL/$name.log"
+	local cycles
+	cycles=$(grep '\[FulumaGpu\] frame' "$log" | tail -n 3 | sed 's/.*\[FulumaGpu\] //' \
+		| awk -F'|' '{split($2,a," "); c+=a[4]; n++} END{if (n) printf "%.2f", c/n/1e6; else printf "n/a"}')
+	printf "%-10s %-24s cycles %7sM  qualities %s  thermal %s\n" "$MODEL" "${name#balanced_}" "$cycles" \
+		"$(grep -m1 'LOD qualities' "$log" | sed 's/.*qualities: //' | tr -d '\r')" "$(grep -m1 'Thermal Status' "$log" | sed 's/.*: //')"
+}
+
+"$ADB" install -r "$DIR/Fuluma_balanced.apk" | tail -n 1 | grep -q Success || { echo "install failed"; exit 1; }
+for round in $(seq 1 "$ROUNDS"); do
+	# shellcheck disable=SC2086
+	{
+		run iso-accurate "$round" $ISO -fulumaFastFromLod 99
+		run iso-balanced "$round" $ISO -fulumaBalancedFromLod 0
+		run iso-fast "$round" $ISO -fulumaFastFromLod 0
+		run hg-accurate "$round" $HG -fulumaFastFromLod 99
+		run hg-balanced "$round" $HG -fulumaBalancedFromLod 0
+		run hg-fast "$round" $HG -fulumaFastFromLod 0
+	}
+done

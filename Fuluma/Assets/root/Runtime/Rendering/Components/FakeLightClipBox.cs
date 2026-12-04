@@ -2,6 +2,7 @@ using System;
 using Saesentsessis.Fuluma.Core;
 using Saesentsessis.Fuluma.Core.Lifecycle;
 using Saesentsessis.Fuluma.Data;
+using Unity.Collections.Specialized;
 using UnityEngine;
 using UnityEngine.Serialization;
 
@@ -22,12 +23,6 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 	[ExecuteAlways, DisallowMultipleComponent, AddComponentMenu("Light/Volumetric/Fake Light Clip Box")]
 	public class FakeLightClipBox : MonoBehaviour, ILightStoreClient
 	{
-		/// <summary>
-		/// Raised whenever the box is added to, removed from or re-added to a store (new handle), so the lights using it
-		/// can apply it again.
-		/// </summary>
-		internal event Action<FakeLightClipBox> RegistrationChanged;
-
 		[Tooltip("Light store to register the box in. When empty, the default store (LightStore.Default) is used. Only lights in the same store can use the box.")]
 		[SerializeField] private LightStore overrideStore;
 
@@ -37,8 +32,20 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 		[Tooltip("Center and size of the box in this Transform's space (rotation and scale apply).")]
 		[SerializeField] private ClipBoxData shape = ClipBoxData.Default;
 
+		/// <summary>
+		/// The lights using this box (one entry per light, whatever the number of its slots holding the box): the first
+		/// <see cref="_userCount"/> entries (<see cref="ClipBoxUsers.Entry"/>) of a segment rented from the pool every box
+		/// shares, so no box allocates. Each light keeps its entry's index, so adding and removing a user are O(1) (swap-back),
+		/// and a (re)registration notifies every user in O(users). Rented with the first user, returned with the last.
+		/// </summary>
+		[NonSerialized] private Segment _users;
+
+		[NonSerialized] private int _userCount;
+
 		private LightStore _registeredStore;
 		private ClipBoxHandle _handle = ClipBoxHandle.Null;
+
+		[NonSerialized] private int _lifecycleSlot;
 
 		/// <summary>
 		/// Store to register in. <see cref="LightStore.Default"/> is used when null.
@@ -90,6 +97,25 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 
 		private LightTransformMode DesiredMode => syncTransform ? LightTransformMode.Dynamic : LightTransformMode.Static;
 
+		private void OnEnable()
+		{
+			FulumaLifecycle.AddClient(this);
+			RefreshRegistration();
+		}
+
+		private void OnDisable()
+		{
+			FulumaLifecycle.RemoveClient(this);
+
+			if (Unregister())
+				NotifyUsers();
+		}
+
+		/// <summary>
+		/// Gives the user list's segment back to the shared pool. Lights still using the box see it destroyed and skip it.
+		/// </summary>
+		private void OnDestroy() => ReturnUsers();
+
 		/// <summary>
 		/// The store and handle of the current registration, if the box is in a store.
 		/// </summary>
@@ -113,36 +139,68 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 				store.SetClipBoxPlacement(handle, transform.localToWorldMatrix);
 		}
 
-		void ILightStoreClient.RestoreRegistration() => RefreshRegistration();
-
-		private void OnEnable()
+		/// <summary>
+		/// Adds a light using this box: <paramref name="entry"/> is <see cref="ClipBoxUsers.Entry"/> of the light's ID and
+		/// the slot that subscribed. A full segment doubles (in place when its buddy is free).
+		/// </summary>
+		/// <returns>The entry's index, which the light passes to <see cref="RemoveUser"/>.</returns>
+		internal int AddUser(int entry)
 		{
-			FulumaLifecycle.AddClient(this);
-			RefreshRegistration();
+			ref var segments = ref ClipBoxUsers.Segments;
+			if (_userCount == _users.Length)
+				segments.Resize(ref _users, _userCount + 1);
+
+			segments.ElementAt(_users, _userCount) = entry;
+			return _userCount++;
 		}
 
-		private void OnDisable()
+		/// <summary>
+		/// Removes the user at <paramref name="index"/>: the last user takes its place and is told its new index. The last
+		/// user leaving returns the segment.
+		/// </summary>
+		internal void RemoveUser(int index)
 		{
-			FulumaLifecycle.RemoveClient(this);
-
-			if (Unregister())
-				RegistrationChanged?.Invoke(this);
-		}
-
-#if UNITY_EDITOR
-		private void OnValidate()
-		{
-			if (isActiveAndEnabled == false || _registeredStore == null)
+			if ((uint)index >= (uint)_userCount || ClipBoxUsers.IsCreated == false)
 				return;
 
-			if (RefreshRegistration())
+			ref var segments = ref ClipBoxUsers.Segments;
+			var last = --_userCount;
+			if (index < last)
+			{
+				var moved = segments.ElementAt(_users, last);
+				segments.ElementAt(_users, index) = moved;
+				var light = ClipBoxUsers.LightOf(moved);
+				if (light != null)
+					light.MoveClipBoxSubscription(ClipBoxUsers.SlotOf(moved), index);
+			}
+
+			if (_userCount == 0)
+				ReturnUsers();
+		}
+
+		/// <summary>
+		/// Every light using the box applies its boxes again (the box was added to, removed from or re-added to a store).
+		/// Applying never changes the user lists.
+		/// </summary>
+		private void NotifyUsers()
+		{
+			if (_userCount == 0 || ClipBoxUsers.IsCreated == false)
 				return;
 
-			// Same store and mode: only the shape (or, for a static box, the placement) may have changed.
-			_registeredStore.SetClipBoxShape(_handle, shape);
-			ApplyTransform();
+			for (var i = 0; i < _userCount; i++)
+			{
+				var light = ClipBoxUsers.LightOf(ClipBoxUsers.Segments.ElementAt(_users, i));
+				if (light != null)
+					light.OnClipBoxRegistrationChanged();
+			}
 		}
-#endif
+
+		private void ReturnUsers()
+		{
+			ClipBoxUsers.Return(_users);
+			_users = Segment.Null;
+			_userCount = 0;
+		}
 
 		/// <summary>
 		/// Brings the registration in line with the desired store and mode.
@@ -164,7 +222,7 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 				? store.AddClipBox(transform, shape)
 				: store.AddClipBox(transform.localToWorldMatrix, shape);
 
-			RegistrationChanged?.Invoke(this);
+			NotifyUsers();
 			return true;
 		}
 
@@ -184,5 +242,28 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 			store.Remove(handle);
 			return true;
 		}
+
+		void ILightStoreClient.RestoreRegistration() => RefreshRegistration();
+
+		int ILightStoreClient.LifecycleSlot
+		{
+			get => _lifecycleSlot;
+			set => _lifecycleSlot = value;
+		}
+
+#if UNITY_EDITOR
+		private void OnValidate()
+		{
+			if (isActiveAndEnabled == false || _registeredStore == null)
+				return;
+
+			if (RefreshRegistration())
+				return;
+
+			// Same store and mode: only the shape (or, for a static box, the placement) may have changed.
+			_registeredStore.SetClipBoxShape(_handle, shape);
+			ApplyTransform();
+		}
+#endif
 	}
 }

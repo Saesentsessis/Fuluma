@@ -1,0 +1,22 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_Enabled: 1
+  m_Script: {fileID: 11500000, guid: 29a58189f2bf5da488e8d09dc9c918ec, type: 3}
+  m_Name: Lantern Haze
+  m_EditorClassIdentifier: Saesentsessis.Fuluma.Runtime::Saesentsessis.Fuluma.Rendering.Lookup.LightProfile
+  source: 0
+  anisotropy: 0.6
+  radialProfile:
+    serializedVersion: 2
+    m_Curve: []
+  rawTable: {fileID: 0}
+  colorMode: 1
+  coreColor: {r: 1, g: 0.55, b: 0.15, a: 1}
+  edgeColor: {r: 0.2, g: 0.35, b: 1, a: 1}
+  colorBlend:
+    serializedVersion: 2
+    m_Curve: []
+  rawGradientTable: {fileID: 0}

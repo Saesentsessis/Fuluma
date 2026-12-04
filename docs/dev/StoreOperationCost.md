@@ -73,6 +73,92 @@ picture on 6000.3.0f1.)
 - Players: no safety checks; IL2CPP compiles the remaining C# natively. Not measured in a player yet (the profiling
   build could run the same calls behind a switch).
 
+## The API added after 0.3.1 (measured 2026-12-04)
+
+Same machine, Editor and method as above (`-releaseCodeOptimization`, collections safety checks on), batch mode with
+the GPU (D3D12, RTX 3060). Store calls: `LightStoreBenchmarks.Benchmark_PointLightAndProfileOperations` (4096 calls per
+round, 9 rounds). Setters and what they cost the next frame: `SettingChangeBenchmarks.Benchmark_SettersAndTheirNextFrame`
+(1024 point + 1024 spot lights, a third of the point lights with a Model profile, a third with a two-color one, half the
+spot lights with a Spot Light Profile; 256 x 256 camera). Run them with `-testFilter LightStoreBenchmarks` /
+`SettingChangeBenchmarks` and `FULUMA_BENCHMARK=1` (no `-nographics`).
+
+### Store calls
+
+| Call (mean ns) | Point lights | Spot lights (same run) |
+|---|---:|---:|
+| `AddPointLight` / `AddSpotLight` (static) | 80 | 130 |
+| `SetPointLight` / `SetSpotLight` (static / dynamic) | 63 / 61 | 89-130 / 90 |
+| `SetPointLightPosition` / `SetSpotLightPlacement` | 53 | 102 |
+| `SetPointLightPositions` / `SetSpotLightPlacements` (batched, per light) | 10 | 12 |
+| `Remove` (static, random order) | 91 | 82 |
+| `Remove` after the frame's upload (queued) + its flush at the next upload, per light | 83 + 49 | 84 + 51 |
+| `AddPointLight` / `AddSpotLight` (dynamic) | 259 | 331 |
+| `Remove` (dynamic, random order) | 845 | 781 |
+| `ClearPointLights`, per light (static / dynamic) | ~0 / 98 | |
+| `SetClipBoxes` (1 / 4 boxes) | 56 / 125 | 57 / 130 |
+
+Point lights cost less than spot lights everywhere a spot light packs a direction or reshapes its culling data (no
+kernel for the cone); dynamic removal is the `TransformAccessArray` swap-back as for spot lights. Queued removals (new
+in this release) cost what immediate ones do, plus ~50 ns per light at the next upload.
+
+| Profile call | ns |
+|---|---:|
+| `SetProfile`, a profile the store holds (spot / point) | 95 / 102 |
+| `SetProfile`, the light's own profile again | 65 |
+| `SetProfile(null)` | 76 |
+| `SetProfile`, a profile new to the store (takes a slot, map insert) | 238 |
+| `SetProfile` after the frame's upload (queued) + its flush at the next upload, per light | 232 + 103 |
+| `SetProfile(NativeArray<LightHandle>, profile)`, per light (4096) | 63 |
+| `ReplaceProfile` to a profile not in the store (per call, whatever the light count) | 300 |
+| `ReplaceProfile` to a profile the store holds, 4096 lights (per call) | 237 600 (58 per light) |
+| `TryGetProfile` | 37 |
+| `Remove` of a profiled static spot light | 82 (as unprofiled) |
+
+### Setters and the next frame
+
+Call: the setter alone (component rows: per component). Extra: the frame right after the change (`Camera.Render` plus a
+1-pixel readback, so GPU work counts) minus a frame without a change just before it, median of 15 runs; "first" is the
+very first change, before any table, slice or variant it needs exists. Three runs agreed within ~0.3 ms except where
+noted; the component rows carry 1024 Unity `Light`s, so their frames are noisy (p10 / p90 about ±1 ms).
+
+| Setter | Call µs | Extra ms | First ms |
+|---|---:|---:|---:|
+| `FakePointLight.Data` (1024 components) | 0.10 | 0.05-0.25 | 0.2 |
+| `FakeLightComponent.Profile`, point / spot (1024, between held profiles) | 0.20 | 0.2-0.3 | 1.5-2.4 |
+| Linked point `Light.range` (1024) + `PollAll` | 0.67 | 0.06-0.13 | 0.5 |
+| `LinkedFakeLight` on a point `Light` enabled / disabled (1024) | 0.84-0.98 | ~0 | 0.8 |
+| `FakePointLight` enabled / disabled (1024) | 0.56-0.61 | 0.05-0.3 | 0.5 |
+| `LightProfile.Anisotropy` (a new value: rebake) | 0.5 | 0.2-0.3 | 1.1 |
+| `LightProfile.Source`, `RadialProfile`, `MarkChanged` (rebake) | 0.4-0.5 | 0.2-0.3 | 0.3-0.5 |
+| `LightProfile.ColorBlend` (colored slice rebake) | 0.5 | 0.33-0.39 | 0.6 |
+| `LightProfile.ColorMode` | 0.4 | 0.0-0.12 | 0.4 |
+| `LightProfile.CoreColor` / `EdgeColor` (no rebake) | 0.4-0.5 | ~0.05 | ~0 |
+| `SpotLightProfile.AngularProfile` (refits the profile's rows) | 0.5-0.8 | 0.29 (was 4.9) | 0.34 (was 5.0) |
+| `UsePointLightLookupTable` | 5.8-6.5 | 0.05-0.14 | 1.4 |
+| `UsePointLightProfiles` / `UseSpotLightProfiles` | 2-6 | 0.1-0.4 | 0.3 / 2.6 |
+| `UsePointLightProfileColors`, `UseSpotLightLookupTable`, `UseSpotLightProfileColors` | 1.6-1.8 | ~0 | ~0.2 |
+| `UsePointLightLods` (rebuilds the passes) | 4.5-5 | 4.3 (was 8.6-8.9) | 11.2 (was 14.1) |
+| `PointLightDescriptor` (rebuilds the passes) | 4.5-10 | 2.4-8.8, median 4.3 | 5.2 |
+| `LookupTableRows`, `LookupTableAccuracy` (switching back: the other table is kept) | 6-8 | ~0 | 0.02-0.07 |
+| `LookupTableBaking`, `LookupTableReleaseDelay`, `LookupTableStrategy` | 5.5-7.5 | ~0 | 0.01-0.18 |
+| `MaxPointLights` | 0.4-0.7 | ~0 | 0.07 |
+| `ReleaseUnusedLookupSlices` | 0.3 | ~0 | ~0 |
+
+- Every call is cheap (feature setters 1-8 µs: they re-describe the table to both passes; components under 1 µs). The
+  work lands in the next frame.
+- Rebakes on the RTX 3060 (GPU compute) cost 0.2-0.4 ms per changed slice, 1.1 ms the first time; colors rebake nothing.
+- **Fixed: three setters cost milliseconds every time** (`UsePointLightLods` 8.7 ms, `PointLightDescriptor` 3.8 ms,
+  `SpotLightProfile.AngularProfile` 4.9 ms). One cause: `SpotLightProfileFit.SampleAngularMean` (256 x 256
+  interpolations) ran as plain C# on the main thread, 4.8 ms per spot light profile, at every angular profile edit
+  (every frame while its curve is dragged) and for every spot profile in use when a spot pass is new (any pass rebuild:
+  10 profiles would have cost ~50 ms). Now a Burst kernel (`SampleAngularMeanKernel`, direct call): 0.046 ms, the
+  scalar Burst loop's values bit for bit (within 4.5e-7 of the managed loop; the texture stores halves). Details in
+  `CullingAssembly.md`, "Burst review, December 2026".
+- **What a pass rebuild still costs** (any setter that rebuilds the passes): `Create()` 2.3-2.5 ms (spot pass constructor
+  ~1.0 ms, point pass ~0.8 ms, the rest the light buffer pass and the settings), then ~1 ms more on the first frame
+  (materials, culler, profile rows). Paid once per such change; not optimized.
+- The first use of a variant or a profile's slices shows in "first" (1.4-2.6 ms for a new variant, a first slice).
+
 ## Plan
 
 ### Needs public API changes

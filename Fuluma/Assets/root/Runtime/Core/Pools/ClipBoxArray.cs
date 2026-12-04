@@ -82,6 +82,12 @@ namespace Saesentsessis.Fuluma.Core.Pools
 		public readonly int IndexCount => DynamicIndices.IsCreated ? DynamicIndices.Length : 0;
 
 		/// <summary>
+		/// Box indices the per-index lists hold memory for (they grow together), read from <see cref="DynamicIndices"/> like
+		/// <see cref="IndexCount"/>.
+		/// </summary>
+		public readonly int Capacity => DynamicIndices.IsCreated ? DynamicIndices.Capacity : 0;
+
+		/// <summary>
 		/// Adds a box.
 		/// </summary>
 		/// <param name="placement">Static placement; ignored (and not kept) for a dynamic box.</param>
@@ -197,6 +203,28 @@ namespace Saesentsessis.Fuluma.Core.Pools
 			BoxesDirty.Reset();
 		}
 
+		/// <summary>
+		/// Grows the per-index lists to cover <paramref name="index"/>, filling new entries as holes.
+		/// </summary>
+		private void EnsureIndex(int index)
+		{
+			var oldLength = Boxes.Length;
+			if (index < oldLength)
+				return;
+
+			var newLength = index + 1;
+			Boxes.Resize(newLength, NativeArrayOptions.UninitializedMemory);
+			Shapes.Resize(newLength, NativeArrayOptions.ClearMemory);
+			Placements.Resize(newLength, NativeArrayOptions.ClearMemory);
+			DynamicIndices.Resize(newLength, NativeArrayOptions.UninitializedMemory);
+
+			for (var i = oldLength; i < newLength; i++)
+			{
+				Boxes[i] = PackedClipBoxData.Empty;
+				DynamicIndices[i] = -1;
+			}
+		}
+
 		public void Dispose()
 		{
 			if (Allocator.IsCreated)
@@ -218,28 +246,6 @@ namespace Saesentsessis.Fuluma.Core.Pools
 				DynamicBoxes.Dispose();
 
 			this = default;
-		}
-
-		/// <summary>
-		/// Grows the per-index lists to cover <paramref name="index"/>, filling new entries as holes.
-		/// </summary>
-		private void EnsureIndex(int index)
-		{
-			var oldLength = Boxes.Length;
-			if (index < oldLength)
-				return;
-
-			var newLength = index + 1;
-			Boxes.Resize(newLength, NativeArrayOptions.UninitializedMemory);
-			Shapes.Resize(newLength, NativeArrayOptions.ClearMemory);
-			Placements.Resize(newLength, NativeArrayOptions.ClearMemory);
-			DynamicIndices.Resize(newLength, NativeArrayOptions.UninitializedMemory);
-
-			for (var i = oldLength; i < newLength; i++)
-			{
-				Boxes[i] = PackedClipBoxData.Empty;
-				DynamicIndices[i] = -1;
-			}
 		}
 	}
 }

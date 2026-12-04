@@ -1,0 +1,904 @@
+diff --git a/Fuluma/Assets/Profiling/SpotLightStressTest.cs b/Fuluma/Assets/Profiling/SpotLightStressTest.cs
+index d51a2f5..5cd9a13 100644
+--- a/Fuluma/Assets/Profiling/SpotLightStressTest.cs
++++ b/Fuluma/Assets/Profiling/SpotLightStressTest.cs
+@@ -272,8 +272,8 @@ namespace Saesentsessis.Fuluma.Tests
+ 
+ 		/// <summary>
+ 		/// Player command-line switch followed by a LOD index n: point LODs on with the built-in octahedron LODs (resolution
+-		/// 3 / 2 / 1 at 0.25 / 0.08 / 0), LODs from n on <see cref="LightQuality.Fast"/> (unused while every point light draws
+-		/// through the lookup table: the switch only turns the LODs on).
++		/// 3 / 2 / 1 at 0.25 / 0.08 / 0), LODs from n on <see cref="LightQuality.Fast"/> (they read the smaller lookup table,
++		/// <see cref="PointLutFastScaleArgument"/>).
+ 		/// </summary>
+ 		public const string PointFastFromLodArgument = "-fulumaPointFastFromLod";
+ 
+@@ -283,6 +283,12 @@ namespace Saesentsessis.Fuluma.Tests
+ 		/// </summary>
+ 		public const string PointLutRowsArgument = "-fulumaPointLutRows";
+ 
++		/// <summary>
++		/// Player command-line switch followed by a fraction: the Fast LODs' table size
++		/// (<see cref="FulumaRenderFeature.PointLightFastTableScale"/>).
++		/// </summary>
++		public const string PointLutFastScaleArgument = "-fulumaPointLutFastScale";
++
+ 		/// <summary>
+ 		/// Player command-line switch followed by a <see cref="LookupTableBaking"/> name: how the lookup table is baked.
+ 		/// </summary>
+@@ -453,6 +459,10 @@ namespace Saesentsessis.Fuluma.Tests
+ 			if (TryGetArgumentValue(arguments, PointFastFromLodArgument, out var fastText) && int.TryParse(fastText, out var fastFromLod))
+ 				UsePointFastFromLod(fastFromLod);
+ 
++			if (TryGetArgumentValue(arguments, PointLutFastScaleArgument, out var scaleText)
++			    && float.TryParse(scaleText, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var fastScale))
++				_feature.PointLightFastTableScale = fastScale;
++
+ 			if (TryGetArgumentValue(arguments, PointLutRowsArgument, out var rowsText) && int.TryParse(rowsText, out var rows))
+ 				_feature.PointLightLookupRows = rows;
+ 
+@@ -1196,7 +1206,7 @@ namespace Saesentsessis.Fuluma.Tests
+ 					?.GetValue(pass);
+ 				text.AppendFormat("Point scattering {0} g {1:0.##}, LODs {2}, {3}\n", feature.ScatteringPhase, feature.ScatteringAnisotropy,
+ 					feature.UsePointLightLods ? "on" : "off",
+-					$"lookup table {feature.PointLightLookupRows}x{2 * feature.PointLightLookupRows}, baked by {baking} (requested {feature.PointLightLookupBaking})");
++					$"lookup table {feature.PointLightLookupRows}x{2 * feature.PointLightLookupRows}, Fast scale {feature.PointLightFastTableScale:0.###}, baked by {baking} (requested {feature.PointLightLookupBaking})");
+ 			}
+ 
+ 			private string Format(int lightCount, bool dynamic, FulumaRenderFeature feature)
+diff --git a/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaPointLightRenderPass.Compatibility.cs b/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaPointLightRenderPass.Compatibility.cs
+index 471d1a6..87f9e3f 100644
+--- a/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaPointLightRenderPass.Compatibility.cs
++++ b/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaPointLightRenderPass.Compatibility.cs
+@@ -45,36 +45,45 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 			// This frame's settings and profile versions first: preparing the camera (which also refreshes) comes after this
+ 			// bake.
+ 			RefreshLookupTable();
+-			if (_chordTable.Baking == LookupTableBaking.CPU)
++			BakeOnGpu(cmd, _chordTable);
++			BakeOnGpu(cmd, _fastChordTable);
++		}
++
++		/// <summary>
++		/// One table's pending GPU bakes into <paramref name="cmd"/> (nothing for a CPU-baked table).
++		/// </summary>
++		private static void BakeOnGpu(CommandBuffer cmd, PointLightChordTableHolder holder)
++		{
++			if (holder == null || holder.Baking == LookupTableBaking.CPU)
+ 				return;
+ 
+ 			// Recreates a render texture that lost its content (and asks for its bake).
+-			_chordTable.BeforeCamera();
+-			if (_chordTable.GpuBakePending == false)
++			holder.BeforeCamera();
++			if (holder.GpuBakePending == false)
+ 				return;
+ 
+-			var table = (RenderTexture)_chordTable.Table;
+-			var compute = _chordTable.Baking == LookupTableBaking.PreferGPUCompute;
++			var table = (RenderTexture)holder.Table;
++			var compute = holder.Baking == LookupTableBaking.PreferGPUCompute;
+ 			var segmentsAllocated = false;
+ 
+ 			using (new ProfilingScope(cmd, FulumaProfiling.PointLookupTableSampler))
+ 			{
+-				for (var slice = 0; slice < _chordTable.SliceCount; slice++)
++				for (var slice = 0; slice < holder.SliceCount; slice++)
+ 				{
+-					if (_chordTable.IsGpuBakePending(slice) == false)
++					if (holder.IsGpuBakePending(slice) == false)
+ 						continue;
+ 
+-					var description = _chordTable.Slice(slice);
++					var description = holder.Slice(slice);
+ 					var curve = description.Source == LightProfileSource.Curve;
+ 					if (description.Source == LightProfileSource.RawTable)
+ 					{
+-						PointLightChordTableGpuBaker.Resample(cmd, _chordTable.RasterMaterial, _chordTable.Properties, table, slice,
++						PointLightChordTableGpuBaker.Resample(cmd, holder.RasterMaterial, holder.Properties, table, slice,
+ 							description.Profile.RawTable);
+ 					}
+ 					else if (compute)
+ 					{
+-						PointLightChordTableGpuBaker.BakeCompute(cmd, _chordTable.Compute, table, slice, description.Model,
+-							_chordTable.Curves, curve);
++						PointLightChordTableGpuBaker.BakeCompute(cmd, holder.Compute, table, slice, description.Model,
++							holder.Curves, curve);
+ 					}
+ 					else
+ 					{
+@@ -85,12 +94,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 							segmentsAllocated = true;
+ 						}
+ 
+-						PointLightChordTableGpuBaker.BakeTriangle(cmd, _chordTable.RasterMaterial, _chordTable.Properties, LookupSegmentsId,
+-							table, slice, description.Model, _chordTable.Curves, curve);
++						PointLightChordTableGpuBaker.BakeTriangle(cmd, holder.RasterMaterial, holder.Properties, LookupSegmentsId,
++							table, slice, description.Model, holder.Curves, curve);
+ 					}
+ 
+ 					// URP executes this command buffer right after the camera's setups, before its passes.
+-					_chordTable.MarkGpuBaked(slice);
++					holder.MarkGpuBaked(slice);
+ 				}
+ 			}
+ 
+diff --git a/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaPointLightRenderPass.RenderGraph.cs b/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaPointLightRenderPass.RenderGraph.cs
+index 0f2a27e..2db7843 100644
+--- a/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaPointLightRenderPass.RenderGraph.cs
++++ b/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaPointLightRenderPass.RenderGraph.cs
+@@ -26,6 +26,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 		/// </summary>
+ 		private TextureHandle _lookupTexture;
+ 
++		/// <summary>
++		/// The same for the Fast LODs' smaller table (when it exists and is GPU-baked).
++		/// </summary>
++		private TextureHandle _fastLookupTexture;
++
+ 		private static void ExecutePass(RasterPassData data, RasterGraphContext context)
+ 		{
+ 			// Textures resolve only while the graph executes.
+@@ -108,6 +113,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 			builder.AllowGlobalStateModification(false);
+ 			if (_lookupTexture.IsValid())
+ 				builder.UseTexture(_lookupTexture);
++			if (_fastLookupTexture.IsValid())
++				builder.UseTexture(_fastLookupTexture);
+ 
+ 			FillPassData(data, lowResolution: true, frameData.Get<UniversalCameraData>().camera,
+ 				SplitsLargeLights ? DrawSet.Large : DrawSet.All);
+@@ -118,6 +125,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 		private bool TryPrepareCamera(RenderGraph renderGraph, UniversalResourceData resources, UniversalCameraData cameraData)
+ 		{
+ 			_lookupTexture = TextureHandle.nullHandle;
++			_fastLookupTexture = TextureHandle.nullHandle;
+ 			if (TryBeginPreparingCamera(out var culledCamera) == false)
+ 				return false;
+ 
+@@ -135,7 +143,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 
+ 			FinishPreparingCamera(msaaSamples, cameraData.camera, culledCamera, cameraData.GetViewMatrix(),
+ 				cameraData.GetProjectionMatrix(), cameraData.worldSpaceCameraPos);
+-			RecordLookupBake(renderGraph);
++			_lookupTexture = RecordLookupBake(renderGraph, _chordTable);
++			_fastLookupTexture = RecordLookupBake(renderGraph, _fastChordTable);
+ 			return true;
+ 		}
+ 
+@@ -146,41 +155,41 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 		/// (every GPU baking type). Recorded before any draw of the camera; each slice's pending flag is cleared by the pass
+ 		/// that runs its bake (cameras record and execute one after another).
+ 		/// </summary>
+-		private void RecordLookupBake(RenderGraph renderGraph)
++		private static TextureHandle RecordLookupBake(RenderGraph renderGraph, PointLightChordTableHolder table)
+ 		{
+-			if (_chordTable == null || _chordTable.Baking == LookupTableBaking.CPU)
+-				return;
++			if (table == null || table.Baking == LookupTableBaking.CPU)
++				return TextureHandle.nullHandle;
+ 
+-			_lookupTexture = renderGraph.ImportTexture(_chordTable.Handle);
+-			if (_chordTable.GpuBakePending == false)
+-				return;
++			var texture = renderGraph.ImportTexture(table.Handle);
++			if (table.GpuBakePending == false)
++				return texture;
+ 
+-			var curves = renderGraph.ImportTexture(_chordTable.CurvesHandle);
+-			var compute = _chordTable.Baking == LookupTableBaking.PreferGPUCompute;
++			var curves = renderGraph.ImportTexture(table.CurvesHandle);
++			var compute = table.Baking == LookupTableBaking.PreferGPUCompute;
+ 			var integrated = false;
+-			for (var slice = 0; slice < _chordTable.SliceCount; slice++)
++			for (var slice = 0; slice < table.SliceCount; slice++)
+ 			{
+-				if (_chordTable.IsGpuBakePending(slice) == false)
++				if (table.IsGpuBakePending(slice) == false)
+ 					continue;
+ 
+-				if (_chordTable.Slice(slice).Source == LightProfileSource.RawTable)
+-					RecordResample(renderGraph, slice);
++				if (table.Slice(slice).Source == LightProfileSource.RawTable)
++					RecordResample(renderGraph, table, texture, slice);
+ 				else
+ 					integrated = true;
+ 			}
+ 
+ 			if (integrated == false)
+-				return;
++				return texture;
+ 
+ 			if (compute)
+ 			{
+ 				using var builder = renderGraph.AddComputePass(FulumaProfiling.PointLookupTableName, out LookupComputePassData data,
+ 					FulumaProfiling.PointLookupTableSampler);
+-				builder.UseTexture(_lookupTexture, AccessFlags.Write);
++				builder.UseTexture(texture, AccessFlags.Write);
+ 				builder.UseTexture(curves);
+ 				builder.AllowPassCulling(false);
+-				data.Holder = _chordTable;
+-				data.Table = _lookupTexture;
++				data.Holder = table;
++				data.Table = texture;
+ 				data.Curves = curves;
+ 				builder.SetRenderFunc(static (LookupComputePassData pData, ComputeGraphContext context) =>
+ 				{
+@@ -196,10 +205,10 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 						holder.MarkGpuBaked(slice);
+ 					}
+ 				});
+-				return;
++				return texture;
+ 			}
+ 
+-			var segments = renderGraph.CreateTexture(new TextureDesc(_chordTable.Table.width, _chordTable.Table.height)
++			var segments = renderGraph.CreateTexture(new TextureDesc(table.Table.width, table.Table.height)
+ 			{
+ 				colorFormat = PointLightChordTableGpuBaker.SegmentsFormat,
+ 				filterMode = FilterMode.Point,
+@@ -207,9 +216,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 				name = "Fuluma Point Light Chord Segments"
+ 			});
+ 
+-			for (var slice = 0; slice < _chordTable.SliceCount; slice++)
++			for (var slice = 0; slice < table.SliceCount; slice++)
+ 			{
+-				if (_chordTable.IsGpuBakePending(slice) == false || _chordTable.Slice(slice).Source == LightProfileSource.RawTable)
++				if (table.IsGpuBakePending(slice) == false || table.Slice(slice).Source == LightProfileSource.RawTable)
+ 					continue;
+ 
+ 				using (var builder = renderGraph.AddRasterRenderPass(FulumaProfiling.PointLookupSegmentsName, out LookupRasterPassData data,
+@@ -217,7 +226,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 				{
+ 					builder.SetRenderAttachment(segments, 0, AccessFlags.WriteAll);
+ 					builder.AllowPassCulling(false);
+-					data.Holder = _chordTable;
++					data.Holder = table;
+ 					data.Slice = slice;
+ 					data.Segments = TextureHandle.nullHandle;
+ 					builder.SetRenderFunc(static (LookupRasterPassData pData, RasterGraphContext context) =>
+@@ -233,9 +242,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 					       FulumaProfiling.PointLookupTableSampler))
+ 				{
+ 					builder.UseTexture(segments);
+-					builder.SetRenderAttachment(_lookupTexture, 0, AccessFlags.WriteAll, 0, slice);
++					builder.SetRenderAttachment(texture, 0, AccessFlags.WriteAll, 0, slice);
+ 					builder.AllowPassCulling(false);
+-					data.Holder = _chordTable;
++					data.Holder = table;
+ 					data.Slice = slice;
+ 					data.Segments = segments;
+ 					builder.SetRenderFunc(static (LookupRasterPassData pData, RasterGraphContext context) =>
+@@ -249,18 +258,20 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 					});
+ 				}
+ 			}
++
++			return texture;
+ 		}
+ 
+ 		/// <summary>
+ 		/// A Raw Table slice: the profile's texture resampled into the slice by one raster pass.
+ 		/// </summary>
+-		private void RecordResample(RenderGraph renderGraph, int slice)
++		private static void RecordResample(RenderGraph renderGraph, PointLightChordTableHolder table, TextureHandle texture, int slice)
+ 		{
+ 			using var builder = renderGraph.AddRasterRenderPass(FulumaProfiling.PointLookupTableName, out LookupRasterPassData data,
+ 				FulumaProfiling.PointLookupTableSampler);
+-			builder.SetRenderAttachment(_lookupTexture, 0, AccessFlags.WriteAll, 0, slice);
++			builder.SetRenderAttachment(texture, 0, AccessFlags.WriteAll, 0, slice);
+ 			builder.AllowPassCulling(false);
+-			data.Holder = _chordTable;
++			data.Holder = table;
+ 			data.Slice = slice;
+ 			data.Segments = TextureHandle.nullHandle;
+ 			builder.SetRenderFunc(static (LookupRasterPassData pData, RasterGraphContext context) =>
+@@ -283,6 +294,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 			builder.AllowGlobalStateModification(false);
+ 			if (_lookupTexture.IsValid())
+ 				builder.UseTexture(_lookupTexture);
++			if (_fastLookupTexture.IsValid())
++				builder.UseTexture(_fastLookupTexture);
+ 
+ 			FillPassData(data, lowResolution: false, camera, drawSet);
+ 			data.LowResDepth = TextureHandle.nullHandle;
+diff --git a/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaPointLightRenderPass.cs b/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaPointLightRenderPass.cs
+index 9694408..157fca8 100644
+--- a/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaPointLightRenderPass.cs
++++ b/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaPointLightRenderPass.cs
+@@ -55,6 +55,16 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 		/// </summary>
+ 		public const int DefaultMaxVisibleLights = 65536;
+ 
++		/// <summary>
++		/// Default of <see cref="SetLookupTable"/>'s fastScale: Fast LODs read a table with half the rows (and columns).
++		/// </summary>
++		public const float DefaultFastTableScale = 0.5f;
++
++		/// <summary>
++		/// Smallest fastScale (the table never goes below <see cref="PointLightChordTable.MinRows"/> rows anyway).
++		/// </summary>
++		public const float MinFastTableScale = 0.0625f;
++
+ 		private const string MissingPointLightShaderMessage =
+ 			"The fake point lights need a point light shader (Hidden/Fuluma/Analytical/PointLight); no point lights are drawn.";
+ 
+@@ -97,9 +107,15 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 		private const int ClipClassCount = ClipClassJob.ClassCount;
+ 
+ 		/// <summary>
+-		/// Materials per pool and resolution: one per clip class.
++		/// Shading qualities (<see cref="LightQuality"/>): Accurate reads the full chord table, Fast the smaller one
++		/// (<see cref="SetLookupTable"/>'s fastScale); each has its own material per pool, resolution and clip class.
+ 		/// </summary>
+-		private const int MaterialSetSize = ClipClassCount;
++		private const int QualityCount = 2;
++
++		/// <summary>
++		/// Materials per pool and resolution: one per quality and clip class (<see cref="MaterialIndex"/>).
++		/// </summary>
++		private const int MaterialSetSize = QualityCount * ClipClassCount;
+ 
+ 		private static readonly int OutsideZTestId = Shader.PropertyToID("_FulumaOutsideZTest");
+ 		private static readonly int TransformsId = Shader.PropertyToID("_FulumaPointTransforms");
+@@ -158,30 +174,45 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 			var culler = data.Culler;
+ 			var small = data.DrawSet != DrawSet.Large;
+ 			var large = data.DrawSet != DrawSet.Small;
+-			var lodCount = math.min(culler.LodCount, data.LodCount);
++			var lodQualities = data.LodQualities;
++			var lodCount = math.min(culler.LodCount, lodQualities.Length);
+ 
+-			// Material by material (clip class), then LOD by LOD: blending is additive, so the order is free. The inside pass
+-			// always uses LOD0.
++			// Material by material (quality, clip class), then LOD by LOD: blending is additive, so the order is free. Each LOD
++			// draws with its own quality; the inside pass always uses LOD0, and so LOD0's quality.
+ 			var materials = pool == LightTransformMode.Static ? data.StaticMaterials : data.DynamicMaterials;
+ 			var classCount = data.ClipClasses ? ClipClassCount : 1;
+-			for (var clipClass = 0; clipClass < classCount; clipClass++)
++			for (var quality = 0; quality < QualityCount; quality++)
+ 			{
+-				var material = materials[clipClass];
+-
+-				if (large)
+-					Draw(cmd, data, material, clipClass, InsidePass, 0, culler.InsideDraw(pool, out var clipClasses), clipClasses);
++				if ((data.QualityMask & (1 << quality)) == 0)
++					continue;
+ 
+-				for (var lod = 0; lod < lodCount; lod++)
++				for (var clipClass = 0; clipClass < classCount; clipClass++)
+ 				{
+-					if (small)
+-						Draw(cmd, data, material, clipClass, OutsidePass, lod, culler.OutsideDraw(pool, lod, out var clipClasses), clipClasses);
++					var material = materials[MaterialIndex((LightQuality)quality, clipClass)];
++
++					if (large && (int)lodQualities[0] == quality)
++						Draw(cmd, data, material, clipClass, InsidePass, 0, culler.InsideDraw(pool, out var clipClasses), clipClasses);
+ 
+-					if (large)
+-						Draw(cmd, data, material, clipClass, OutsidePass, lod, culler.LargeDraw(pool, lod, out var clipClasses), clipClasses);
++					for (var lod = 0; lod < lodCount; lod++)
++					{
++						if ((int)lodQualities[lod] != quality)
++							continue;
++
++						if (small)
++							Draw(cmd, data, material, clipClass, OutsidePass, lod, culler.OutsideDraw(pool, lod, out var clipClasses), clipClasses);
++
++						if (large)
++							Draw(cmd, data, material, clipClass, OutsidePass, lod, culler.LargeDraw(pool, lod, out var clipClasses), clipClasses);
++					}
+ 				}
+ 			}
+ 		}
+ 
++		/// <summary>
++		/// A material's index in its set: by quality, then clip class.
++		/// </summary>
++		private static int MaterialIndex(LightQuality quality, int clipClass) => (int)quality * ClipClassCount + clipClass;
++
+ 		/// <summary>
+ 		/// One clip class's lights of one region (all of it without clip boxes). A region lists its classes in order
+ 		/// (<paramref name="clipClasses"/>; the rest of the region is general).
+@@ -358,15 +389,25 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 		private float[] _lodInflations;
+ 		private int[] _lodTriangles;
+ 
++		/// <summary>
++		/// Each LOD's authored shading quality (the inside pass uses LOD0's), and a bit per quality any LOD uses: only those
++		/// materials (and, for Fast, the smaller table) exist.
++		/// </summary>
++		private LightQuality[] _lodQualities;
++		private int _qualityMask;
++
+ 		/// <summary>
+ 		/// The chord lookup table (<see cref="PointLightChordTable"/>) every point light draws through: an array, one slice per
+ 		/// light profile (slice 0: the feature's Scattering settings). Created and kept up to date when a camera is prepared
+-		/// (<see cref="RefreshLookupTable"/>), so the setters only describe it. The LODs' authored
+-		/// <see cref="LightQuality"/> is unused (kept for a cheaper table mode later).
++		/// (<see cref="RefreshLookupTable"/>), so the setters only describe it. Accurate LODs read it; Fast LODs read
++		/// <see cref="_fastChordTable"/>, the same slices at <see cref="_lookupFastScale"/> of the rows (the full table
++		/// itself when that rounds to the same size).
+ 		/// </summary>
+ 		private int _lookupRows = PointLightChordTable.Rows;
+ 		private LookupTableBaking _lookupBaking;
++		private float _lookupFastScale = DefaultFastTableScale;
+ 		private PointLightChordTableHolder _chordTable;
++		private PointLightChordTableHolder _fastChordTable;
+ 
+ 		/// <summary>
+ 		/// The scattering settings slice 0 is baked from, and the falloff and lamp every slice uses.
+@@ -558,10 +599,15 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 		internal int LodCount => _lodScreenSizes?.Length ?? 0;
+ 
+ 		/// <summary>
+-		/// The material the static pool's lights of a clip class drew with at full resolution, or null if none was needed
+-		/// yet (tests).
++		/// The shading quality LOD <paramref name="lod"/> draws with.
+ 		/// </summary>
+-		internal Material StaticMaterial(int clipClass) => _staticMaterials[clipClass];
++		internal LightQuality LodQuality(int lod) => _lodQualities[lod];
++
++		/// <summary>
++		/// The material the static pool's lights of a quality and clip class drew with at full resolution, or null if none
++		/// was needed yet (tests).
++		/// </summary>
++		internal Material StaticMaterial(LightQuality quality, int clipClass) => _staticMaterials[MaterialIndex(quality, clipClass)];
+ 
+ 		/// <summary>
+ 		/// Whether this pass limits lights by their clip boxes (see <see cref="SetClipBoxes"/>).
+@@ -635,6 +681,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 		/// </summary>
+ 		internal Texture ChordTable => _chordTable?.Table;
+ 
++		/// <summary>
++		/// The table Fast LODs read, once a camera was prepared: the smaller table, the full one when the scale rounds to its
++		/// size, null when no LOD is Fast (tests).
++		/// </summary>
++		internal Texture FastChordTable => (_qualityMask & (1 << (int)LightQuality.Fast)) == 0 ? null : FastHolder?.Table;
++
+ 		/// <summary>
+ 		/// What baked the table (the requested type, or the fallback the device needed), once a camera was prepared (tests).
+ 		/// </summary>
+@@ -680,12 +732,17 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 		/// <see cref="LookupTableBaking"/>, <see cref="LookupBaking"/>). Changing it recreates the texture.</param>
+ 		/// <param name="profiles">The feature's light profiles (null: none); empty entries bake slice 0's model. Changing the
+ 		/// count recreates the texture.</param>
++		/// <param name="fastScale">The Fast LODs' table size as a fraction of <paramref name="rows"/> (both dimensions;
++		/// <see cref="MinFastTableScale"/> to 1, never below <see cref="PointLightChordTable.MinRows"/> rows). Baked only while
++		/// some LOD is Fast.</param>
+ 		public void SetLookupTable(int rows = PointLightChordTable.Rows,
+-			LookupTableBaking baking = LookupTableBaking.PreferGPUCompute, LightProfile[] profiles = null)
++			LookupTableBaking baking = LookupTableBaking.PreferGPUCompute, LightProfile[] profiles = null,
++			float fastScale = DefaultFastTableScale)
+ 		{
+ 			_lookupRows = PointLightChordTable.ClampRows(rows);
+ 			_lookupBaking = baking;
+ 			_lookupProfiles = profiles ?? System.Array.Empty<LightProfile>();
++			_lookupFastScale = math.clamp(fastScale, MinFastTableScale, 1f);
+ 		}
+ 
+ 		/// <summary>
+@@ -744,6 +801,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 			_clipBoxesEnabled = false;
+ 			_chordTable?.Dispose();
+ 			_chordTable = null;
++			_fastChordTable?.Dispose();
++			_fastChordTable = null;
+ 
+ 			LightGpuMirror.UntraceHolder(this);
+ 			_mirror?.Release();
+@@ -829,6 +888,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 			// A CPU bake in flight is uploaded now; a GPU bake is recorded by the path's own hook (RecordLookupBake,
+ 			// OnCameraSetup).
+ 			_chordTable.BeforeCamera();
++			_fastChordTable?.BeforeCamera();
+ 		}
+ 
+ 		/// <summary>
+@@ -839,11 +899,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 		/// </summary>
+ 		private void RefreshLookupTable()
+ 		{
+-			if (UpdateLookupTable() == false)
++			var recreated = UpdateLookupTables();
++			if (recreated == false)
+ 				return;
+ 
+-			ApplyLookupTable(_material);
+-			ApplyLookupTable(_lowResolutionMaterial);
++			ApplyLookupTable(_material, _chordTable);
++			ApplyLookupTable(_lowResolutionMaterial, _chordTable);
+ 			_holderVersion++;
+ 		}
+ 
+@@ -871,7 +932,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 			data.Mirror = _mirror;
+ 			data.ConstantWindows = _constantWindows;
+ 			data.Mesh = _proxyMesh;
+-			data.LodCount = _lodScreenSizes.Length;
++			data.LodQualities = _lodQualities;
++			data.QualityMask = _qualityMask;
+ 			data.StaticMaterials = lowResolution ? _staticLowResolutionMaterials : _staticMaterials;
+ 			data.DynamicMaterials = lowResolution ? _dynamicLowResolutionMaterials : _dynamicMaterials;
+ 			data.ClipClasses = _clipBoxesActive;
+@@ -912,6 +974,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 			_proxyMesh = lods.Mesh;
+ 			_lodScreenSizes = lods.ScreenSizes;
+ 			_lodInflations = lods.Inflations;
++			_lodQualities = lods.Qualities;
++			_qualityMask = 0;
++			foreach (var quality in _lodQualities)
++				_qualityMask |= 1 << (int)quality;
++
+ 			_lodTriangles = new int[lods.Count];
+ 			for (var lod = 0; lod < lods.Count; lod++)
+ 				_lodTriangles[lod] = (int)(_proxyMesh.GetIndexCount(lod) / 3);
+@@ -1040,38 +1107,46 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 			var transforms = dynamic ? _mirror.PointLights.DynamicTransforms : _mirror.PointLights.StaticTransforms;
+ 			var lights = dynamic ? _mirror.PointLights.DynamicLights : _mirror.PointLights.StaticLights;
+ 
+-			for (var clipClass = 0; clipClass < classCount; clipClass++)
++			for (var quality = 0; quality < QualityCount; quality++)
+ 			{
+-				var material = MaterialFor(holder, materials, syncedVersions, clipClass, dynamic);
+-				material.SetInteger(MsaaSampleCountId, msaaSamples);
+-
+-				// Constant buffers: the records and the box table are bound per draw (ExecuteDraws, DrawLightWindows).
+-				if (_mirror.ConstantBuffers)
++				if ((_qualityMask & (1 << quality)) == 0)
+ 					continue;
+ 
+-				material.SetBuffer(TransformsId, transforms);
+-				material.SetBuffer(LightsId, lights);
++				for (var clipClass = 0; clipClass < classCount; clipClass++)
++				{
++					var material = MaterialFor(holder, materials, syncedVersions, (LightQuality)quality, clipClass, dynamic);
++					material.SetInteger(MsaaSampleCountId, msaaSamples);
+ 
+-				if (_clipBoxesActive == false)
+-					continue;
++					// Constant buffers: the records and the box table are bound per draw (ExecuteDraws, DrawLightWindows).
++					if (_mirror.ConstantBuffers)
++						continue;
++
++					material.SetBuffer(TransformsId, transforms);
++					material.SetBuffer(LightsId, lights);
+ 
+-				material.SetBuffer(ClipBoxesId, _mirror.ClipBoxes.Buffer);
+-				material.SetBuffer(ClipBoxReferencesId,
+-					dynamic ? _mirror.PointLights.DynamicClipBoxReferences : _mirror.PointLights.StaticClipBoxReferences);
++					if (_clipBoxesActive == false)
++						continue;
++
++					material.SetBuffer(ClipBoxesId, _mirror.ClipBoxes.Buffer);
++					material.SetBuffer(ClipBoxReferencesId,
++						dynamic ? _mirror.PointLights.DynamicClipBoxReferences : _mirror.PointLights.StaticClipBoxReferences);
++				}
+ 			}
+ 		}
+ 
+ 		/// <summary>
+-		/// A pool's material for a clip class, created on first use and synced from the holder when the holder changed
+-		/// since: the static set's material without boxes is the holder itself; every other one copies the holder's
+-		/// properties and keywords and adds its clip class keyword.
++		/// A pool's material for a quality and clip class, created on first use and synced from the holder when the holder
++		/// changed since: the static set's Accurate material without boxes is the holder itself; every other one copies the
++		/// holder's properties and keywords, adds its clip class keyword and, for Fast, binds the Fast LODs' table (no
++		/// keyword: the same program reads a smaller table).
+ 		/// </summary>
+-		private Material MaterialFor(Material holder, Material[] materials, int[] syncedVersions, int clipClass, bool dynamic)
++		private Material MaterialFor(Material holder, Material[] materials, int[] syncedVersions, LightQuality quality,
++			int clipClass, bool dynamic)
+ 		{
+-			if (clipClass == ClipClassJob.NoBoxes && dynamic == false)
++			if (quality == LightQuality.Accurate && clipClass == ClipClassJob.NoBoxes && dynamic == false)
+ 				return materials[0] = holder;
+ 
+-			var index = clipClass;
++			var index = MaterialIndex(quality, clipClass);
+ 			var material = materials[index];
+ 			if (material != null && syncedVersions[index] == _holderVersion)
+ 				return material;
+@@ -1084,6 +1159,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 			material.SetKeyword(_clipBoxUnionKeyword, clipClass == ClipClassJob.TwoKeeps);
+ 			material.SetKeyword(_clipBoxExcludeKeyword, clipClass == ClipClassJob.TwoSubtracts);
+ 			material.SetKeyword(_clipBoxesKeyword, clipClass == ClipClassJob.General);
++			if (quality == LightQuality.Fast)
++				ApplyLookupTable(material, FastHolder);
++
+ 			return material;
+ 		}
+ 
+@@ -1200,8 +1278,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 		/// falloff and lamp) and hands them to the holder, which recreates, rebakes changed slices (deferred to the next
+ 		/// camera that draws: BeforeCamera and the GPU bake passes) or does nothing.
+ 		/// </summary>
+-		/// <returns>Whether the table is a new texture.</returns>
+-		private bool UpdateLookupTable()
++		/// <returns>Whether a table is a new texture.</returns>
++		private bool UpdateLookupTables()
+ 		{
+ 			var count = 1 + _lookupProfiles.Length;
+ 			if (_lookupSlices.Length != count)
+@@ -1216,20 +1294,43 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 			}
+ 
+ 			_chordTable ??= new PointLightChordTableHolder(_lookupCompute, _lookupRasterShader);
+-			return _chordTable.Update(_lookupRows, _lookupSlices, _lookupBaking);
++			var recreated = _chordTable.Update(_lookupRows, _lookupSlices, _lookupBaking);
++
++			// The Fast LODs' table: only while some LOD is Fast, and only when it is smaller than the full one.
++			var fastRows = FastTableRows;
++			if ((_qualityMask & (1 << (int)LightQuality.Fast)) == 0 || fastRows >= _lookupRows)
++			{
++				recreated |= _fastChordTable != null;
++				_fastChordTable?.Dispose();
++				_fastChordTable = null;
++				return recreated;
++			}
++
++			_fastChordTable ??= new PointLightChordTableHolder(_lookupCompute, _lookupRasterShader);
++			return _fastChordTable.Update(fastRows, _lookupSlices, _lookupBaking) | recreated;
+ 		}
+ 
+ 		/// <summary>
+-		/// The table, its addressing and its slice count on a holder.
++		/// Rows of the Fast LODs' table: the scaled rows, at least <see cref="PointLightChordTable.MinRows"/>.
+ 		/// </summary>
+-		private void ApplyLookupTable(Material material)
++		private int FastTableRows => PointLightChordTable.ClampRows((int)math.round(_lookupRows * _lookupFastScale));
++
++		/// <summary>
++		/// The holder Fast LODs read: the smaller table, else the full one (null before the first camera).
++		/// </summary>
++		private PointLightChordTableHolder FastHolder => _fastChordTable ?? _chordTable;
++
++		/// <summary>
++		/// A table, its addressing and its slice count on a material.
++		/// </summary>
++		private static void ApplyLookupTable(Material material, PointLightChordTableHolder table)
+ 		{
+-			if (material == null)
++			if (material == null || table == null)
+ 				return;
+ 
+-			material.SetTexture(ChordTableId, _chordTable.Table);
+-			material.SetVector(ChordScaleId, PointLightChordTable.ShaderScale(_chordTable.Rows));
+-			material.SetFloat(ChordSlicesId, _chordTable.SliceCount);
++			material.SetTexture(ChordTableId, table.Table);
++			material.SetVector(ChordScaleId, PointLightChordTable.ShaderScale(table.Rows));
++			material.SetFloat(ChordSlicesId, table.SliceCount);
+ 		}
+ 
+ 		/// <summary>
+@@ -1278,15 +1379,17 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 			public Camera Camera;
+ 			public DrawSet DrawSet;
+ 			public Mesh Mesh;
++			public LightQuality[] LodQualities;
+ 
+ 			/// <summary>
+-			/// Proxy LODs (submeshes of <see cref="Mesh"/>).
++			/// A bit per quality some LOD uses: only those materials are bound.
+ 			/// </summary>
+-			public int LodCount;
++			public int QualityMask;
+ 
+ 			/// <summary>
+-			/// Each pool's materials by clip class (bound per camera, <see cref="BindMaterials"/>); only the plain one is
+-			/// used while <see cref="ClipClasses"/> is false.
++			/// Each pool's materials by quality and clip class (bound per camera, <see cref="BindMaterials"/>; see
++			/// <see cref="MaterialIndex"/>); only each quality's plain material is used while <see cref="ClipClasses"/> is
++			/// false.
+ 			/// </summary>
+ 			public Material[] StaticMaterials;
+ 			public Material[] DynamicMaterials;
+diff --git a/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaRenderFeature.cs b/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaRenderFeature.cs
+index a4366eb..a42366b 100644
+--- a/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaRenderFeature.cs
++++ b/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaRenderFeature.cs
+@@ -158,6 +158,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 		[Tooltip("Rows of the lookup table every point light draws through (a pre-integrated chord table: two texture fetches per light and ray, whatever the phase or profile); it is always twice as wide. More rows are more accurate; the table costs rows x rows x 8 bytes per slice and a rebake whenever the scattering settings change.")]
+ 		[SerializeField, Range(PointLightChordTable.MinRows, PointLightChordTable.MaxRows)] private int pointLightLookupRows = PointLightChordTable.Rows;
+ 
++		[Tooltip("Size of the smaller lookup table that Fast point light LODs read, as a fraction of the full one (rows and columns; never below 8 rows). Baked only while a point LOD is Fast; at 1 Fast LODs read the full table.")]
++		[SerializeField, Range(FulumaPointLightRenderPass.MinFastTableScale, 1f)] private float pointLightFastTableScale = FulumaPointLightRenderPass.DefaultFastTableScale;
++
+ 		[Tooltip("How the lookup table is baked: compute shader, a full-screen triangle (devices without compute shaders), or a CPU job. Each falls back to the next one when the device can't do it.")]
+ 		[SerializeField] private LookupTableBaking pointLightLookupBaking = LookupTableBaking.PreferGPUCompute;
+ 
+@@ -504,6 +507,21 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 			}
+ 		}
+ 
++		/// <summary>
++		/// Size of the smaller chord table Fast point light LODs read, as a fraction of <see cref="PointLightLookupRows"/>
++		/// (both dimensions, at least 8 rows; <see cref="FulumaPointLightRenderPass.MinFastTableScale"/> to 1). Applies from the
++		/// next camera (the smaller table is recreated and rebaked).
++		/// </summary>
++		public float PointLightFastTableScale
++		{
++			get => pointLightFastTableScale;
++			set
++			{
++				pointLightFastTableScale = math.clamp(value, FulumaPointLightRenderPass.MinFastTableScale, 1f);
++				ApplyScattering();
++			}
++		}
++
+ 		/// <summary>
+ 		/// How the point light lookup table is baked (<see cref="LookupTableBaking"/>). Applies from the next camera (the texture is
+ 		/// recreated and rebaked).
+@@ -1136,7 +1154,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 		private void ApplyScattering()
+ 		{
+ 			_spotLightRenderPass?.SetScattering(scatteringPhase, scatteringAnisotropy, distanceFalloff, lampGlare);
+-			_pointLightRenderPass?.SetLookupTable(pointLightLookupRows, pointLightLookupBaking, pointLightProfiles);
++			_pointLightRenderPass?.SetLookupTable(pointLightLookupRows, pointLightLookupBaking, pointLightProfiles,
++				pointLightFastTableScale);
+ 			_pointLightRenderPass?.SetScattering(scatteringPhase, scatteringAnisotropy, distanceFalloff, lampGlare);
+ 		}
+ 
+@@ -1317,6 +1336,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 			spotLightBufferSize = math.max(1, spotLightBufferSize);
+ 			pointLightBufferSize = math.max(1, pointLightBufferSize);
+ 			pointLightLookupRows = PointLightChordTable.ClampRows(pointLightLookupRows);
++			pointLightFastTableScale = ClampFinite(pointLightFastTableScale, FulumaPointLightRenderPass.MinFastTableScale, 1f,
++				FulumaPointLightRenderPass.DefaultFastTableScale);
+ 			pointLightProfiles ??= System.Array.Empty<LightProfile>();
+ 			clipBoxPieceLimit = math.clamp(clipBoxPieceLimit, FulumaSpotLightRenderPass.MinClipBoxPieces, FulumaSpotLightRenderPass.MaxClipBoxPieces);
+ 			clipBoxBufferSize = math.max(1, clipBoxBufferSize);
+diff --git a/Fuluma/Assets/root/Tests/Editor/FulumaPointLightRenderPassTests.cs b/Fuluma/Assets/root/Tests/Editor/FulumaPointLightRenderPassTests.cs
+index 96a1408..6f10bcf 100644
+--- a/Fuluma/Assets/root/Tests/Editor/FulumaPointLightRenderPassTests.cs
++++ b/Fuluma/Assets/root/Tests/Editor/FulumaPointLightRenderPassTests.cs
+@@ -44,7 +44,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
+ 			GpuBufferType? bufferType = null, bool smallConstantWindow = false, string clipBoxSetup = null,
+ 			int clipBoxPieceLimit = FulumaSpotLightRenderPass.MinClipBoxPieces, float orthographicSize = 0f,
+ 			bool forceGeneralClipVariant = false, float range = 4f, float totalTolerance = 0.01f, int msaaSamples = 1,
+-			int lookupRows = PointLightChordTable.Rows,
++			int lookupRows = PointLightChordTable.Rows, float fastScale = FulumaPointLightRenderPass.DefaultFastTableScale,
+ 			LookupTableBaking lookupBaking = LookupTableBaking.PreferGPUCompute, LightProfile[] profiles = null,
+ 			ushort lightProfile = 0, double? expectedAnisotropy = null)
+ 		{
+@@ -59,7 +59,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
+ 
+ 			var phase = anisotropy > 0f ? ScatteringPhase.HenyeyGreenstein : ScatteringPhase.Isotropic;
+ 			scene.UseScattering(phase, anisotropy, falloff, glare);
+-			scene.UsePointLightLookupTable(lookupRows, lookupBaking);
++			scene.UsePointLightLookupTable(lookupRows, lookupBaking, fastScale);
+ 			if (profiles != null)
+ 				scene.UsePointLightProfiles(profiles);
+ 			if (descriptor != null)
+@@ -488,6 +488,63 @@ namespace Saesentsessis.Fuluma.Tests.Editor
+ 				totalTolerance: 0.03f);
+ 		}
+ 
++		// Fast LODs read a smaller table (the scale of the full one's rows, both dimensions), with no shader variant of their
++		// own: the material binds the other array. Coarser, so a looser tolerance than Accurate's at the same g.
++		[TestCase(0.5f, 0.05f, TestName = "Render_Fast_MatchesBruteForce(half)")]
++		[TestCase(0.25f, 0.1f, TestName = "Render_Fast_MatchesBruteForce(quarter)")]
++		public void Render_Fast_MatchesBruteForce(float scale, float tolerance)
++		{
++			var descriptor = ScriptableObject.CreateInstance<PointLightProxyArrayDescriptor>();
++			descriptor.SetLods(new[] { PointLightProxyDescriptor.Octahedron(0f, 2, LightQuality.Fast) });
++
++			try
++			{
++				Vector2Int full = default, fast = default;
++				Texture fastMaterialTable = null, fastTable = null;
++				CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance, anisotropy: 0.8f, descriptor: descriptor,
++					fastScale: scale, totalTolerance: tolerance, afterLitRender: pass =>
++					{
++						full = new Vector2Int(pass.ChordTable.width, pass.ChordTable.height);
++						fastTable = pass.FastChordTable;
++						fast = new Vector2Int(fastTable.width, fastTable.height);
++						fastMaterialTable = pass.StaticMaterial(LightQuality.Fast, 0)?.GetTexture("_FulumaPointChordTable");
++					});
++
++				var rows = (int)math.round(PointLightChordTable.Rows * scale);
++				Assert.AreEqual(new Vector2Int(2 * PointLightChordTable.Rows, PointLightChordTable.Rows), full);
++				Assert.AreEqual(new Vector2Int(2 * rows, rows), fast);
++				Assert.AreSame(fastTable, fastMaterialTable, "The Fast material should read the smaller table.");
++			}
++			finally
++			{
++				Object.DestroyImmediate(descriptor);
++			}
++		}
++
++		// At scale 1 (or a scale rounding to the full size) Fast LODs read the full table: no second table.
++		[Test]
++		public void Render_Fast_FullScale_SharesTheFullTable()
++		{
++			var descriptor = ScriptableObject.CreateInstance<PointLightProxyArrayDescriptor>();
++			descriptor.SetLods(new[] { PointLightProxyDescriptor.Octahedron(0f, 2, LightQuality.Fast) });
++
++			try
++			{
++				Texture full = null, fast = null;
++				CompareWithBruteForce(new Vector3(0f, 0f, 7f), 0.03f, anisotropy: 0.6f, descriptor: descriptor, fastScale: 1f,
++					totalTolerance: 0.03f, afterLitRender: pass =>
++					{
++						full = pass.ChordTable;
++						fast = pass.FastChordTable;
++					});
++				Assert.AreSame(full, fast);
++			}
++			finally
++			{
++				Object.DestroyImmediate(descriptor);
++			}
++		}
++
+ 		// ---------- Light profiles (slices of the table array) ----------
+ 
+ 		private static LightProfile Profile(LightProfileSource source, float anisotropy, Texture2D rawTable = null)
+@@ -1176,7 +1233,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
+ 		/// <summary>
+ 		/// The feature's point light descriptor decides the pass's LODs: four LODs of both mesh kinds (one more than the
+ 		/// built-in set, so the descriptor visibly wins over the fallback) give four submeshes with each LOD's own
+-		/// triangle count. Their authored quality is unused (every LOD draws through the table).
++		/// triangle count, and each LOD's own quality.
+ 		/// <para>Guards a point pass that ignores the feature's descriptor or builds its submeshes in another order than
+ 		/// the culler's LOD indices (the spot pass has this test; the point pass had none).</para>
+ 		/// </summary>
+@@ -1209,6 +1266,11 @@ namespace Saesentsessis.Fuluma.Tests.Editor
+ 				Assert.Greater(pass.ProxyMesh.GetIndexCount(1) / 3, 8u, "LOD 1: the banded sphere.");
+ 				Assert.Less(pass.ProxyMesh.GetIndexCount(1) / 3, 8u * 16u, "LOD 1: the banded sphere.");
+ 
++				Assert.AreEqual(LightQuality.Accurate, pass.LodQuality(0));
++				Assert.AreEqual(LightQuality.Fast, pass.LodQuality(1));
++				Assert.AreEqual(LightQuality.Fast, pass.LodQuality(2));
++				Assert.AreEqual(LightQuality.Accurate, pass.LodQuality(3));
++
+ 				// One light per LOD (range 1: screen size = 2 / (distance x 2 tan 30 deg)).
+ 				var data = RenderScene.DefaultTestPointLight();
+ 				data.Range = 1f;
+diff --git a/Fuluma/Assets/root/Tests/Editor/Utils/RenderScene.cs b/Fuluma/Assets/root/Tests/Editor/Utils/RenderScene.cs
+index f52cfa5..618861a 100644
+--- a/Fuluma/Assets/root/Tests/Editor/Utils/RenderScene.cs
++++ b/Fuluma/Assets/root/Tests/Editor/Utils/RenderScene.cs
+@@ -86,6 +86,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
+ 		private bool _pointProfilesReplaced;
+ 		private LightProfile[] _previousPointProfiles;
+ 		private LookupTableBaking _previousPointLookupBaking;
++		private float _previousPointFastTableScale;
+ 		private bool _previousPointLods;
+ 
+ 		/// <summary>
+@@ -332,19 +333,22 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
+ 		}
+ 
+ 		/// <summary>
+-		/// The feature's point light chord lookup table size and baking until <see cref="Dispose"/>.
++		/// The feature's point light chord lookup table size, baking and Fast table scale until <see cref="Dispose"/>.
+ 		/// </summary>
+-		public void UsePointLightLookupTable(int rows = PointLightChordTable.Rows, LookupTableBaking baking = LookupTableBaking.PreferGPUCompute)
++		public void UsePointLightLookupTable(int rows = PointLightChordTable.Rows, LookupTableBaking baking = LookupTableBaking.PreferGPUCompute,
++			float fastScale = FulumaPointLightRenderPass.DefaultFastTableScale)
+ 		{
+ 			if (_pointLookupReplaced == false)
+ 			{
+ 				_previousPointLookupRows = Feature.PointLightLookupRows;
+ 				_previousPointLookupBaking = Feature.PointLightLookupBaking;
++				_previousPointFastTableScale = Feature.PointLightFastTableScale;
+ 				_pointLookupReplaced = true;
+ 			}
+ 
+ 			Feature.PointLightLookupRows = rows;
+ 			Feature.PointLightLookupBaking = baking;
++			Feature.PointLightFastTableScale = fastScale;
+ 		}
+ 
+ 		/// <summary>
+@@ -630,6 +634,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
+ 			{
+ 				Feature.PointLightLookupRows = _previousPointLookupRows;
+ 				Feature.PointLightLookupBaking = _previousPointLookupBaking;
++				Feature.PointLightFastTableScale = _previousPointFastTableScale;
+ 			}
+ 
+ 			if (_scaleReplaced)

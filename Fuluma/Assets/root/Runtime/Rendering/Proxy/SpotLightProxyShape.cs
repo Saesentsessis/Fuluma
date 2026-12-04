@@ -28,15 +28,23 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 
 		/// <summary>
 		/// Largest angular size of a cap face (half the angle its plane cuts from the unit sphere), per radian of the
-		/// widened half-angle. The cap is inflated by <c>1 / cos(CapAnglePerWidened * widenedHalfAngle)</c> so its flat faces
-		/// enclose the round cap.
+		/// widened half-angle. The cap is inflated by <c>1 / cos(min(CapAnglePerWidened * widenedHalfAngle, MaxCapAngle))</c>
+		/// so its flat faces enclose the round cap.
 		/// </summary>
 		public readonly float CapAnglePerWidened;
 
-		public SpotLightProxyShape(float cosSegment, float capAnglePerWidened)
+		/// <summary>
+		/// Largest angular size of a cap face over every supported cone, in radians (below π/2). Caps the linear estimate
+		/// <see cref="CapAnglePerWidened"/> × widened half-angle: that ratio is fitted where it is largest (narrow cones,
+		/// about 1 for a 3-segment rim), so for the widest cones it would pass π/2 and turn the inflation negative.
+		/// </summary>
+		public readonly float MaxCapAngle;
+
+		public SpotLightProxyShape(float cosSegment, float capAnglePerWidened, float maxCapAngle)
 		{
 			CosSegment = cosSegment;
 			CapAnglePerWidened = capAnglePerWidened;
+			MaxCapAngle = maxCapAngle;
 		}
 
 		/// <summary>
@@ -51,7 +59,7 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 			}
 		}
 
-		public Vector4 ToVector() => new(CosSegment, CapAnglePerWidened, 0f, 0f);
+		public Vector4 ToVector() => new(CosSegment, CapAnglePerWidened, MaxCapAngle, 0f);
 
 		/// <summary>
 		/// C# copy of <c>FulumaSpotProxyShape</c> in <c>FulumaSpotLightForwardPass.hlsl</c>.
@@ -60,7 +68,7 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 		{
 			var sinOuter = math.sqrt(math.saturate(1f - cosOuter * cosOuter));
 			widenedHalfAngle = math.atan2(sinOuter, cosOuter * CosSegment);
-			inflation = 1f / math.cos(CapAnglePerWidened * widenedHalfAngle);
+			inflation = 1f / math.cos(math.min(CapAnglePerWidened * widenedHalfAngle, MaxCapAngle));
 		}
 	}
 }

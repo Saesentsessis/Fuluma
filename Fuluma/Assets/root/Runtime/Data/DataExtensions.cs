@@ -5,8 +5,8 @@ using Unity.Mathematics;
 namespace Saesentsessis.Fuluma.Data
 {
 	/// <summary>
-	/// Packs authoring data (<see cref="Placement"/>, <see cref="SpotLightData"/>, <see cref="ClipBoxData"/>)
-	/// into its GPU form.
+	/// Packs authoring data (<see cref="Placement"/>, <see cref="SpotLightData"/>, <see cref="PointLightData"/>,
+	/// <see cref="ClipBoxData"/>) into its GPU form.
 	/// </summary>
 	internal static class DataExtensions
 	{
@@ -18,6 +18,11 @@ namespace Saesentsessis.Fuluma.Data
 		public const float MinClipBoxHalfExtent = 1.0e-5f;
 
 		/// <summary>
+		/// The largest finite half, 65504: brighter intensities are clamped to it.
+		/// </summary>
+		public const float MaxIntensity = 65504f;
+
+		/// <summary>
 		/// Packs a position and the rotation's +z axis as polar angles (see
 		/// <see cref="PackedTransformData.PackedDirection"/>). Roll is dropped.
 		/// </summary>
@@ -27,7 +32,7 @@ namespace Saesentsessis.Fuluma.Data
 			return new PackedTransformData
 			{
 				Position = transform.Position,
-				PackedDirection = QuaternionUtils.PackPolar(QuaternionUtils.ToPolarRotation(transform.Rotation))
+				PackedDirection = QuaternionUtils.PackPolar(QuaternionUtils.ToPolarRotation(transform.UnitRotation))
 			};
 		}
 
@@ -36,7 +41,7 @@ namespace Saesentsessis.Fuluma.Data
 		/// </summary>
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
 		public static PackedClipBoxData Pack(this ClipBoxData box, in Placement placement)
-			=> box.Pack(float4x4.TRS(placement.Position, placement.Rotation, new float3(1f)));
+			=> box.Pack(placement.ToMatrix());
 
 		/// <summary>
 		/// Packs a box in the space of <paramref name="localToWorld"/> (any affine matrix: a <c>Transform</c>'s full
@@ -68,23 +73,53 @@ namespace Saesentsessis.Fuluma.Data
 		}
 
 		/// <summary>
+		/// An intensity as the GPU stores it: a half, clamped to [0, <see cref="MaxIntensity"/>]. Above that a half is
+		/// infinite, and the shader's 0 × ∞ turns every black color channel into NaN; a NaN intensity packs as 0 (dark).
+		/// </summary>
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public static half PackIntensity(float intensity)
+			=> (half)(math.isnan(intensity) ? 0f : math.clamp(intensity, 0f, MaxIntensity));
+
+		/// <summary>
 		/// Packs a spot light's parameters. The angles are clamped first (see
 		/// <see cref="SpotLightData.OuterAngleDegrees"/> and <see cref="SpotLightData.InnerAngleDegrees"/>); the
-		/// intensity is rounded to a half.
+		/// intensity is rounded to a half. The profile slot is 0: the store sets it (<see cref="PackedSpotLightData.Profile"/>).
 		/// </summary>
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
 		public static PackedSpotLightData Pack(this SpotLightData data)
 		{
 			var halfAngles = ClampHalfAngles(data.InnerAngleDegrees, data.OuterAngleDegrees);
-			var cosines = math.cos(math.radians(halfAngles));
+
+			// 1 - cos as 2 sin^2(angle / 2): no cancellation near 1, so narrow cones keep their precision. The outer one
+			// goes into a half rounded toward zero (the decoded cone is never wider than the clamp), and the angle scale
+			// is built from that decoded value, so the inner cone the shader rebuilds (cosOuter + 1 / scale) stays exact.
+			var sines = math.sin(math.radians(halfAngles) * 0.5f);
+			var oneMinusCos = 2f * sines * sines;
+			var outer = (half)oneMinusCos.y;
+			if ((float)outer > oneMinusCos.y)
+				outer.value--;
 
 			return new PackedSpotLightData
 			{
-				PackedColor = Utils.ColorUtils.ToPackedRGBA(data.Color),
+				PackedColor = Utils.ColorUtils.ToPackedRgba(data.Color),
 				Range = data.Range,
-				CosOuter = cosines.y,
-				AngleScale = (half)(1f / math.max(1.0e-4f, cosines.x - cosines.y)),
-				Intensity = (half)data.Intensity
+				OneMinusCosOuter = outer,
+				AngleScale = (half)(1f / math.max(1.0e-4f, (float)outer - oneMinusCos.x)),
+				Intensity = PackIntensity(data.Intensity)
+			};
+		}
+
+		/// <summary>
+		/// Packs a point light's color and intensity (rounded to a half). Its range goes into
+		/// <see cref="PackedPointTransformData"/>; its profile slot is the store's (<see cref="PackedPointLightData.Profile"/>).
+		/// </summary>
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public static PackedPointLightData Pack(this PointLightData data)
+		{
+			return new PackedPointLightData
+			{
+				PackedColor = Utils.ColorUtils.ToPackedRgba(data.Color),
+				Intensity = PackIntensity(data.Intensity)
 			};
 		}
 

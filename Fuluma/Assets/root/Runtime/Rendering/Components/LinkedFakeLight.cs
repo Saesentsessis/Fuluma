@@ -12,8 +12,9 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 	/// </summary>
 	/// <remarks>
 	/// <list type="bullet">
-	/// <item>Spot lights become fake spot lights. Point, directional and area lights have no fake light. This is silent:
-	/// no warning is logged, and <see cref="HasFakeLight"/> is false.</item>
+	/// <item>Spot lights become fake spot lights, point lights fake point lights. Directional and area lights have no fake
+	/// light. This is silent: no warning is logged, and <see cref="HasFakeLight"/> is false. Changing the Light's type
+	/// replaces the fake light with one of the new type (a new handle).</item>
 	/// <item>The fake light exists only while the <see cref="Light"/> component is enabled.</item>
 	/// <item>Values are copied as <see cref="SyncMode"/> says (every frame, or only in the Editor and on
 	/// <see cref="Refresh"/>), by one shared loop (<c>LinkedFakeLightSystem</c>), right before the GPU upload. Only
@@ -27,9 +28,14 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 	public class LinkedFakeLight : FakeLightComponent
 	{
 		/// <summary>
-		/// The fake light type a Unity light type maps to, or null when there is none (yet).
+		/// The fake light type a Unity light type maps to, or null when there is none.
 		/// </summary>
-		private static FakeLightType? TypeOf(LightType type) => type == LightType.Spot ? FakeLightType.Spot : null;
+		private static FakeLightType? TypeOf(LightType type) => type switch
+		{
+			LightType.Spot => FakeLightType.Spot,
+			LightType.Point => FakeLightType.Point,
+			_ => null
+		};
 
 		/// <summary>
 		/// The Light's color as authored (gamma space, like <see cref="SpotLightData.Color"/>), tinted by its color
@@ -53,12 +59,17 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 		[Tooltip("The fake light's intensity is the Light's intensity times this: a beam's brightness isn't tied to how brightly the Light lights surfaces.")]
 		[SerializeField, Min(0f)] private float intensityMultiplier = 1f;
 
+		/// <summary>
+		/// This light's place in <see cref="LinkedFakeLightSystem"/>'s list plus one (0: not in it), kept by the system.
+		/// </summary>
+		[System.NonSerialized] internal int SystemSlot;
+
 		private Light _light;
 
 		/// <summary>
-		/// The values last pushed to the store, to push only changes.
+		/// The values last pushed to the store, of the registered light's type (its handle's), to push only changes.
 		/// </summary>
-		private SpotLightData _pushedSpotLight;
+		private UnionLightData _pushed;
 
 		/// <summary>
 		/// When the Light's values are copied.
@@ -93,44 +104,19 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 		public bool HasFakeLight => TryGetRegistration(out _, out _);
 
 		/// <summary>
-		/// True while the Unity Light is enabled and of a type with a fake equivalent (currently spot only).
+		/// True while the Unity Light is enabled and of a type with a fake equivalent (spot or point).
 		/// </summary>
 		protected override bool WantsRegistration
 		{
 			get
 			{
 				var light = Light;
-				return light != null && light.enabled && TypeOf(light.type) is FakeLightType.Spot;
+				return light != null && light.enabled && TypeOf(light.type) != null;
 			}
 		}
 
 		/// <summary>
-		/// Copies the Light's current values now: adds or removes the fake light when the Light was switched on or off
-		/// or changed type, and pushes changed values. Called every frame in <see cref="LinkedLightSyncMode.EveryFrame"/>
-		/// mode; call it after changing the Light from code in <see cref="LinkedLightSyncMode.EditorOnly"/> mode.
-		/// </summary>
-		public void Refresh()
-		{
-			if (isActiveAndEnabled == false)
-				return;
-
-			// Added, removed or re-registered: a new registration already read every value.
-			if (UpdateRegistration())
-				return;
-
-			if (TryGetRegistration(out var store, out var handle) == false)
-				return;
-
-			var spotLight = ReadSpotLight();
-			if (spotLight.Equals(_pushedSpotLight))
-				return;
-
-			_pushedSpotLight = spotLight;
-			store.SetSpotLight(handle, spotLight);
-		}
-
-		/// <summary>
-		/// Registers the light (if the Unity Light is enabled and a spot light) and starts polling the Light.
+		/// Registers the light (if the Unity Light is enabled and a spot or point light) and starts polling the Light.
 		/// </summary>
 		protected override void OnEnable()
 		{
@@ -149,6 +135,40 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 		}
 
 		/// <summary>
+		/// Copies the Light's current values now: adds or removes the fake light when the Light was switched on or off
+		/// or changed type, and pushes changed values. Called every frame in <see cref="LinkedLightSyncMode.EveryFrame"/>
+		/// mode; call it after changing the Light from code in <see cref="LinkedLightSyncMode.EditorOnly"/> mode.
+		/// </summary>
+		public void Refresh()
+		{
+			if (isActiveAndEnabled == false)
+				return;
+
+			// Added, removed or re-registered: a new registration already read every value. Otherwise the registration
+			// was just checked: no second Contains.
+			if (UpdateRegistration(out var store, out var handle) || handle.IsNull)
+				return;
+
+			if (handle.Type == FakeLightType.Point)
+			{
+				var pointLight = ReadPointLight();
+				if (pointLight.Equals(_pushed.Point))
+					return;
+
+				_pushed.Point = pointLight;
+				store.SetPointLight(handle, pointLight);
+				return;
+			}
+
+			var spotLight = ReadSpotLight();
+			if (spotLight.Equals(_pushed.Spot))
+				return;
+
+			_pushed.Spot = spotLight;
+			store.SetSpotLight(handle, spotLight);
+		}
+
+		/// <summary>
 		/// False once the Unity Light's type no longer maps to the registered fake light type.
 		/// </summary>
 		protected override bool MatchesRegistration(in LightHandle handle) => handle.Type == TypeOf(Light.type);
@@ -156,29 +176,54 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 		/// <inheritdoc/>
 		protected override LightHandle Register(LightStore store, LightTransformMode mode)
 		{
-			_pushedSpotLight = ReadSpotLight();
+			LightHandle handle;
+			if (TypeOf(Light.type) == FakeLightType.Point)
+			{
+				_pushed.Point = ReadPointLight();
 
-			return mode == LightTransformMode.Dynamic
-				? store.AddSpotLight(transform, _pushedSpotLight)
-				: store.AddSpotLight(Placement.From(transform), _pushedSpotLight);
+				handle = mode == LightTransformMode.Dynamic
+					? store.AddPointLight(transform, _pushed.Point)
+					: store.AddPointLight(transform.position, _pushed.Point);
+			}
+			else
+			{
+				_pushed.Spot = ReadSpotLight();
+
+				handle = mode == LightTransformMode.Dynamic
+					? store.AddSpotLight(transform, _pushed.Spot)
+					: store.AddSpotLight(Placement.From(transform), _pushed.Spot);
+			}
+
+			return handle;
 		}
 
 		/// <inheritdoc/>
 		protected override void UpdateData(LightStore store, in LightHandle handle)
 		{
-			_pushedSpotLight = ReadSpotLight();
-			store.SetSpotLight(handle, _pushedSpotLight);
+			if (handle.Type == FakeLightType.Point)
+			{
+				_pushed.Point = ReadPointLight();
+				store.SetPointLight(handle, _pushed.Point);
+			}
+			else
+			{
+				_pushed.Spot = ReadSpotLight();
+				store.SetSpotLight(handle, _pushed.Spot);
+			}
 		}
 
 		/// <inheritdoc/>
 		protected override void UpdateTransform(LightStore store, in LightHandle handle)
 		{
-			store.SetSpotLightPlacement(handle, Placement.From(transform));
+			if (handle.Type == FakeLightType.Point)
+				store.SetPointLightPosition(handle, transform.position);
+			else
+				store.SetSpotLightPlacement(handle, Placement.From(transform));
 		}
 
 		/// <summary>
 		/// The Light's values as fake spot light data. Unity's spot angles are full cone angles, like
-		/// <see cref="SpotLightData"/>'s (the outer one is clamped to 160 degrees when packed).
+		/// <see cref="SpotLightData"/>'s (the outer one is clamped to 179.8 degrees when packed).
 		/// </summary>
 		private SpotLightData ReadSpotLight()
 		{
@@ -191,6 +236,21 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 				Range = light.range,
 				InnerAngleDegrees = light.innerSpotAngle,
 				OuterAngleDegrees = light.spotAngle
+			};
+		}
+
+		/// <summary>
+		/// The Light's values as fake point light data.
+		/// </summary>
+		private PointLightData ReadPointLight()
+		{
+			var light = Light;
+
+			return new PointLightData
+			{
+				Color = LightColor(light),
+				Intensity = light.intensity * intensityMultiplier,
+				Range = light.range
 			};
 		}
 	}

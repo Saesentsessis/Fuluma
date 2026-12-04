@@ -9,6 +9,7 @@ using Saesentsessis.Fuluma.Rendering.Culling;
 using Saesentsessis.Fuluma.Rendering.Proxy;
 using Saesentsessis.Fuluma.Rendering.URP;
 using Saesentsessis.Fuluma.Tests.Editor.Utils;
+using Unity.Collections;
 using Unity.Jobs.LowLevel.Unsafe;
 using Unity.Mathematics;
 using UnityEngine;
@@ -132,6 +133,73 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			return c.w > 0f && math.abs(c.x) <= c.w && math.abs(c.y) <= c.w && math.abs(c.z) <= c.w;
 		}
 
+		/// <summary>
+		/// The default descriptor asset's LODs (five, down to a 3-segment rim): each one's proxy-space mesh, and the
+		/// screen sizes and shapes <see cref="SpotLightProxyMeshBuilder.CreateLods(SpotLightProxyArrayDescriptor, int)"/>
+		/// gives the pass.
+		/// </summary>
+		private static ProxyLod[] BuildProxyLods(out float[] screenSizes, out SpotLightProxyShape[] shapes)
+		{
+			var descriptor = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();
+			var data = descriptor.CreateData(Allocator.Persistent);
+			var built = SpotLightProxyMeshBuilder.CreateLods(descriptor);
+
+			try
+			{
+				screenSizes = built.ScreenSizes;
+				shapes = built.Shapes;
+
+				var lods = new ProxyLod[built.Count];
+				for (var lod = 0; lod < lods.Length; lod++)
+				{
+					var mesh = SpotLightProxyMeshBuilder.Create(data, lod, out _);
+					lods[lod] = new ProxyLod { Vertices = mesh.vertices, Indices = mesh.GetIndices(0), Shape = built.Shapes[lod] };
+					Object.DestroyImmediate(mesh);
+				}
+
+				return lods;
+			}
+			finally
+			{
+				data.Dispose();
+				Object.DestroyImmediate(built.Mesh);
+				Object.DestroyImmediate(descriptor);
+			}
+		}
+
+		/// <summary>
+		/// The faces of the region no outside-pass proxy may enter, in world space: the near rectangle, and with a fade
+		/// distance also the rectangle at near + fade and the four frustum sides between them.
+		/// </summary>
+		private static List<Vector3[]> NearRegion(Camera camera, float fadeDistance)
+		{
+			Vector3[] Rectangle(float depth) => new[]
+			{
+				camera.ViewportToWorldPoint(new Vector3(0f, 0f, depth)), camera.ViewportToWorldPoint(new Vector3(1f, 0f, depth)),
+				camera.ViewportToWorldPoint(new Vector3(1f, 1f, depth)), camera.ViewportToWorldPoint(new Vector3(0f, 1f, depth))
+			};
+
+			var near = Rectangle(camera.nearClipPlane);
+			var faces = new List<Vector3[]> { near };
+			if (fadeDistance <= 0f)
+				return faces;
+
+			var far = Rectangle(camera.nearClipPlane + fadeDistance);
+			faces.Add(far);
+			for (var i = 0; i < 4; i++)
+			{
+				var next = (i + 1) % 4;
+				faces.Add(new[] { near[i], near[next], far[next], far[i] });
+			}
+
+			return faces;
+		}
+
+		// Scratch lists of Culling_OutsideLights_NeverReachTheNearPlane's geometric check.
+		private readonly List<Vector3> _proxyVertices = new();
+		private readonly List<(Vector3 normal, float offset)> _proxyPlanes = new();
+		private readonly List<Vector3> _polygonA = new();
+		private readonly List<Vector3> _polygonB = new();
 		private LightStore _store;
 		private SpotLightCuller _culler;
 		private GameObject _cameraObject;
@@ -432,6 +500,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var room = _store.AddClipBox(new Placement { Position = new Vector3(0f, 0f, 20f), Rotation = Quaternion.identity }, ClipBoxData.Default);
 			var hole = _store.AddClipBox(new Placement { Position = new Vector3(0f, 0f, 20f), Rotation = Quaternion.identity }, ClipBoxData.Default);
 			var hall = _store.AddClipBox(new Placement { Position = new Vector3(0f, 0f, 30f), Rotation = Quaternion.identity }, ClipBoxData.Default);
+			// A fourth box: a light's list may name each box only once.
+			var pillar = _store.AddClipBox(new Placement { Position = new Vector3(0f, 0f, 30f), Rotation = Quaternion.identity }, ClipBoxData.Default);
 
 			// Per configuration: its references and the class they belong to.
 			var configurations = new (ClipBoxReference[] boxes, int clipClass)[]
@@ -444,7 +514,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				(new[] { ClipBoxReference.Keep(room), ClipBoxReference.Keep(hall) }, 3),
 				(new[] { ClipBoxReference.Subtract(hole), ClipBoxReference.Subtract(hall) }, 4),
 				(new[] { ClipBoxReference.Keep(room), ClipBoxReference.Subtract(hole), ClipBoxReference.Subtract(hall) }, 5),
-				(new[] { ClipBoxReference.Keep(room), ClipBoxReference.Keep(hall), ClipBoxReference.Subtract(hole), ClipBoxReference.Subtract(hall) }, 5)
+				(new[] { ClipBoxReference.Keep(room), ClipBoxReference.Keep(hall), ClipBoxReference.Subtract(hole), ClipBoxReference.Subtract(pillar) }, 5)
 			};
 
 			// Lights from right at the camera (inside pass) to far away (coarse LODs), classes interleaved.
@@ -467,18 +537,21 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			_culler.Complete(maxLights);
 			Assert.IsTrue(_culler.PartitionedByClipClass);
 
-			var seen = new int[SpotLightClipClassJob.ClassCount];
-			void Check(RangeInt range, SpotLightClipClassCounts clipClasses, string name)
+			var seen = new int[ClipClasses.Count];
+			void Check(RangeInt range, LightClassCounts counts, string name)
 			{
-				Assert.LessOrEqual(clipClasses.Stored, range.length, name);
+				Assert.AreEqual(range.length, counts.Before(LightClasses.Count), name);
 				var indices = _culler.GetIndices(range);
 				for (var i = 0; i < indices.Length; i++)
 				{
-					// The class whose run holds position i (past every stored run: general).
-					var expected = 0;
-					for (var run = clipClasses[0]; expected < SpotLightClipClassJob.General && i >= run; run += clipClasses[expected])
-						expected++;
-					Assert.AreEqual(expected, classes[indices[i]], $"{name}: light {indices[i]} at {i} of {indices.Length} ({clipClasses}).");
+					// The class whose run holds position i; every light is unprofiled.
+					var key = 0;
+					while (counts.Before(key + 1) <= i)
+						key++;
+
+					Assert.AreEqual(0, key % LightClasses.FlagCount, $"{name}: light {indices[i]} counted as profiled.");
+					var expected = key / LightClasses.FlagCount;
+					Assert.AreEqual(expected, classes[indices[i]], $"{name}: light {indices[i]} at {i} of {indices.Length} ({counts}).");
 					seen[expected]++;
 				}
 			}
@@ -498,12 +571,17 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			if (maxLights < MaxLights)
 				Assert.Greater(_culler.Dropped, 0, "The maximum should cut some regions short.");
 
-			// Without the partition: no classes (every light counts as having several boxes).
+			// Without the partition: every light in the default class (without boxes unless told otherwise).
 			_culler.Schedule(_store, camera, _store.StaticSpotLightCount, 0);
 			_culler.Complete(maxLights);
 			Assert.IsFalse(_culler.PartitionedByClipClass);
-			_culler.OutsideDraw(LightTransformMode.Static, 0, out var none);
-			Assert.AreEqual(0, none.Stored);
+			var range = _culler.OutsideDraw(LightTransformMode.Static, 0, out var none);
+			Assert.AreEqual(range.length, none[LightClasses.Key(ClipClasses.NoBoxes, false)]);
+
+			_culler.Schedule(_store, camera, _store.StaticSpotLightCount, 0, defaultClipClass: ClipClasses.General);
+			_culler.Complete(maxLights);
+			range = _culler.OutsideDraw(LightTransformMode.Static, 0, out var general);
+			Assert.AreEqual(range.length, general[LightClasses.Key(ClipClasses.General, false)]);
 		}
 
 		[Test]
@@ -689,6 +767,235 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.Greater(lodJob.Values.Count(b => b == "large0"), 10, "The scene should have large lights.");
 		}
 
+		// ---------- Inside / outside against the real proxy ----------
+
+		/// <summary>
+		/// An outside-pass light is drawn by its proxy's front faces with no near-plane fade, so its proxy must stay clear
+		/// of everything the near plane could cut or the fade could dim: the camera's near rectangle and, with a fade
+		/// distance, the whole slab of the frustum from the near plane to near + fade. Random lights (ranges 0.3 to 6,
+		/// half-angles 1 to 89.9 degrees, any direction) are placed around random cameras and culled with the default
+		/// asset's five LODs and with each of those LODs alone (a coarse shape right at the camera, as with LODs turned
+		/// off); every light the culler puts in the outside pass is then tested against that region with its real proxy:
+		/// the LOD's mesh mapped like the vertex shader maps it. Both jobs run (LOD job, one-LOD fast job).
+		/// <para>Guards the two bugs reported on the inside/outside switch: holes where the near plane cut an outside
+		/// proxy, and the fade popping in at the switch (2026-11-18, 2026-11-20). The existing pass-sorting test places
+		/// four lights by hand. A control run with the culler's padding taken away must find violations, which shows the
+		/// geometric check can fail.</para>
+		/// </summary>
+		[Test]
+		public void Culling_OutsideLights_NeverReachTheNearPlane([Values(false, true)] bool orthographic,
+			[Values(0f, 0.5f)] float fadeDistance)
+		{
+			const int seed = 90210;
+			const int lightsPerRun = 500;
+			var random = new Random(seed);
+			var lods = BuildProxyLods(out var screenSizes, out var shapes);
+			for (var lod = 0; lod < shapes.Length; lod++)
+			{
+				TestContext.WriteLine($"LOD {lod}: cos segment {shapes[lod].CosSegment}, cap angle per widened " +
+				                      $"{shapes[lod].CapAnglePerWidened}, max inflation {shapes[lod].MaxInflation}");
+			}
+
+			// (field of view or orthographic size, aspect, near plane)
+			var cameras = orthographic
+				? new[] { (2f, 16f / 9f, 0.3f), (10f, 0.6f, 0.05f), (5f, 1f, 1f) }
+				: new[] { (60f, 16f / 9f, 0.3f), (30f, 0.6f, 0.05f), (100f, 2.2f, 1f), (75f, 1f, 0.1f) };
+
+			var checkedOutside = 0;
+			var insideCount = 0;
+			var controlViolations = 0;
+			var violations = new List<string>();
+			var violationsPerCase = new SortedDictionary<string, int>();
+
+			foreach (var (size, aspect, near) in cameras)
+			{
+				_camera.orthographic = orthographic;
+				_camera.orthographicSize = size;
+				_camera.fieldOfView = size;
+				_camera.aspect = aspect;
+				_camera.nearClipPlane = near;
+				_camera.farClipPlane = 200f;
+				_camera.transform.SetPositionAndRotation(
+					new Vector3((float)random.NextDouble() * 20f - 10f, (float)random.NextDouble() * 20f - 10f, (float)random.NextDouble() * 20f - 10f),
+					Quaternion.LookRotation(RandomDirection(random), RandomDirection(random)));
+
+				var region = NearRegion(_camera, fadeDistance);
+
+				// -1: every LOD, picked by screen size (the LOD job); else that LOD alone (the fast job).
+				for (var onlyLod = -1; onlyLod < lods.Length; onlyLod++)
+				{
+					var sizes = onlyLod < 0 ? screenSizes : new[] { 0f };
+					var runShapes = onlyLod < 0 ? shapes : new[] { shapes[onlyLod] };
+					var lights = AddLightsAroundTheNearPlane(random, lightsPerRun, runShapes, near + fadeDistance);
+
+					var cullingCamera = SpotLightCullingCamera.Create(_camera.worldToCameraMatrix, _camera.projectionMatrix,
+						_camera.transform.position, orthographic, near, sizes, runShapes, 0f, fadeDistance);
+					CullOnce(cullingCamera, lights.Count);
+					Assert.AreEqual(onlyLod >= 0, _culler.LastUsedFastJob, "Which job ran.");
+					insideCount += StaticInside().Length;
+
+					for (var lod = 0; lod < _culler.LodCount; lod++)
+					{
+						var proxy = lods[onlyLod < 0 ? lod : onlyLod];
+						foreach (var index in StaticOutside(lod))
+						{
+							checkedOutside++;
+							if (ProxyReaches(region, proxy, lights[(int)index]) == false)
+								continue;
+
+							var caseName = onlyLod < 0 ? $"every LOD, drawn with LOD {lod}" : $"LOD {onlyLod} alone";
+							violationsPerCase[caseName] = violationsPerCase.GetValueOrDefault(caseName) + 1;
+							if (violations.Count < 5)
+							{
+								var light = lights[(int)index];
+								violations.Add($"camera (size {size}, aspect {aspect}, near {near}) at {_camera.transform.position}, " +
+								               $"LOD {(onlyLod < 0 ? lod : onlyLod)}{(onlyLod < 0 ? "" : " alone")}: light at {light.Position}, " +
+								               $"direction {light.Rotation * Vector3.forward}, range {light.Range}, cos outer {light.CosOuter}");
+							}
+						}
+					}
+
+					// Control: the same lights sorted without the culler's near padding (perspective: a zero near plane, so
+					// only "the camera point is in the proxy's cone" is left; orthographic: a near plane far behind the
+					// camera, so nothing counts as near). Outside lights of that sorting do reach the real near region.
+					var controlProjection = orthographic
+						? Matrix4x4.Ortho(-size * aspect, size * aspect, -size, size, -1000f, 200f)
+						: _camera.projectionMatrix;
+					var control = SpotLightCullingCamera.Create(_camera.worldToCameraMatrix, controlProjection,
+						_camera.transform.position, orthographic, 0f, sizes, runShapes);
+					CullOnce(control, lights.Count);
+					for (var lod = 0; lod < _culler.LodCount; lod++)
+					{
+						var proxy = lods[onlyLod < 0 ? lod : onlyLod];
+						foreach (var index in StaticOutside(lod))
+							controlViolations += ProxyReaches(region, proxy, lights[(int)index]) ? 1 : 0;
+					}
+
+					_store.ClearSpotLights();
+				}
+			}
+
+			TestContext.WriteLine($"NEAR REGION seed {seed}, orthographic {orthographic}, fade {fadeDistance}: {checkedOutside} outside lights " +
+			                      $"checked, {insideCount} inside; the control sorting (no near padding) had {controlViolations} lights " +
+			                      $"reaching the region");
+			Assert.Greater(checkedOutside, 300, "The scenes should put many lights in the outside pass.");
+			Assert.Greater(insideCount, 300, "The scenes should put many lights in the inside pass.");
+			Assert.Greater(controlViolations, 20, "Without the near padding some outside proxies must reach the near region, or the check sees nothing.");
+			Assert.IsEmpty(violations, $"Seed {seed}: outside-pass proxies reach the near region (" +
+			                           string.Join(", ", violationsPerCase.Select(pair => $"{pair.Key}: {pair.Value}")) +
+			                           $"; first {violations.Count} listed).");
+		}
+
+		/// <summary>
+		/// The same rule for cameras whose frustum isn't centred on the view axis: a physical camera with lens shift, an
+		/// oblique or sheared projection, each eye of a headset. The near rectangle then reaches farther from the camera
+		/// on one side than a centred frustum of the same field of view, and the padding that moves a light to the inside
+		/// pass has to cover that far corner. Random lights around the camera, the default asset's LODs together and each
+		/// alone, with and without a fade distance, checked against the real proxies like
+		/// <see cref="Culling_OutsideLights_NeverReachTheNearPlane"/>.
+		/// <para>Guards holes in a light (and the fade popping in) near the camera on off-centre projections only: the
+		/// near padding is computed from the projection's two scale terms, as if the frustum were centred.</para>
+		/// </summary>
+		[TestCase(-1.2f, 0.7f, -1.1f, 0.8f, 0f, TestName = "Culling_OffCentreProjection_OutsideLightsNeverReachTheNearPlane(headset eye)")]
+		[TestCase(-1.2f, 0.7f, -1.1f, 0.8f, 0.5f, TestName = "Culling_OffCentreProjection_OutsideLightsNeverReachTheNearPlane(headset eye, fade)")]
+		[TestCase(-0.2f, 1.4f, -0.3f, 1f, 0f, TestName = "Culling_OffCentreProjection_OutsideLightsNeverReachTheNearPlane(lens shift)")]
+		[TestCase(-0.2f, 1.4f, -0.3f, 1f, 0.5f, TestName = "Culling_OffCentreProjection_OutsideLightsNeverReachTheNearPlane(lens shift, fade)")]
+		public void Culling_OffCentreProjection_OutsideLightsNeverReachTheNearPlane(float tanLeft, float tanRight, float tanBottom,
+			float tanTop, float fadeDistance)
+		{
+			const int seed = 31337;
+			const int lightsPerRun = 500;
+			const float near = 0.3f;
+			var random = new Random(seed);
+			var lods = BuildProxyLods(out var screenSizes, out var shapes);
+
+			var checkedOutside = 0;
+			var insideCount = 0;
+			var violationCount = 0;
+			var violations = new List<string>();
+			var cornerBeyondPadding = 0f;
+
+			try
+			{
+				_camera.orthographic = false;
+				_camera.nearClipPlane = near;
+				_camera.farClipPlane = 200f;
+				_camera.projectionMatrix = Matrix4x4.Frustum(tanLeft * near, tanRight * near, tanBottom * near, tanTop * near, near, 200f);
+
+				for (var view = 0; view < 3; view++)
+				{
+					_camera.transform.SetPositionAndRotation(
+						new Vector3((float)random.NextDouble() * 20f - 10f, (float)random.NextDouble() * 20f - 10f, (float)random.NextDouble() * 20f - 10f),
+						Quaternion.LookRotation(RandomDirection(random), RandomDirection(random)));
+
+					var region = NearRegion(_camera, fadeDistance);
+
+					// The far corner of the region really is farther than a centred frustum's.
+					var farthestCorner = 0f;
+					foreach (var face in region)
+					foreach (var corner in face)
+						farthestCorner = math.max(farthestCorner, Vector3.Distance(corner, _camera.transform.position));
+
+					// -1: every LOD, picked by screen size (the LOD job); else that LOD alone (the fast job).
+					for (var onlyLod = -1; onlyLod < lods.Length; onlyLod++)
+					{
+						var sizes = onlyLod < 0 ? screenSizes : new[] { 0f };
+						var runShapes = onlyLod < 0 ? shapes : new[] { shapes[onlyLod] };
+						var lights = AddLightsAroundTheNearPlane(random, lightsPerRun, runShapes, farthestCorner);
+
+						var cullingCamera = SpotLightCullingCamera.Create(_camera.worldToCameraMatrix, _camera.projectionMatrix,
+							_camera.transform.position, false, near, sizes, runShapes, 0f, fadeDistance);
+						CullOnce(cullingCamera, lights.Count);
+						insideCount += StaticInside().Length;
+						cornerBeyondPadding = math.max(cornerBeyondPadding, farthestCorner - cullingCamera.NearPadding);
+
+						if (view == 0 && onlyLod < 0)
+						{
+							TestContext.WriteLine($"OFF-CENTRE farthest corner of the near region {farthestCorner:F3} from the camera; the " +
+							                      $"culler's near padding {cullingCamera.NearPadding:F3}");
+						}
+
+						for (var lod = 0; lod < _culler.LodCount; lod++)
+						{
+							var proxy = lods[onlyLod < 0 ? lod : onlyLod];
+							foreach (var index in StaticOutside(lod))
+							{
+								checkedOutside++;
+								if (ProxyReaches(region, proxy, lights[(int)index]) == false)
+									continue;
+
+								violationCount++;
+								if (violations.Count < 3)
+								{
+									var light = lights[(int)index];
+									violations.Add($"camera at {_camera.transform.position}, LOD {(onlyLod < 0 ? lod : onlyLod)}: light at {light.Position}, " +
+									               $"direction {light.Rotation * Vector3.forward}, range {light.Range}, cos outer {light.CosOuter}");
+								}
+							}
+						}
+
+						_store.ClearSpotLights();
+					}
+				}
+			}
+			finally
+			{
+				_camera.ResetProjectionMatrix();
+			}
+
+			TestContext.WriteLine($"OFF-CENTRE seed {seed}, tangents {tanLeft}/{tanRight}/{tanBottom}/{tanTop}, fade {fadeDistance}: " +
+			                      $"{checkedOutside} outside lights checked, {insideCount} inside, {violationCount} reach the near region");
+			Assert.Greater(checkedOutside, 300, "The scenes should put many lights in the outside pass.");
+			Assert.Greater(insideCount, 300, "The scenes should put many lights in the inside pass.");
+			Assert.AreEqual(0, violationCount, $"Seed {seed}: outside-pass proxies reach the near region of an off-centre frustum (first " +
+			                                   $"{violations.Count}: {string.Join("; ", violations)}).");
+
+			// The rule itself, whether or not one of the random lights happened to sit at the far corner: the padding reaches
+			// every point of the region.
+			Assert.LessOrEqual(cornerBeyondPadding, 0f,
+				$"The near region's far corner lies {cornerBeyondPadding} beyond the culler's near padding: a proxy can reach it from the outside pass.");
+		}
+
 		/// <summary>
 		/// CPU time of culling 65536 static lights for one camera (schedule + complete, Burst, all worker threads). Two
 		/// scenes: lights all around the camera (about a sixth visible) and all in front of it; with the built-in LOD set
@@ -737,6 +1044,133 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			                      $"{Percentiles(samples)}");
 		}
 
+		// ---------- Helpers ----------
+
+		/// <summary>
+		/// Static lights of random size, angle and direction, each within reach of the camera: no farther than 1.3 times
+		/// the distance at which its inflated proxy (the largest of <paramref name="shapes"/>) could touch a ball of
+		/// <paramref name="nearReach"/> times 3 around the camera, so a large share sits right at the inside/outside switch.
+		/// </summary>
+		private List<ProxyLight> AddLightsAroundTheNearPlane(Random random, int count, SpotLightProxyShape[] shapes, float nearReach)
+		{
+			var lights = new List<ProxyLight>(count);
+			for (var i = 0; i < count; i++)
+			{
+				var data = SpotLightData.Default;
+				data.Range = (float)(0.3 + random.NextDouble() * 5.7);
+				data.OuterAngleDegrees = (float)(2.0 + random.NextDouble() * 177.8);
+				data.InnerAngleDegrees = data.OuterAngleDegrees * 0.5f;
+				var cosOuter = data.Pack().CosOuter;
+
+				var inflation = 1f;
+				foreach (var shape in shapes)
+				{
+					shape.Evaluate(cosOuter, out _, out var shapeInflation);
+					inflation = math.max(inflation, shapeInflation);
+				}
+
+				var reach = 1.3f * (data.Range * inflation + 3f * nearReach);
+				var position = _camera.transform.position + RandomDirection(random) * (float)(random.NextDouble() * reach);
+				var rotation = Quaternion.LookRotation(RandomDirection(random));
+
+				_store.AddSpotLight(new Placement { Position = position, Rotation = rotation }, data);
+				lights.Add(new ProxyLight(position, rotation, data.Range, cosOuter));
+			}
+
+			return lights;
+		}
+
+		/// <summary>
+		/// Whether the light's proxy (the LOD's mesh, mapped like <c>FulumaSpotProxyVertex</c> maps it) reaches into the
+		/// region: one of the region's faces has a part inside every face plane of the proxy, or the proxy's apex is in
+		/// the region (a proxy that fits inside it). The proxy is treated as the intersection of its face half-spaces,
+		/// each pulled in by 1e-4 of the proxy's size, so touching doesn't count.
+		/// </summary>
+		private bool ProxyReaches(List<Vector3[]> region, ProxyLod proxy, in ProxyLight light)
+		{
+			proxy.Shape.Evaluate(light.CosOuter, out var widened, out var inflation);
+			var size = light.Range * inflation;
+			var margin = 1e-4f * size;
+
+			// Every proxy vertex is within `size` of the apex: far from every region corner means no contact.
+			var apex = light.Position;
+			var nearest = float.MaxValue;
+			foreach (var face in region)
+			foreach (var corner in face)
+				nearest = math.min(nearest, Vector3.Distance(corner, apex));
+
+			// Near rectangle corner to the opposite corner of the farthest rectangle.
+			var regionSpan = Vector3.Distance(region[0][0], region[math.min(1, region.Count - 1)][2]);
+			if (nearest > size + regionSpan)
+				return false;
+
+			_proxyVertices.Clear();
+			foreach (var vertex in proxy.Vertices)
+				_proxyVertices.Add(apex + light.Rotation * (Vector3)SpotLightProxyShape.MapVertex(vertex, light.Range, widened, inflation));
+
+			_proxyPlanes.Clear();
+			for (var i = 0; i < proxy.Indices.Length; i += 3)
+			{
+				var a = _proxyVertices[proxy.Indices[i]];
+				var normal = Vector3.Cross(_proxyVertices[proxy.Indices[i + 1]] - a, _proxyVertices[proxy.Indices[i + 2]] - a);
+				if (normal.sqrMagnitude < 1e-20f)
+					continue;
+
+				normal.Normalize();
+				_proxyPlanes.Add((normal, Vector3.Dot(normal, a) - margin));
+			}
+
+			foreach (var face in region)
+			{
+				if (ClippedPolygonIsLeft(face))
+					return true;
+			}
+
+			if (region.Count == 1)
+				return false;
+
+			// A proxy lying wholly inside the slab touches none of its faces.
+			var viewport = _camera.WorldToViewportPoint(apex);
+			return viewport.x > 0f && viewport.x < 1f && viewport.y > 0f && viewport.y < 1f
+			       && viewport.z > _camera.nearClipPlane && viewport.z < Vector3.Dot(region[1][0] - _camera.transform.position, _camera.transform.forward);
+		}
+
+		/// <summary>
+		/// Clips the polygon by every plane in <see cref="_proxyPlanes"/> (keeping the side below each plane) and returns
+		/// whether anything is left.
+		/// </summary>
+		private bool ClippedPolygonIsLeft(Vector3[] polygon)
+		{
+			var current = _polygonA;
+			var next = _polygonB;
+			current.Clear();
+			current.AddRange(polygon);
+
+			foreach (var (normal, offset) in _proxyPlanes)
+			{
+				next.Clear();
+				for (var i = 0; i < current.Count; i++)
+				{
+					var a = current[i];
+					var b = current[(i + 1) % current.Count];
+					var da = Vector3.Dot(normal, a) - offset;
+					var db = Vector3.Dot(normal, b) - offset;
+
+					if (da <= 0f)
+						next.Add(a);
+
+					if ((da <= 0f) != (db <= 0f))
+						next.Add(a + (b - a) * (da / (da - db)));
+				}
+
+				(current, next) = (next, current);
+				if (current.Count == 0)
+					return false;
+			}
+
+			return true;
+		}
+
 		/// <summary>
 		/// Static lights of random size and direction, all around the camera or all in front of it.
 		/// </summary>
@@ -757,8 +1191,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				_store.AddSpotLight(new Placement { Position = position, Rotation = Quaternion.LookRotation(RandomDirection(random)) }, data);
 			}
 		}
-
-		// ---------- Helpers ----------
 
 		private void Cull(int maxLights = MaxLights)
 		{
@@ -842,5 +1274,34 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 		private string OutsidePerLod()
 			=> string.Join("/", Enumerable.Range(0, _culler.LodCount).Select(lod => _culler.OutsideDraw(LightTransformMode.Static, lod).length));
+
+		/// <summary>
+		/// A test light as the culler and the vertex shader see it.
+		/// </summary>
+		private readonly struct ProxyLight
+		{
+			public readonly Vector3 Position;
+			public readonly Quaternion Rotation;
+			public readonly float Range;
+			public readonly float CosOuter;
+
+			public ProxyLight(Vector3 position, Quaternion rotation, float range, float cosOuter)
+			{
+				Position = position;
+				Rotation = rotation;
+				Range = range;
+				CosOuter = cosOuter;
+			}
+		}
+
+		/// <summary>
+		/// One LOD's proxy mesh in proxy space, with the shape the vertex shader maps it by.
+		/// </summary>
+		private sealed class ProxyLod
+		{
+			public Vector3[] Vertices;
+			public int[] Indices;
+			public SpotLightProxyShape Shape;
+		}
 	}
 }

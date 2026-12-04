@@ -1,0 +1,1377 @@
+diff --git a/Fuluma/Assets/Editor/FulumaProfilingBuild.cs b/Fuluma/Assets/Editor/FulumaProfilingBuild.cs
+index 3a9bcca..3e1d290 100644
+--- a/Fuluma/Assets/Editor/FulumaProfilingBuild.cs
++++ b/Fuluma/Assets/Editor/FulumaProfilingBuild.cs
+@@ -98,6 +98,35 @@ public static class FulumaProfilingBuild
+ 		("upsample", new[] { 0 }), ("lightBufferDepth", new[] { 0 })
+ 	};
+ 
++	/// <summary>
++	/// The Fast spot table build (<see cref="BuildAndroidFastTablePlayer"/>).
++	/// </summary>
++	private static bool _fastTableVariants;
++
++	// What fasttable_matrix.sh draws: spot lights only (the point shader is never drawn: one variant), Fast with and
++	// without the table and Accurate with it (Accurate without the table is excluded), both phases; the rest as the
++	// registry build.
++	private static readonly (string group, int[] keep)[] FastTableSpotVariants =
++	{
++		("depthSource", new[] { 0, 1 }), ("nearPlaneFade", new[] { 1 }), ("clipClass", new[] { 0 }),
++		("wideConePrecision", new[] { 0 }), ("scatteringPhase", new[] { 0, 1 }), ("distanceFalloff", new[] { 0 }),
++		("lampGlare", new[] { 0 }), ("gpuBufferType", new[] { 0 }), ("spotLightQuality", new[] { 0, 1, 2 }),
++		("spotLightLookupTable", new[] { 0, 1 })
++	};
++
++	private static readonly (string group, int[] keep)[] FastTablePointVariants =
++	{
++		("depthSource", new[] { 0 }), ("nearPlaneFade", new[] { 1 }), ("clipClass", new[] { 0 }),
++		("distanceFalloff", new[] { 0 }), ("lampGlare", new[] { 0 }), ("gpuBufferType", new[] { 0 }),
++		("pointLightProfileColor", new[] { 0 }), ("lookupTableAccuracy", new[] { 0 })
++	};
++
++	// Spot variant combinations the Fast table build excludes: Accurate (quality 0) without the table (0).
++	private static readonly (string group, int value)[][] FastTableSpotExclusions =
++	{
++		new[] { ("spotLightQuality", 0), ("spotLightLookupTable", 0) }
++	};
++
+ 	private static readonly (string group, int keep)[] PointLutPointVariants =
+ 	{
+ 		("clipClass", 0), ("distanceFalloff", 0), ("lampGlare", 0), ("gpuBufferType", 0)
+@@ -209,6 +238,31 @@ public static class FulumaProfilingBuild
+ 	[MenuItem("Tools/Fuluma/Profiling/Build Android Player (Vulkan)")]
+ 	public static bool BuildAndroidVulkanPlayer() => BuildAndroidPlayerWithApi(GraphicsDeviceType.Vulkan, AndroidVulkanPlayerPath);
+ 
++	/// <summary>
++	/// <see cref="BuildAndroidVulkanPlayer"/> with Automatic stripping (the variants the renderer's features can draw, what
++	/// a user's build keeps) instead of every variant, at <c>Builds/Profiling/Fuluma_vulkan_auto.apk</c>; its build
++	/// cache cleaned so the stripper runs.
++	/// </summary>
++	public static bool BuildAndroidVulkanAutomaticPlayer()
++	{
++		_automaticStripping = true;
++		try
++		{
++			return BuildAndroidPlayerWithApi(GraphicsDeviceType.Vulkan, "Builds/Profiling/Fuluma_vulkan_auto.apk");
++		}
++		finally
++		{
++			_automaticStripping = false;
++		}
++	}
++
++	public static void BuildAndroidVulkanAutomaticFromCommandLine() => RunFromCommandLine(BuildAndroidVulkanAutomaticPlayer);
++
++	/// <summary>
++	/// <see cref="BuildAndroidVulkanAutomaticPlayer"/>.
++	/// </summary>
++	private static bool _automaticStripping;
++
+ 	/// <summary>
+ 	/// The lookup table registry measurement (<c>Builds/Profiling/registry_matrix.sh</c>): Vulkan only, exactly the variants
+ 	/// it draws (<see cref="RegistrySpotVariants"/>, <see cref="RegistryPointVariants"/>, the light buffer pinned: unused at
+@@ -230,6 +284,26 @@ public static class FulumaProfilingBuild
+ 
+ 	public static void BuildAndroidRegistryFromCommandLine() => RunFromCommandLine(BuildAndroidRegistryPlayer);
+ 
++	/// <summary>
++	/// The Fast spot table measurement (<c>Builds/Profiling/fasttable_matrix.sh</c>): Vulkan only, the variants it draws
++	/// (<see cref="FastTableSpotVariants"/> without <see cref="FastTableSpotExclusions"/>, the point shader and light buffer
++	/// pinned to one variant), at <c>Builds/Profiling/Fuluma_lut.apk</c>.
++	/// </summary>
++	public static bool BuildAndroidFastTablePlayer()
++	{
++		_fastTableVariants = true;
++		try
++		{
++			return BuildAndroidPlayerWithApi(GraphicsDeviceType.Vulkan, AndroidLutPlayerPath);
++		}
++		finally
++		{
++			_fastTableVariants = false;
++		}
++	}
++
++	public static void BuildAndroidFastTableFromCommandLine() => RunFromCommandLine(BuildAndroidFastTablePlayer);
++
+ 	/// <summary>
+ 	/// The point light lookup table showcase: Vulkan only, the variants of <see cref="_pointLutVariants"/>, at
+ 	/// <c>Builds/Profiling/Fuluma_lut.apk</c> (same application id as the other profiling players).
+@@ -332,7 +406,8 @@ public static class FulumaProfilingBuild
+ 			targetGroup = group,
+ 			// A variant selection that differs from the last build's needs the shaders compiled again: an incremental build
+ 			// reuses its cached shader programs without running the stripper.
+-			options = BuildOptions.Development | (_registryVariants ? BuildOptions.CleanBuildCache : BuildOptions.None)
++			options = BuildOptions.Development |
++			          (_registryVariants || _fastTableVariants || _automaticStripping ? BuildOptions.CleanBuildCache : BuildOptions.None)
+ 		};
+ 
+ 		// The stress test switches variant settings at run time: keep every Fuluma shader variant (Custom stripping with
+@@ -346,10 +421,12 @@ public static class FulumaProfilingBuild
+ 		var pointChanged = new System.Collections.Generic.List<(int group, int value)>();
+ 		var lightBufferSchema = Schema("LightBuffer");
+ 		var lightBufferChanged = new System.Collections.Generic.List<(int group, int value)>();
++		var exclusions = new System.Collections.Generic.List<ExcludedCombination>();
+ 		BuildReport report;
+ 		try
+ 		{
+-			stripping.Mode = StrippingMode.Custom;
++			// Automatic: what a user's build keeps for the renderer's features (no denial below applies to it).
++			stripping.Mode = _automaticStripping ? StrippingMode.Automatic : StrippingMode.Custom;
+ 			if (_matrixVariants)
+ 				DenyAllBut(stripping, schema, MatrixVariants, changed);
+ 
+@@ -361,6 +438,23 @@ public static class FulumaProfilingBuild
+ 				AssignPointLightShaders();
+ 			}
+ 
++			if (_fastTableVariants)
++			{
++				DenyAllBut(stripping, schema, FastTableSpotVariants, changed);
++				DenyAllBut(stripping, pointSchema, FastTablePointVariants, pointChanged);
++				DenyAllBut(stripping, lightBufferSchema, RegistryLightBufferVariants, lightBufferChanged);
++				foreach (var combination in FastTableSpotExclusions)
++				{
++					var exclusion = stripping.AddExclusion(schema);
++					foreach (var (groupId, value) in combination)
++						exclusion.SetValue(schema, schema.IndexOf(groupId), value);
++
++					exclusions.Add(exclusion);
++				}
++
++				AssignPointLightShaders();
++			}
++
+ 			if (_pointLutVariants)
+ 			{
+ 				static (string group, int keep)[] Kept((string group, int keep)[] variants)
+@@ -374,6 +468,8 @@ public static class FulumaProfilingBuild
+ 				AssignPointLightShaders();
+ 			}
+ 
++			// Every profiling player references the point light and lookup bake shaders (the renderer asset may predate them).
++			AssignPointLightShaders();
+ 			report = BuildPipeline.BuildPlayer(options);
+ 		}
+ 		finally
+@@ -387,6 +483,9 @@ public static class FulumaProfilingBuild
+ 			foreach (var (deniedGroup, deniedValue) in lightBufferChanged)
+ 				stripping.SetDenied(lightBufferSchema, deniedGroup, deniedValue, false);
+ 
++			foreach (var exclusion in exclusions)
++				stripping.Exclusions.Remove(exclusion);
++
+ 			stripping.Mode = mode;
+ 		}
+ 
+@@ -400,9 +499,37 @@ public static class FulumaProfilingBuild
+ 
+ 		Debug.Log($"[Fuluma] Profiling build at {Path.GetFullPath(path)} " +
+ 		          $"({summary.totalSize / (1024f * 1024f):F1} MB, {summary.totalTime.TotalSeconds:F0} s).");
++		LogShaderSizes(report, path);
+ 		return true;
+ 	}
+ 
++	/// <summary>
++	/// Logs the packed size of every Fuluma shader in the build (the build report's packed assets) and the player file's
++	/// size: what the kept variants cost on disk.
++	/// </summary>
++	private static void LogShaderSizes(BuildReport report, string path)
++	{
++		var text = new System.Text.StringBuilder("[Fuluma] Packed shader sizes:");
++		ulong total = 0;
++		foreach (var packed in report.packedAssets)
++		{
++			foreach (var content in packed.contents)
++			{
++				if (content.sourceAssetPath.Contains("com.saesentsessis.fuluma") == false && content.sourceAssetPath.Contains("Assets/root/") == false)
++					continue;
++
++				if (content.type != typeof(Shader) && content.type != typeof(ComputeShader))
++					continue;
++
++				total += content.packedSize;
++				text.Append($" {Path.GetFileNameWithoutExtension(content.sourceAssetPath)} {content.packedSize / 1024f:F0} KB;");
++			}
++		}
++
++		var playerSize = File.Exists(path) ? new FileInfo(path).Length : 0;
++		Debug.Log($"{text} total {total / 1024f:F0} KB; player file {playerSize / (1024f * 1024f):F2} MB");
++	}
++
+ 	public static void BuildAndroidFromCommandLine() => RunFromCommandLine(BuildAndroidPlayer);
+ 
+ 	public static void BuildAndroidGlesFromCommandLine() => RunFromCommandLine(BuildAndroidGlesPlayer);
+diff --git a/Fuluma/Assets/Editor/SpotLightShaderDump.cs b/Fuluma/Assets/Editor/SpotLightShaderDump.cs
+index 87c3abf..907973c 100644
+--- a/Fuluma/Assets/Editor/SpotLightShaderDump.cs
++++ b/Fuluma/Assets/Editor/SpotLightShaderDump.cs
+@@ -52,7 +52,19 @@ namespace Saesentsessis.Fuluma.Editor.Tools
+ 			new[] { "_FULUMA_PHASE_HG" },
+ 			new[] { "_FULUMA_FALLOFF_UNITY" },
+ 			new[] { "_FULUMA_POINT_LAMP" },
+-			new[] { "_FULUMA_PHASE_HG", "_FULUMA_FALLOFF_UNITY", "_FULUMA_POINT_LAMP" }
++			new[] { "_FULUMA_PHASE_HG", "_FULUMA_FALLOFF_UNITY", "_FULUMA_POINT_LAMP" },
++			// The inner cone from the lookup table, Accurate and Fast, with and without the phase and a clip box.
++			new[] { "_FULUMA_SPOT_INNER_TABLE" },
++			new[] { "_FULUMA_SPOT_INNER_TABLE", "_FULUMA_PHASE_HG" },
++			new[] { "_FULUMA_ONE_SAMPLE" },
++			new[] { "_FULUMA_ONE_SAMPLE", "_FULUMA_PHASE_HG" },
++			new[] { "_FULUMA_ONE_SAMPLE", "_FULUMA_CLIP_BOX_SINGLE" },
++			new[] { "_FULUMA_ONE_SAMPLE", "_FULUMA_SPOT_INNER_TABLE" },
++			new[] { "_FULUMA_ONE_SAMPLE", "_FULUMA_SPOT_INNER_TABLE", "_FULUMA_PHASE_HG" },
++			new[] { "_FULUMA_ONE_SAMPLE", "_FULUMA_SPOT_INNER_TABLE", "_FULUMA_CLIP_BOX_SINGLE" },
++			new[] { "_FULUMA_BALANCED", "_FULUMA_SPOT_INNER_TABLE" },
++			new[] { "_FULUMA_BALANCED", "_FULUMA_SPOT_INNER_TABLE", "_FULUMA_PHASE_HG" },
++			new[] { "_FULUMA_BALANCED", "_FULUMA_SPOT_INNER_TABLE", "_FULUMA_CLIP_BOX_SINGLE" }
+ 		};
+ 
+ 		// The point light shader's variants (every one reads the chord table): depth sources, near fade, falloff and lamp,
+diff --git a/Fuluma/Assets/Profiling/SpotLightStressTest.cs b/Fuluma/Assets/Profiling/SpotLightStressTest.cs
+index 66eb83e..faf951f 100644
+--- a/Fuluma/Assets/Profiling/SpotLightStressTest.cs
++++ b/Fuluma/Assets/Profiling/SpotLightStressTest.cs
+@@ -271,6 +271,12 @@ namespace Saesentsessis.Fuluma.Tests
+ 		/// </summary>
+ 		public const string FastFromLodArgument = "-fulumaFastFromLod";
+ 
++		/// <summary>
++		/// Like <see cref="FastFromLodArgument"/> with <see cref="LightQuality.Balanced"/> (which draws as Fast while the
++		/// feature's Spot Light Lookup Table is off); ignored when <see cref="FastFromLodArgument"/> is given.
++		/// </summary>
++		public const string BalancedFromLodArgument = "-fulumaBalancedFromLod";
++
+ 		/// <summary>
+ 		/// Player command-line switch followed by a count: also spawn that many static point lights in the box (ranges from
+ 		/// <see cref="radiusRange"/>, random hues). They never move. <see cref="LightCountArgument"/> 0 leaves only them.
+@@ -479,7 +485,10 @@ namespace Saesentsessis.Fuluma.Tests
+ 				_feature.RenderPassEvent = renderPassEvent;
+ 
+ 			if (TryGetArgumentValue(arguments, FastFromLodArgument, out var fastText) && int.TryParse(fastText, out var fastFromLod))
+-				UseFastFromLod(fastFromLod);
++				UseQualityFromLod(fastFromLod, LightQuality.Fast);
++			else if (TryGetArgumentValue(arguments, BalancedFromLodArgument, out var balancedText) &&
++			         int.TryParse(balancedText, out var balancedFromLod))
++				UseQualityFromLod(balancedFromLod, LightQuality.Balanced);
+ 
+ 			ApplyPointLightArguments(arguments);
+ 		}
+@@ -558,7 +567,7 @@ namespace Saesentsessis.Fuluma.Tests
+ 		private void UsePointFastFromLod(int firstFastLod)
+ 		{
+ 			string Lod(int index, float screenSize, int resolution) =>
+-				$"{{\"screenSize\":{screenSize.ToString(System.Globalization.CultureInfo.InvariantCulture)},\"quality\":{(index >= firstFastLod ? 1 : 0)},\"mesh\":0,\"resolution\":{resolution},\"mapping\":0,\"bandResolutions\":[]}}";
++				$"{{\"screenSize\":{screenSize.ToString(System.Globalization.CultureInfo.InvariantCulture)},\"quality\":{(index >= firstFastLod ? (int)LightQuality.Fast : 0)},\"mesh\":0,\"resolution\":{resolution},\"mapping\":0,\"bandResolutions\":[]}}";
+ 
+ 			_pointQualityDescriptor = ScriptableObject.CreateInstance<PointLightProxyArrayDescriptor>();
+ 			JsonUtility.FromJsonOverwrite($"{{\"lods\":[{Lod(0, 0.25f, 3)},{Lod(1, 0.08f, 2)},{Lod(2, 0f, 1)}]}}", _pointQualityDescriptor);
+@@ -577,10 +586,10 @@ namespace Saesentsessis.Fuluma.Tests
+ 		/// The built-in LODs (SpotLightProxyArrayData.CreateDefault), Fast from <paramref name="firstFastLod"/> on. The
+ 		/// descriptor's LOD list is private: filled through its serialized form.
+ 		/// </summary>
+-		private void UseFastFromLod(int firstFastLod)
++		private void UseQualityFromLod(int firstLod, LightQuality quality)
+ 		{
+ 			string Lod(int index, float screenSize, string bands) =>
+-				$"{{\"bandResolutions\":[{bands}],\"screenSize\":{screenSize.ToString(System.Globalization.CultureInfo.InvariantCulture)},\"quality\":{(index >= firstFastLod ? 1 : 0)}}}";
++				$"{{\"bandResolutions\":[{bands}],\"screenSize\":{screenSize.ToString(System.Globalization.CultureInfo.InvariantCulture)},\"quality\":{(index >= firstLod ? (int)quality : 0)}}}";
+ 
+ 			_qualityDescriptor = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();
+ 			JsonUtility.FromJsonOverwrite($"{{\"lods\":[{Lod(0, 0.25f, "16,12,9,7,4")},{Lod(1, 0.08f, "12,9,7,4")},{Lod(2, 0f, "10,7,4")}]}}",
+@@ -1329,6 +1338,22 @@ namespace Saesentsessis.Fuluma.Tests
+ 					$"lookup table {feature.LookupTableRows}x{2 * feature.LookupTableRows}, {feature.LookupTableAccuracy}, baked by {baking} (requested {feature.LookupTableBaking})");
+ 			}
+ 
++			/// <summary>
++			/// Native memory of the Fuluma shaders in this player (<see cref="UnityEngine.Profiling.Profiler.GetRuntimeMemorySizeLong"/>:
++			/// a development player's view of each shader object, its variants' data included), in KB.
++			/// </summary>
++			private static void AppendShaderMemory(StringBuilder text, FulumaRenderFeature feature)
++			{
++				static long Size(Object asset) => asset != null ? UnityEngine.Profiling.Profiler.GetRuntimeMemorySizeLong(asset) : 0;
++
++				var spot = Size(feature.SpotLightShader);
++				var point = Size(feature.PointLightShader);
++				var lightBuffer = Size(feature.LightBufferShader);
++				var bakes = Size(feature.LookupTableRasterShader) + Size(feature.LookupTableComputeShader);
++				text.AppendFormat("Fuluma shader memory: spot {0:N0} KB, point {1:N0} KB, light buffer {2:N0} KB, bakes {3:N0} KB, total {4:N0} KB\n",
++					spot / 1024, point / 1024, lightBuffer / 1024, bakes / 1024, (spot + point + lightBuffer + bakes) / 1024);
++			}
++
+ 			private string Format(int lightCount, bool dynamic, FulumaRenderFeature feature)
+ 			{
+ 				var text = _builder.Clear();
+@@ -1356,6 +1381,8 @@ namespace Saesentsessis.Fuluma.Tests
+ 						feature.UseWideConePrecision ? "on" : "off");
+ 				if (feature != null && feature.Store != null && feature.Store.PointLightCount > 0)
+ 					AppendPointLights(text, feature);
++				if (feature != null)
++					AppendShaderMemory(text, feature);
+ 				text.AppendFormat("Frame {0:F2} ms ({1:F0} fps), averages per frame\n\n", frameMs, frameMs > 0 ? 1000.0 / frameMs : 0);
+ 
+ 				text.Append("Data preparation\n");
+diff --git a/Fuluma/Assets/root/Editor/Scripts/Build/FulumaShaderKeywords.cs b/Fuluma/Assets/root/Editor/Scripts/Build/FulumaShaderKeywords.cs
+index f6f9d4d..0d03d71 100644
+--- a/Fuluma/Assets/root/Editor/Scripts/Build/FulumaShaderKeywords.cs
++++ b/Fuluma/Assets/root/Editor/Scripts/Build/FulumaShaderKeywords.cs
+@@ -100,19 +100,21 @@ namespace Saesentsessis.Fuluma.Editor.Build
+ 		});
+ 
+ 		public const int QualityAccurate = 0;
+-		public const int QualityFast = 1;
++		public const int QualityBalanced = 1;
++		public const int QualityFast = 2;
+ 
+ 		/// <summary>
+-		/// The shading quality of a proxy LOD (<c>SpotLightProxyDescriptor.Quality</c>).
++		/// The shading quality of a proxy LOD (<c>SpotLightProxyDescriptor.Quality</c>), in <c>LightQuality</c>'s order.
+ 		/// </summary>
+ 		public static readonly KeywordGroup SpotLightQuality = new("spotLightQuality", "Spot Light Quality", new[]
+ 		{
+ 			KeywordValue.None("Accurate"),
++			KeywordValue.Of("_FULUMA_BALANCED", "Balanced"),
+ 			KeywordValue.Of("_FULUMA_ONE_SAMPLE", "Fast")
+ 		});
+ 
+ 		/// <summary>
+-		/// Prototype: the spot lights' inner cone from the chord table (<c>FulumaRenderFeature.UseSpotLightLookupTable</c>).
++		/// The spot lights' inner cone from the shared lookup table (<c>FulumaRenderFeature.UseSpotLightLookupTable</c>).
+ 		/// </summary>
+ 		public static readonly KeywordGroup SpotLightLookupTable = new("spotLightLookupTable", "Spot Light Lookup Table", new[]
+ 		{
+diff --git a/Fuluma/Assets/root/Editor/Scripts/Build/FulumaShaderStrippingSource.cs b/Fuluma/Assets/root/Editor/Scripts/Build/FulumaShaderStrippingSource.cs
+index 2b6aa19..319c84b 100644
+--- a/Fuluma/Assets/root/Editor/Scripts/Build/FulumaShaderStrippingSource.cs
++++ b/Fuluma/Assets/root/Editor/Scripts/Build/FulumaShaderStrippingSource.cs
+@@ -106,29 +106,45 @@ namespace Saesentsessis.Fuluma.Editor.Build
+ 		}
+ 
+ 		/// <summary>
+-		/// The <see cref="FulumaShaderKeywords.SpotLightQuality"/> values <paramref name="feature"/> can draw with: Accurate
+-		/// always (the built-in LODs, which an invalid descriptor falls back to at runtime, are all Accurate), and Fast when
+-		/// one of the LODs it draws uses it: its descriptor's first <see cref="SpotLightProxyArrayDescriptor.MaxLodCount"/>,
+-		/// only LOD 0 without LODs.
++		/// The <see cref="FulumaShaderKeywords.SpotLightQuality"/> values <paramref name="feature"/> can draw with: without a
++		/// descriptor the built-in LODs' (Accurate, Balanced, Fast; only LOD 0's without LODs), else Accurate (what an
++		/// invalid descriptor's LOD 0 falls back to at runtime, an error logged in the Editor) and those of the LODs it draws
++		/// (its first <see cref="SpotLightProxyArrayDescriptor.MaxLodCount"/>, only LOD 0 without LODs). Balanced counts as
++		/// Fast while the feature's Spot Light Lookup Table is off: those LODs draw as Fast.
+ 		/// </summary>
+ 		internal static ulong Qualities(FulumaRenderFeature feature)
+ 		{
++			var values = Quality(feature, LightQuality.Accurate);
+ 			var descriptor = feature.SpotLightDescriptor;
+-			if (descriptor == null || descriptor.LodCount == 0)
+-				return 1UL << FulumaShaderKeywords.QualityAccurate;
++			if (descriptor == null)
++			{
++				if (feature.UseSpotLightLods)
++					values |= Quality(feature, LightQuality.Balanced) | Quality(feature, LightQuality.Fast);
++
++				return values;
++			}
+ 
+ 			var lods = descriptor.Lods;
+ 			var count = feature.UseSpotLightLods ? System.Math.Min(lods.Length, SpotLightProxyArrayDescriptor.MaxLodCount) : 1;
+-			var values = 1UL << FulumaShaderKeywords.QualityAccurate;
+ 			for (var i = 0; i < count; i++)
+ 			{
+-				if (lods[i] != null && lods[i].Quality == LightQuality.Fast)
+-					values |= 1UL << FulumaShaderKeywords.QualityFast;
++				if (lods[i] != null)
++					values |= Quality(feature, lods[i].Quality);
+ 			}
+ 
+ 			return values;
+ 		}
+ 
++		/// <summary>
++		/// The quality bit a LOD of <paramref name="quality"/> draws with.
++		/// </summary>
++		private static ulong Quality(FulumaRenderFeature feature, LightQuality quality) => quality switch
++		{
++			LightQuality.Balanced when feature.UseSpotLightLookupTable => 1UL << FulumaShaderKeywords.QualityBalanced,
++			LightQuality.Balanced or LightQuality.Fast => 1UL << FulumaShaderKeywords.QualityFast,
++			_ => 1UL << FulumaShaderKeywords.QualityAccurate
++		};
++
+ 		/// <summary>
+ 		/// The GPU buffer type variants <paramref name="feature"/>'s setting can pick on some device of
+ 		/// <paramref name="context"/>'s graphics APIs
+diff --git a/Fuluma/Assets/root/Runtime/Rendering/Proxy/LightQuality.cs b/Fuluma/Assets/root/Runtime/Rendering/Proxy/LightQuality.cs
+index 48c124c..d344c6d 100644
+--- a/Fuluma/Assets/root/Runtime/Rendering/Proxy/LightQuality.cs
++++ b/Fuluma/Assets/root/Runtime/Rendering/Proxy/LightQuality.cs
+@@ -14,11 +14,19 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
+ 		/// </summary>
+ 		Accurate = 0,
+ 
++		/// <summary>
++		/// Spot lights: the inner cone from the lookup table exactly and the penumbra estimated, on <see cref="Fast"/>'s
++		/// leaner ray: close to <see cref="Accurate"/> (a few percent off; ~1% from inside the cone or toward the lamp) at
++		/// about three quarters of its pixel cost, 1.5 times Fast's. Needs the render feature's Spot Light Lookup Table;
++		/// without it Balanced LODs draw as <see cref="Fast"/>.
++		/// </summary>
++		Balanced = 1,
++
+ 		/// <summary>
+ 		/// One sample per ray (per clip box piece), with the falloff averaged in closed form: about half the pixel cost of
+ 		/// <see cref="Accurate"/>. For a spot light, a few percent off from outside its cone and dimmer from inside it
+ 		/// (up to ~40% where the beam is long).
+ 		/// </summary>
+-		Fast = 1
++		Fast = 2
+ 	}
+ }
+diff --git a/Fuluma/Assets/root/Runtime/Rendering/Proxy/PointLightProxyMeshBuilder.cs b/Fuluma/Assets/root/Runtime/Rendering/Proxy/PointLightProxyMeshBuilder.cs
+index 41a0534..fbce304 100644
+--- a/Fuluma/Assets/root/Runtime/Rendering/Proxy/PointLightProxyMeshBuilder.cs
++++ b/Fuluma/Assets/root/Runtime/Rendering/Proxy/PointLightProxyMeshBuilder.cs
+@@ -78,7 +78,7 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
+ 			for (var lod = 0; lod < count; lod++)
+ 			{
+ 				var entry = data[lod];
+-				qualities[lod] = entry.Quality == LightQuality.Fast ? LightQuality.Fast : LightQuality.Accurate;
++				qualities[lod] = entry.Quality is LightQuality.Balanced or LightQuality.Fast ? entry.Quality : LightQuality.Accurate;
+ 
+ 				// Non-increasing, so culling can count the thresholds a light falls below.
+ 				screenSizes[lod] = math.max(0f, entry.ScreenSize);
+diff --git a/Fuluma/Assets/root/Runtime/Rendering/Proxy/SpotLightProxyArrayData.cs b/Fuluma/Assets/root/Runtime/Rendering/Proxy/SpotLightProxyArrayData.cs
+index 2a950f1..667cefb 100644
+--- a/Fuluma/Assets/root/Runtime/Rendering/Proxy/SpotLightProxyArrayData.cs
++++ b/Fuluma/Assets/root/Runtime/Rendering/Proxy/SpotLightProxyArrayData.cs
+@@ -16,8 +16,8 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
+ 	internal struct SpotLightProxyArrayData : IDisposable
+ 	{
+ 		/// <summary>
+-		/// Creates the built-in LOD set used when no <see cref="SpotLightProxyArrayDescriptor"/> is assigned (every LOD
+-		/// <see cref="LightQuality.Accurate"/>).
++		/// Creates the built-in LOD set used when no <see cref="SpotLightProxyArrayDescriptor"/> is assigned: LOD 0
++		/// <see cref="LightQuality.Accurate"/>, LOD 1 <see cref="LightQuality.Balanced"/>, LOD 2 <see cref="LightQuality.Fast"/>.
+ 		/// </summary>
+ 		/// <param name="allocator">Allocator of the result's arrays; the caller disposes the result.</param>
+ 		public static SpotLightProxyArrayData CreateDefault(Allocator allocator)
+@@ -29,7 +29,10 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
+ 			var resolutions = new NativeArray<int>(lod0.Length + lod1.Length + lod2.Length, allocator, NativeArrayOptions.UninitializedMemory);
+ 			var lodRanges = new NativeArray<BufferRange>(3, allocator, NativeArrayOptions.UninitializedMemory);
+ 			var screenSizes = new NativeArray<float>(3, allocator, NativeArrayOptions.UninitializedMemory);
+-			var qualities = new NativeArray<LightQuality>(3, allocator); // all Accurate (0)
++			var qualities = new NativeArray<LightQuality>(3, allocator, NativeArrayOptions.UninitializedMemory);
++			qualities[0] = LightQuality.Accurate;
++			qualities[1] = LightQuality.Balanced;
++			qualities[2] = LightQuality.Fast;
+ 
+ 			var offset = 0;
+ 			Append(lod0, 0, 0.25f);
+@@ -112,7 +115,7 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
+ 		/// <see cref="LightQuality.Accurate"/>.
+ 		/// </summary>
+ 		public readonly LightQuality GetQuality(int index) =>
+-			_qualities[index] == LightQuality.Fast ? LightQuality.Fast : LightQuality.Accurate;
++			_qualities[index] is LightQuality.Balanced or LightQuality.Fast ? _qualities[index] : LightQuality.Accurate;
+ 
+ 		/// <summary>
+ 		/// LOD <paramref name="index"/> (0 = finest), as a read-only view valid until <see cref="Dispose"/>.
+diff --git a/Fuluma/Assets/root/Runtime/Rendering/Proxy/SpotLightProxyArrayDescriptor.cs b/Fuluma/Assets/root/Runtime/Rendering/Proxy/SpotLightProxyArrayDescriptor.cs
+index 0495932..384405d 100644
+--- a/Fuluma/Assets/root/Runtime/Rendering/Proxy/SpotLightProxyArrayDescriptor.cs
++++ b/Fuluma/Assets/root/Runtime/Rendering/Proxy/SpotLightProxyArrayDescriptor.cs
+@@ -26,11 +26,11 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
+ 		[Tooltip("Proxy LODs, finest first, with non-increasing screen sizes. A light uses the first LOD whose screen size it reaches; the last LOD takes every smaller light. At most 8 LODs are used.")]
+ 		[SerializeField] private SpotLightProxyDescriptor[] lods =
+ 		{
+-			new(0.3f, 16, 12, 9, 7, 4),
+-			new(0.15f, 12, 9, 7, 4),
+-			new(0.06f, 10, 7, 4),
+-			new(0.02f, 6, 4),
+-			new(0f, 3)
++			new(0.3f, LightQuality.Accurate, 16, 12, 9, 7, 4),
++			new(0.15f, LightQuality.Balanced, 12, 9, 7, 4),
++			new(0.06f, LightQuality.Fast, 10, 7, 4),
++			new(0.02f, LightQuality.Fast, 6, 4),
++			new(0f, LightQuality.Fast, 3)
+ 		};
+ 
+ 		/// <summary>
+diff --git a/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaSpotLightRenderPass.cs b/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaSpotLightRenderPass.cs
+index 416d1b9..68b1723 100644
+--- a/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaSpotLightRenderPass.cs
++++ b/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaSpotLightRenderPass.cs
+@@ -121,6 +121,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 		private const string FalloffUnityKeywordName = "_FULUMA_FALLOFF_UNITY";
+ 		private const string PointLampKeywordName = "_FULUMA_POINT_LAMP";
+ 		private const string OneSampleKeywordName = "_FULUMA_ONE_SAMPLE";
++		private const string BalancedKeywordName = "_FULUMA_BALANCED";
+ 		private const string InnerTableKeywordName = "_FULUMA_SPOT_INNER_TABLE";
+ 
+ 		/// <summary>
+@@ -132,7 +133,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 		/// <summary>
+ 		/// Shading qualities (<see cref="LightQuality"/>): each has its own material per pool and clip class.
+ 		/// </summary>
+-		private const int QualityCount = 2;
++		private const int QualityCount = 3;
+ 
+ 		/// <summary>
+ 		/// Materials per pool and resolution: one per quality and clip class (<see cref="MaterialIndex"/>).
+@@ -451,7 +452,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 		private LocalKeyword _clipBoxExcludeKeyword;
+ 
+ 		/// <summary>
+-		/// The materials each pool draws with, by quality (<see cref="LightQuality"/>; Fast adds
++		/// The materials each pool draws with, by quality (<see cref="LightQuality"/>; Balanced adds <c>_FULUMA_BALANCED</c>, Fast
+ 		/// <c>_FULUMA_ONE_SAMPLE</c>) and then clip class (<see cref="ClipClassJob"/>): no boxes, one box
+ 		/// (<c>_FULUMA_CLIP_BOX_SINGLE</c>), keep minus subtract (<c>_FULUMA_CLIP_BOX_PAIR</c>), two keeps
+ 		/// (<c>_FULUMA_CLIP_BOX_UNION</c>), two subtracts (<c>_FULUMA_CLIP_BOX_EXCLUDE</c>), the rest
+@@ -498,6 +499,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 		private LocalKeyword _falloffUnityKeyword;
+ 		private LocalKeyword _pointLampKeyword;
+ 		private LocalKeyword _oneSampleKeyword;
++		private LocalKeyword _balancedKeyword;
+ 		private LocalKeyword _innerTableKeyword;
+ 
+ 		/// <summary>
+@@ -561,9 +563,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 		private SpotLightProxyShape[] _lodProxyShapes;
+ 
+ 		/// <summary>
+-		/// Each LOD's shading quality (the inside pass uses LOD0's), and a bit per quality any LOD uses.
++		/// Each LOD's shading quality as drawn (the inside pass uses LOD0's; Balanced draws as Fast while the inner cone table
++		/// is off, <see cref="UpdateLodQualities"/>), the descriptor's, and a bit per quality any LOD draws with.
+ 		/// </summary>
+ 		private LightQuality[] _lodQualities;
++		private LightQuality[] _descriptorQualities;
+ 		private int _qualityMask;
+ 
+ 		private SpotLightCuller _culler;
+@@ -896,11 +900,18 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 		public void SetInnerTable(bool enabled, in LookupTableSettings settings)
+ 		{
+ 			var key = new LookupTableKey(LookupTableKind.PointChord, settings.Rows, PointLightLookupAccuracy.SqrtChordColumns);
++			var enabledChanged = enabled != _innerTableEnabled;
+ 			_innerTableEnabled = enabled;
+ 			_innerTableSettings = settings;
+ 			if (IsCreated == false)
+ 				return;
+ 
++			if (enabledChanged && _lodQualities != null)
++			{
++				UpdateLodQualities();
++				_holderVersion++;
++			}
++
+ 			// Called on every scattering change: a pending table for the same rows stays pending (and settled).
+ 			if (enabled && _nextInnerTable != null && _nextInnerTable.Key.Equals(key))
+ 				return;
+@@ -930,6 +941,21 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 			_holderVersion++;
+ 		}
+ 
++		/// <summary>
++		/// The qualities the LODs draw with: the descriptor's, Balanced as Fast while the inner cone table is off (Balanced
++		/// reads it); and the mask of those in use.
++		/// </summary>
++		private void UpdateLodQualities()
++		{
++			_qualityMask = 0;
++			for (var lod = 0; lod < _lodQualities.Length; lod++)
++			{
++				var quality = _descriptorQualities[lod];
++				_lodQualities[lod] = quality == LightQuality.Balanced && _innerTableEnabled == false ? LightQuality.Fast : quality;
++				_qualityMask |= 1 << (int)_lodQualities[lod];
++			}
++		}
++
+ 		private void ReleaseNextInnerTable()
+ 		{
+ 			LookupTableRegistry.Release(_nextInnerTable);
+@@ -1254,10 +1280,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 			}
+ 
+ 			_lodProxyShapes = lods.Shapes;
+-			_lodQualities = lods.Qualities;
+-			_qualityMask = 0;
+-			foreach (var quality in _lodQualities)
+-				_qualityMask |= 1 << (int)quality;
++			_descriptorQualities = lods.Qualities;
++			_lodQualities = new LightQuality[lods.Count];
++			UpdateLodQualities();
+ 
+ 			_material = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
+ 
+@@ -1278,6 +1303,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 			_falloffUnityKeyword = new LocalKeyword(shader, FalloffUnityKeywordName);
+ 			_pointLampKeyword = new LocalKeyword(shader, PointLampKeywordName);
+ 			_oneSampleKeyword = new LocalKeyword(shader, OneSampleKeywordName);
++			_balancedKeyword = new LocalKeyword(shader, BalancedKeywordName);
+ 			_innerTableKeyword = new LocalKeyword(shader, InnerTableKeywordName);
+ 			SetBufferTypeKeyword(_material);
+ 		}
+@@ -1439,6 +1465,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 			syncedVersions[index] = _holderVersion;
+ 			material.CopyPropertiesFromMaterial(holder);
+ 			material.SetKeyword(_oneSampleKeyword, quality == LightQuality.Fast);
++			material.SetKeyword(_balancedKeyword, quality == LightQuality.Balanced);
+ 			material.SetKeyword(_clipBoxSingleKeyword, clipClass == ClipClassJob.OneBox);
+ 			material.SetKeyword(_clipBoxPairKeyword, clipClass == ClipClassJob.KeepMinusSubtract);
+ 			material.SetKeyword(_clipBoxUnionKeyword, clipClass == ClipClassJob.TwoKeeps);
+diff --git a/Fuluma/Assets/root/Shaders/Analytical/SpotLight/FulumaSpotLight.shader b/Fuluma/Assets/root/Shaders/Analytical/SpotLight/FulumaSpotLight.shader
+index ed65eb4..a298cee 100644
+--- a/Fuluma/Assets/root/Shaders/Analytical/SpotLight/FulumaSpotLight.shader
++++ b/Fuluma/Assets/root/Shaders/Analytical/SpotLight/FulumaSpotLight.shader
+@@ -6,7 +6,8 @@
+ //   FulumaSpotLightInput.hlsl        GPU data layouts, material constants, scene depth access
+ //   FulumaSpotLightStorage.hlsl      where a drawn light's data and clip boxes come from, per GPU buffer type
+ //   FulumaSpotLightScattering.hlsl   in-scattering: inverse-square falloff, Gauss-Legendre quadrature per segment, or
+-//                                    one sample per ray (_FULUMA_ONE_SAMPLE, LightQuality.Fast)
++//                                    one sample per ray (_FULUMA_ONE_SAMPLE, LightQuality.Fast), or Fast's ray split at
++//                                    the inner cone with the table (_FULUMA_BALANCED, LightQuality.Balanced)
+ //   FulumaSpotLightForwardPass.hlsl  vertex/fragment programs
+ //   ../ShaderLibrary/Intersections.hlsl  ray vs. sphere-capped cone (shared by analytical lights)
+ //   ../ShaderLibrary/ClipBoxes.hlsl      clip box intervals along the ray (clip box variants only)
+@@ -91,8 +92,9 @@ Shader "Hidden/Fuluma/Analytical/SpotLight"
+             #pragma multi_compile_local_fragment _ _FULUMA_FALLOFF_UNITY
+             #pragma multi_compile_local_fragment _ _FULUMA_POINT_LAMP
+ 
+-            // Shading quality of the drawn LOD (SpotLightProxyDescriptor.Quality): Fast = one sample per ray.
+-            #pragma multi_compile_local _ _FULUMA_ONE_SAMPLE
++            // Shading quality of the drawn LOD (SpotLightProxyDescriptor.Quality, in LightQuality order): Accurate, Balanced
++            // (the inner cone from the table, needs Spot Light Lookup Table), Fast = one sample per ray.
++            #pragma multi_compile_local _ _FULUMA_BALANCED _FULUMA_ONE_SAMPLE
+ 
+             // Feature setting Spot Light Lookup Table: Accurate integrates the inner cone's segment from the shared chord
+             // lookup table (two fetches) instead of its quadrature.
+@@ -147,8 +149,9 @@ Shader "Hidden/Fuluma/Analytical/SpotLight"
+             #pragma multi_compile_local_fragment _ _FULUMA_FALLOFF_UNITY
+             #pragma multi_compile_local_fragment _ _FULUMA_POINT_LAMP
+ 
+-            // Shading quality of the drawn LOD (SpotLightProxyDescriptor.Quality): Fast = one sample per ray.
+-            #pragma multi_compile_local _ _FULUMA_ONE_SAMPLE
++            // Shading quality of the drawn LOD (SpotLightProxyDescriptor.Quality, in LightQuality order): Accurate, Balanced
++            // (the inner cone from the table, needs Spot Light Lookup Table), Fast = one sample per ray.
++            #pragma multi_compile_local _ _FULUMA_BALANCED _FULUMA_ONE_SAMPLE
+ 
+             // Feature setting Spot Light Lookup Table: Accurate integrates the inner cone's segment from the shared chord
+             // lookup table (two fetches) instead of its quadrature.
+diff --git a/Fuluma/Assets/root/Shaders/Analytical/SpotLight/FulumaSpotLightForwardPass.hlsl b/Fuluma/Assets/root/Shaders/Analytical/SpotLight/FulumaSpotLightForwardPass.hlsl
+index 82a9d9c..aa0168f 100644
+--- a/Fuluma/Assets/root/Shaders/Analytical/SpotLight/FulumaSpotLightForwardPass.hlsl
++++ b/Fuluma/Assets/root/Shaders/Analytical/SpotLight/FulumaSpotLightForwardPass.hlsl
+@@ -129,7 +129,7 @@ Varyings FulumaSpotLightVertex(Attributes input)
+     output.lightToCameraRange = float4(lightToCamera, light.range);
+     output.lightDirectionCosOuter = float4(light.direction, light.cosOuter);
+     output.lightRadianceAngleScale = float4(light.radiance, light.angleScale);
+-#if defined(_FULUMA_ONE_SAMPLE)
++#if defined(FULUMA_ONE_SAMPLE_PATH)
+     // No inner cone: the camera's terms of a perspective ray instead (FulumaSpotLightGlowOneSample).
+     output.lightCosInnerCameraInside = float3(cameraRay.rayToConeAxialDot,
+         FulumaIsInsideCappedCone(cameraRay, light.range, light.cosOuter) ? 1.0 : 0.0,
+@@ -206,7 +206,7 @@ float FulumaNearFade(Varyings input)
+ #endif
+ }
+ 
+-#if defined(_FULUMA_ONE_SAMPLE)
++#if defined(FULUMA_ONE_SAMPLE_PATH)
+ // LightQuality.Fast: the ray's ends from the outer cone's roots and the range sphere without the capped-cone
+ // intersection's validity tests, then one sample per piece (FulumaSpotOneSample). Perspective per-light terms come from
+ // the vertex stage. docs/dev/CheapSpotLight.md ("LEAN").
+@@ -311,12 +311,25 @@ half4 FulumaSpotLightGlowOneSample(Varyings input)
+ 
+     FulumaSpotRay ray = FulumaMakeSpotRay(rayToLight, rayDirection, coneRay);
+ 
++    // The inner cone only for Balanced: the ray's origin is the camera's (perspective, the vertex stage's
++    // terms) or this pixel's (orthographic), so the inside test holds for either.
++    float innerNear = 0.0, innerFar = 0.0;
++    bool innerHit = false;
++#if defined(_FULUMA_BALANCED) && defined(_FULUMA_SPOT_INNER_TABLE)
++    float cosInner = FulumaSpotCosInner(light);
++    FulumaCapSphereHits cap = FulumaIntersectCapSphere(coneRay, light.range);
++    innerHit = FulumaRayCappedConeOfPair(coneRay, cap, light.range, cosInner,
++        FulumaIsInsideCappedCone(coneRay, light.range, cosInner), innerNear, innerFar);
++    innerHit = FulumaNestInnerSegment(innerHit, near, far, innerNear, innerFar);
++#endif
++
+ #if defined(FULUMA_CLIPPING)
+-    float scattering = FulumaSpotLightScatteringInRegion(ray, light, region, near, far, 0.0, 0.0, false);
++    float scattering = FulumaSpotLightScatteringInRegion(ray, light, region, near, far, innerNear, innerFar, innerHit);
+ #else
+     float inverseH;
+     FulumaSpotSampleConstants constants = FulumaMakeSpotSampleConstants(ray, light, inverseH);
+-    float scattering = FulumaSpotOneSample(ray, constants, inverseH, near, far) * FulumaSpotScale(light, inverseH);
++    float scattering = FulumaSpotPiece(ray, constants, inverseH, near, far, innerNear, innerFar, innerHit)
++        * FulumaSpotScale(light, inverseH);
+ #endif
+ 
+     return half4(light.radiance * (scattering * FulumaNearFade(input)), 0.0);
+@@ -326,7 +339,7 @@ half4 FulumaSpotLightGlowOneSample(Varyings input)
+ // The light's glow at this pixel; exactly 0 where the ray misses the volume, the scene hides it or clip boxes cut it away.
+ half4 FulumaSpotLightGlow(Varyings input)
+ {
+-#if defined(_FULUMA_ONE_SAMPLE)
++#if defined(FULUMA_ONE_SAMPLE_PATH)
+     return FulumaSpotLightGlowOneSample(input);
+ #else
+     FulumaSpotLight light = FulumaUnpackSpotLightVaryings(input);
+diff --git a/Fuluma/Assets/root/Shaders/Analytical/SpotLight/FulumaSpotLightInput.hlsl b/Fuluma/Assets/root/Shaders/Analytical/SpotLight/FulumaSpotLightInput.hlsl
+index e066072..e225a4f 100644
+--- a/Fuluma/Assets/root/Shaders/Analytical/SpotLight/FulumaSpotLightInput.hlsl
++++ b/Fuluma/Assets/root/Shaders/Analytical/SpotLight/FulumaSpotLightInput.hlsl
+@@ -7,6 +7,12 @@
+ #include "../ShaderLibrary/FulumaLightCommon.hlsl"
+ #include "../ShaderLibrary/FulumaSceneDepth.hlsl"
+ 
++// LightQuality.Fast and Balanced share the lean ray (no capped-cone validity tests, the camera's cone terms from the vertex
++// stage); Balanced adds the inner cone and the table (FulumaSpotBalanced).
++#if defined(_FULUMA_ONE_SAMPLE) || defined(_FULUMA_BALANCED)
++#define FULUMA_ONE_SAMPLE_PATH
++#endif
++
+ // ---------------------------------------------------------------------------------------------------------------------
+ // GPU data. Layouts must match Runtime/Data/PackedTransformData.cs and Runtime/Data/PackedSpotLightData.cs (16 B each).
+ 
+diff --git a/Fuluma/Assets/root/Shaders/Analytical/SpotLight/FulumaSpotLightScattering.hlsl b/Fuluma/Assets/root/Shaders/Analytical/SpotLight/FulumaSpotLightScattering.hlsl
+index 9247565..3040687 100644
+--- a/Fuluma/Assets/root/Shaders/Analytical/SpotLight/FulumaSpotLightScattering.hlsl
++++ b/Fuluma/Assets/root/Shaders/Analytical/SpotLight/FulumaSpotLightScattering.hlsl
+@@ -1,4 +1,5 @@
+ #ifndef FULUMA_SPOT_LIGHT_SCATTERING_INCLUDED
++
+ #define FULUMA_SPOT_LIGHT_SCATTERING_INCLUDED
+ 
+ #include "../ShaderLibrary/Intersections.hlsl"
+@@ -228,30 +229,50 @@ float FulumaSpotScale(FulumaSpotLight light, float inverseH)
+ // the point light's, window(d)^2 * phase over the airlight angle, and the integral is Q(h, phi1) - Q(h, phi0) with the same
+ // padding of h (FulumaPointLightScattering.hlsl, PointLightChordTable.cs). The same quantity as
+ // FulumaSpotQuadratureSegment's: the caller scales it by FulumaSpotScale. Sqrt columns: x = sqrt(|s| / sqrt(r^2 - h^2)).
+-float FulumaSpotInnerTableSegment(FulumaSpotRay ray, FulumaSpotSampleConstants constants, float t0, float t1)
++// The ray's row of the table and its column addressing (one per ray, shared by every fetch along it).
++struct FulumaSpotTableRow
+ {
+-    // Rows uniform in sqrt(h / range), at texel centers; the inner cone lies inside the range sphere, so h < range.
+-    float row = sqrt(sqrt(ray.h2 * constants.inverseRange2)) * _FulumaSpotChordScale.z + _FulumaSpotChordScale.w;
++    float row;
++    float columnScale;
++    float center;
++};
++
++FulumaSpotTableRow FulumaMakeSpotTableRow(FulumaSpotRay ray, FulumaSpotSampleConstants constants)
++{
++    // Rows uniform in sqrt(h / range), at texel centers; the volume lies inside the range sphere, so h < range.
++    FulumaSpotTableRow tableRow;
++    tableRow.row = sqrt(sqrt(ray.h2 * constants.inverseRange2)) * _FulumaSpotChordScale.z + _FulumaSpotChordScale.w;
+     float halfChord = sqrt(max(rcp(constants.inverseRange2) - ray.h2, 1.0e-12));
+-    float columnScale = 0.5 * _FulumaSpotChordScale.x * rsqrt(halfChord);
+-    float center = 0.5 * _FulumaSpotChordScale.x + _FulumaSpotChordScale.y;
+-
+-    float s0 = t0 - ray.tClosest;
+-    float s1 = t1 - ray.tClosest;
+-    float w0 = sqrt(abs(s0));
+-    float w1 = sqrt(abs(s1));
+-    float2 q0 = SAMPLE_TEXTURE2D_ARRAY_LOD(_FulumaSpotChordTable, sampler_FulumaSpotChordTable,
+-        float2((s0 < 0.0 ? -w0 : w0) * columnScale + center, row), _FulumaSpotChordSlice, 0.0).rg;
+-    float2 q1 = SAMPLE_TEXTURE2D_ARRAY_LOD(_FulumaSpotChordTable, sampler_FulumaSpotChordTable,
+-        float2((s1 < 0.0 ? -w1 : w1) * columnScale + center, row), _FulumaSpotChordSlice, 0.0).rg;
+-
+-    // Two-sided table: the difference in the channel whose values are smaller (FulumaPointChordDifference).
+-    float value = q1.x < q0.y ? q1.x - q0.x : q0.y - q1.y;
+-    return t1 > t0 ? max(value, 0.0) : 0.0;
++    tableRow.columnScale = 0.5 * _FulumaSpotChordScale.x * rsqrt(halfChord);
++    tableRow.center = 0.5 * _FulumaSpotChordScale.x + _FulumaSpotChordScale.y;
++    return tableRow;
++}
++
++// Q at t along the ray (both sides of the two-sided table).
++float2 FulumaSpotTableAt(FulumaSpotRay ray, FulumaSpotTableRow tableRow, float t)
++{
++    float s = t - ray.tClosest;
++    float w = sqrt(abs(s));
++    return SAMPLE_TEXTURE2D_ARRAY_LOD(_FulumaSpotChordTable, sampler_FulumaSpotChordTable,
++        float2((s < 0.0 ? -w : w) * tableRow.columnScale + tableRow.center, tableRow.row), _FulumaSpotChordSlice, 0.0).rg;
++}
++
++// The integral between two fetches q0 (nearer) and q1: the difference in the channel whose values are smaller
++// (FulumaPointChordDifference), never negative.
++float FulumaSpotTableDifference(float2 q0, float2 q1)
++{
++    return max(q1.x < q0.y ? q1.x - q0.x : q0.y - q1.y, 0.0);
++}
++
++float FulumaSpotInnerTableSegment(FulumaSpotRay ray, FulumaSpotSampleConstants constants, float t0, float t1)
++{
++    FulumaSpotTableRow tableRow = FulumaMakeSpotTableRow(ray, constants);
++    float value = FulumaSpotTableDifference(FulumaSpotTableAt(ray, tableRow, t0), FulumaSpotTableAt(ray, tableRow, t1));
++    return t1 > t0 ? value : 0.0;
+ }
+ #endif
+ 
+-// The inner cone's segment between two segment ends: the table (prototype) or the quadrature.
++// The inner cone's segment between two segment ends: the table or the quadrature.
+ float FulumaSpotInnerSegment(FulumaSpotRay ray, FulumaSpotSegmentEnd start, FulumaSpotSegmentEnd end,
+     FulumaSpotSampleConstants constants, float t0, float t1)
+ {
+@@ -389,12 +410,85 @@ float FulumaSpotOneSample(FulumaSpotRay ray, FulumaSpotSampleConstants constants
+     return value;
+ }
+ 
+-// One piece of the ray inside the light's region, with the variant's integrator: one sample (_FULUMA_ONE_SAMPLE, the
+-// inner cone's arguments unused) or the quadrature split at the inner cone.
++#if defined(_FULUMA_BALANCED) && defined(_FULUMA_SPOT_INNER_TABLE)
++// LightQuality.Balanced: Fast's ray (no capped-cone validity tests, its vertex terms) split at the inner cone, the table
++// giving the integral of window(d)^2 * phase between any two points of the ray exactly (two fetches); only the angular
++// falloff is estimated. docs/dev/LookupTextures.md, "Fast spot lights with the table" (B4). The table only: Balanced
++// LODs draw as Fast while the feature's Spot Light Lookup Table is off.
++
++// The angular falloff's argument x = (cos - cosOuter) * angleScale at offset s from the ray's closest point.
++float FulumaSpotFalloffArgument(FulumaSpotRay ray, FulumaSpotSampleConstants constants, float s)
++{
++    float inverseD = rsqrt(max(ray.h2 + s * s, 1.0e-12));
++    return (ray.axialClosest + s * ray.axialSlope) * inverseD * constants.angleScale - constants.falloffBias;
++}
++
++// A penumbra segment [t0, t1] (q0, q1: the table there; x0, x1: the falloff's argument, 1 at the inner cone's end), in two
++// halves: each its table integral times the mean of the angular falloff saturate(x)^2 at its two ends.
++float FulumaSpotPenumbra(FulumaSpotRay ray, FulumaSpotSampleConstants constants, FulumaSpotTableRow tableRow, float t0,
++    float t1, float2 q0, float2 q1, float x0, float x1)
++{
++    // The middle point in the airlight angle phi (s = h tan phi), where the 1 / d^2 weight is even (rays passing near
++    // the lamp): tan of the middle angle = (sin0 + sin1) / (cos0 + cos1).
++    float2 u = float2(t0 - ray.tClosest, t1 - ray.tClosest) * rcp(constants.h);
++    float2 cosPhi = rsqrt(1.0 + u * u);
++    float sMiddle = constants.h * dot(u, cosPhi) / (cosPhi.x + cosPhi.y);
++
++    float2 qMiddle = FulumaSpotTableAt(ray, tableRow, ray.tClosest + sMiddle);
++    float f0 = saturate(x0);
++    float f1 = saturate(x1);
++    float fMiddle = saturate(FulumaSpotFalloffArgument(ray, constants, sMiddle));
++    f0 *= f0;
++    f1 *= f1;
++    fMiddle *= fMiddle;
++    return 0.5 * (FulumaSpotTableDifference(q0, qMiddle) * (f0 + fMiddle) + FulumaSpotTableDifference(qMiddle, q1) * (fMiddle + f1));
++}
++
++// The piece [near, far] as near -> A -> B -> far, one formula for every ray so the glow is continuous where rays start
++// touching the inner cone: a ray through the inner cone splits at its ends [innerNear, innerFar] (A, B; the falloff 1
++// there) and takes the inner part from the table exactly; a ray that misses it splits at the point where it comes
++// closest to the light's axis (A = B: the falloff's peak, where a ray grazing the inner cone touches it). Each penumbra
++// part goes in two halves (FulumaSpotPenumbra). Six fetches.
++float FulumaSpotBalanced(FulumaSpotRay ray, FulumaSpotSampleConstants constants, float near, float far, float innerNear,
++    float innerFar, bool innerHit)
++{
++    // The angle to the axis is smallest where d/ds [(a + s b) / sqrt(h^2 + s^2)] = 0: s = b h^2 / a (a = axialClosest,
++    // b = axialSlope; for a <= 0 the angle keeps shrinking toward the end the ray climbs to).
++    float sPeak = ray.axialClosest > 1.0e-6 * sqrt(ray.h2 + 1.0e-12)
++        ? ray.axialSlope * ray.h2 / ray.axialClosest
++        : (ray.axialSlope >= 0.0 ? far : near) - ray.tClosest;
++    float tPeak = clamp(ray.tClosest + sPeak, near, far);
++    float xPeak = FulumaSpotFalloffArgument(ray, constants, tPeak - ray.tClosest);
++
++    float a = innerHit ? innerNear : tPeak;
++    float b = innerHit ? innerFar : tPeak;
++    float xInner = innerHit ? 1.0 : xPeak;
++
++    FulumaSpotTableRow tableRow = FulumaMakeSpotTableRow(ray, constants);
++    float2 qNear = FulumaSpotTableAt(ray, tableRow, near);
++    float2 qA = FulumaSpotTableAt(ray, tableRow, a);
++    float2 qB = FulumaSpotTableAt(ray, tableRow, b);
++    float2 qFar = FulumaSpotTableAt(ray, tableRow, far);
++    float xNear = FulumaSpotFalloffArgument(ray, constants, near - ray.tClosest);
++    float xFar = FulumaSpotFalloffArgument(ray, constants, far - ray.tClosest);
++
++    return FulumaSpotPenumbra(ray, constants, tableRow, near, a, qNear, qA, xNear, xInner)
++         + (innerHit ? FulumaSpotTableDifference(qA, qB) : 0.0)
++         + FulumaSpotPenumbra(ray, constants, tableRow, b, far, qB, qFar, xInner, xFar);
++}
++#endif
++
++// One piece of the ray inside the light's region, with the variant's integrator: Balanced (with the table), one sample
++// (Fast, or Balanced without the table, which the pass never draws), or the quadrature split at the inner cone.
+ float FulumaSpotPiece(FulumaSpotRay ray, FulumaSpotSampleConstants constants, float inverseH, float near, float far,
+     float innerNear, float innerFar, bool innerHit)
+ {
+-#if defined(_FULUMA_ONE_SAMPLE)
++#if defined(_FULUMA_BALANCED) && defined(_FULUMA_SPOT_INNER_TABLE)
++    float pieceInnerNear = clamp(innerNear, near, far);
++    float pieceInnerFar = clamp(innerFar, near, far);
++    return FulumaSpotBalanced(ray, constants, near, far, pieceInnerNear, pieceInnerFar,
++        innerHit && pieceInnerFar > pieceInnerNear);
++#elif defined(FULUMA_ONE_SAMPLE_PATH)
+     return FulumaSpotOneSample(ray, constants, inverseH, near, far);
+ #else
+     return FulumaSpotQuadraturePiece(ray, constants, inverseH, near, far, innerNear, innerFar, innerHit);
+diff --git a/Fuluma/Assets/root/Tests/Editor/FulumaShaderStrippingTests.cs b/Fuluma/Assets/root/Tests/Editor/FulumaShaderStrippingTests.cs
+index e98e0b8..0f32055 100644
+--- a/Fuluma/Assets/root/Tests/Editor/FulumaShaderStrippingTests.cs
++++ b/Fuluma/Assets/root/Tests/Editor/FulumaShaderStrippingTests.cs
+@@ -91,7 +91,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
+ 
+ 		// Custom mode keeping everything counts every variant of every pass: the near fade group only exists in the inside
+ 		// pass (960 + 480 per GPU buffer type, quality and inner-cone table for the spot light shader, not 2 x 960; 3 types,
+-		// 2 qualities, 2 table settings), the
++		// 3 qualities, 2 table settings), the
+ 		// checkerboard only in
+ 		// the downsample pass and the
+ 		// camera depth texture in the downsample and depth-aware composite passes (2 x 2 + 1 + 2, in each of the light
+@@ -99,7 +99,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
+ 		// table): 5 depth sources x 6 clip classes x 2 falloffs x 2 glares x 3 GPU buffer types x 2 profile colors x 2 column
+ 		// layouts, times 2 in the inside pass (near fade): 2880 + 1440.
+ 		// Keeping one value per group keeps exactly one variant per pass.
+-		[TestCase("spotLight", 17280, 2)]
++		[TestCase("spotLight", 25920, 2)]
+ 		[TestCase("pointLight", 4320, 2)]
+ 		[TestCase("lightBuffer", 14, 6)]
+ 		public void Preview_CountsEveryPassWithItsOwnGroups(string schemaId, long variants, long oneValueEach)
+@@ -128,8 +128,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor
+ 		}
+ 
+ 		/// <summary>
+-		/// Fast is kept only when a LOD the feature draws uses it; Accurate always (the built-in LODs an invalid descriptor
+-		/// falls back to).
++		/// Balanced and Fast are kept only when a LOD the feature draws uses them (Balanced as Fast while the inner cone
++		/// table is off); Accurate always (what an invalid descriptor falls back to); without a descriptor the built-in LODs'
++		/// (Accurate, Balanced, Fast).
+ 		/// </summary>
+ 		[Test]
+ 		public void Feature_KeepsTheQualitiesItsLodsUse()
+@@ -148,16 +149,31 @@ namespace Saesentsessis.Fuluma.Tests.Editor
+ 					new SpotLightProxyDescriptor(0f, LightQuality.Fast, 4)
+ 				});
+ 				feature.SpotLightDescriptor = descriptor;
+-				Assert.AreEqual(0b11UL, Qualities(), "LOD 1 is Fast.");
++				Assert.AreEqual(0b101UL, Qualities(), "LOD 1 is Fast.");
+ 
+ 				feature.UseSpotLightLods = false;
+-				Assert.AreEqual(0b01UL, Qualities(), "Without LODs only LOD 0 draws.");
++				Assert.AreEqual(0b001UL, Qualities(), "Without LODs only LOD 0 draws.");
+ 
+ 				descriptor.SetLods(new[] { new SpotLightProxyDescriptor(0f, LightQuality.Fast, 8, 4) });
+-				Assert.AreEqual(0b11UL, Qualities(), "Accurate stays for the built-in fallback.");
++				Assert.AreEqual(0b101UL, Qualities(), "Accurate stays for the fallback.");
+ 
++				feature.UseSpotLightLods = true;
++				descriptor.SetLods(new[]
++				{
++					new SpotLightProxyDescriptor(0.2f, LightQuality.Accurate, 8, 4),
++					new SpotLightProxyDescriptor(0f, LightQuality.Balanced, 4)
++				});
++				Assert.AreEqual(0b011UL, Qualities(), "LOD 1 is Balanced (the inner cone table is on).");
++
++				feature.UseSpotLightLookupTable = false;
++				Assert.AreEqual(0b101UL, Qualities(), "Without the table Balanced LODs draw as Fast.");
++
++				feature.UseSpotLightLookupTable = true;
+ 				feature.SpotLightDescriptor = null;
+-				Assert.AreEqual(0b01UL, Qualities());
++				Assert.AreEqual(0b111UL, Qualities(), "The built-in LODs: Accurate, Balanced, Fast.");
++
++				feature.UseSpotLightLods = false;
++				Assert.AreEqual(0b001UL, Qualities(), "The built-in LOD 0 alone.");
+ 			}
+ 			finally
+ 			{
+@@ -228,8 +244,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
+ 				Assert.AreEqual(0b01UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.ScatteringPhase)));
+ 				Assert.AreEqual(0b01UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.DistanceFalloff)));
+ 				Assert.AreEqual(0b01UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.LampGlare)));
+-				Assert.AreEqual(0b01UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.SpotLightQuality)),
+-					"The built-in LODs are all Accurate.");
++				Assert.AreEqual(0b111UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.SpotLightQuality)),
++					"The built-in LODs: Accurate, Balanced, Fast.");
+ 
+ 				var lightBuffer = FulumaShaderKeywords.LightBuffer;
+ 				Assert.AreEqual(0b10UL, lightBuffer.GetValues(FulumaShaderStrippingSource.LightBufferPattern(feature), 0), "Depth aware.");
+diff --git a/Fuluma/Assets/root/Tests/Editor/FulumaSpotLightRenderPassTests.cs b/Fuluma/Assets/root/Tests/Editor/FulumaSpotLightRenderPassTests.cs
+index a77bba2..2dd6d41 100644
+--- a/Fuluma/Assets/root/Tests/Editor/FulumaSpotLightRenderPassTests.cs
++++ b/Fuluma/Assets/root/Tests/Editor/FulumaSpotLightRenderPassTests.cs
+@@ -1789,6 +1789,311 @@ namespace Saesentsessis.Fuluma.Tests.Editor
+ 
+ 		// ---------- Spot light quality ----------
+ 
++		/// <summary>
++		/// Balanced (Fast's ray split at the inner cone, the inner part and the penumbra's window and phase from the lookup
++		/// table) against the brute force with every LOD Balanced, in the views of
++		/// <see cref="Render_InnerConeTable_AgainstQuadrature"/>: measured 2026-12-03 (continuous, Simpson in phi) worst
++		/// 0.1-3.5% per pixel, mean 0.0-1.1% (Fast: up to 76% / 52% toward the lamp and inside the cone), so 5% / 2%.
++		/// </summary>
++		[TestCase(0f, -3f, 0f, 6f, 1f, 0f, 0f, 4f)]
++		[TestCase(0.7f, -3f, 0f, 6f, 1f, 0f, 0f, 4f)]
++		[TestCase(0.9f, -3f, 0f, 6f, 1f, 0f, 0f, 4f)]
++		[TestCase(0.7f, 0f, 0.8f, 2.9f, 0f, -0.42f, 0.9f, 4f)]
++		[TestCase(0.7f, 0.6f, 0.3f, 7f, -0.15f, -0.05f, -1f, 1f)]
++		[TestCase(0.9f, 0.6f, 0.3f, 7f, -0.15f, -0.05f, -1f, 1f)]
++		[TestCase(0.8f, 0f, 0f, 4f, 0f, 0f, -1f, 1f)]
++		[TestCase(0.9f, 0.3f, 0.2f, 3f, -0.1f, -0.05f, -1f, 1f)]
++		[TestCase(0f, 0f, 0f, 4f, 0f, 0f, -1f, 1f)]
++		public void Render_BalancedQuality_MatchesBruteForce(float anisotropy, float lx, float ly, float lz, float dx, float dy,
++			float dz, float featureIntensity)
++		{
++			var phase = anisotropy > 0f ? ScatteringPhase.HenyeyGreenstein : ScatteringPhase.Isotropic;
++			var model = new LightModel(phase, anisotropy, DistanceFalloff.RangeScaled, LampGlare.None);
++			var descriptor = BuiltInLodsWith(LightQuality.Balanced);
++			try
++			{
++				CompareWithBruteForce(lx, ly, lz, dx, dy, dz, 60f, tolerance: 0.05f, meanTolerance: 0.02f, model: model,
++					featureIntensity: featureIntensity, descriptor: descriptor, afterLitRender: pass =>
++					{
++						Assert.AreEqual(LightQuality.Balanced, pass.LodQuality(0), "Balanced draws with the table on.");
++						var material = pass.StaticMaterial(LightQuality.Balanced, ClipClassJob.NoBoxes);
++						Assert.IsNotNull(material, "No Balanced material drew.");
++						Assert.IsTrue(material.IsKeywordEnabled("_FULUMA_BALANCED"));
++						Assert.IsTrue(material.IsKeywordEnabled("_FULUMA_SPOT_INNER_TABLE"));
++					});
++			}
++			finally
++			{
++				Object.DestroyImmediate(descriptor);
++			}
++		}
++
++		/// <summary>
++		/// Balanced and Accurate side by side (for eyes): the views of <see cref="Render_BalancedQuality_IsContinuous"/> at
++		/// 512 x 512, each with every LOD at that quality, plus Balanced over Accurate (grey = equal, white +20%, black
++		/// -20%; pixels above 2% of the brightest). Files <c>balanced_vs_accurate_{view}_{balanced|accurate|ratio}.png</c>.
++		/// </summary>
++		[Test]
++		public void Render_BalancedVsAccurate_SavesPictures()
++		{
++			var directory = ImageDirectoryOrIgnore("Balanced and Accurate");
++			const int size = 512;
++			var views = new (string name, float anisotropy, Vector3 position, Vector3 direction, float fieldOfView)[]
++			{
++				("1_side_g0.7", 0.7f, new Vector3(-3f, 0f, 6f), new Vector3(1f, 0f, 0f), 60f),
++				("2_toward_lamp_g0.7", 0.7f, new Vector3(0.6f, 0.3f, 7f), new Vector3(-0.15f, -0.05f, -1f), 60f),
++				("3_behind_above_g0.7", 0.7f, new Vector3(0f, 0.8f, 2.9f), new Vector3(0f, -0.42f, 0.9f), 60f),
++				("4_inside_isotropic", 0f, new Vector3(0.3f, 0.2f, 3f), new Vector3(-0.1f, -0.05f, -1f), 60f),
++				("5_side_g0.9_fov30", 0.9f, new Vector3(-3f, 0f, 6f), new Vector3(1f, 0f, 0f), 30f)
++			};
++
++			foreach (var view in views)
++			{
++				var phase = view.anisotropy > 0f ? ScatteringPhase.HenyeyGreenstein : ScatteringPhase.Isotropic;
++
++				LightContribution Render(LightQuality quality)
++				{
++					var descriptor = BuiltInLodsWith(quality);
++					try
++					{
++						using var scene = new RenderScene(size: size);
++						scene.UseScattering(phase, view.anisotropy, DistanceFalloff.RangeScaled, LampGlare.None);
++						scene.SetCamera(Vector3.zero, Vector3.forward, view.fieldOfView);
++						scene.UseProxyDescriptor(descriptor);
++						scene.AddLight(view.position, Quaternion.LookRotation(view.direction.normalized));
++						return scene.RenderLightContribution();
++					}
++					finally
++					{
++						Object.DestroyImmediate(descriptor);
++					}
++				}
++
++				var balanced = Render(LightQuality.Balanced);
++				var accurate = Render(LightQuality.Accurate);
++				var prefix = System.IO.Path.Combine(directory, $"balanced_vs_accurate_{view.name}");
++				balanced.SavePng(prefix + "_balanced.png");
++				accurate.SavePng(prefix + "_accurate.png");
++
++				var threshold = 0.02f * accurate.MaxLuminance;
++				var ratioMap = new Color[size * size];
++				for (var y = 0; y < size; y++)
++				for (var x = 0; x < size; x++)
++				{
++					var reference = Luminance(accurate.Pixel(x, y));
++					if (reference <= threshold)
++						continue;
++
++					var shade = math.saturate(0.5f + (Luminance(balanced.Pixel(x, y)) / reference - 1f) * 2.5f);
++					ratioMap[y * size + x] = new Color(shade, shade, shade, 1f);
++				}
++
++				WritePng(prefix + "_ratio.png", ratioMap, size, size);
++			}
++		}
++
++		/// <summary>
++		/// Balanced has no seam where view rays start touching the inner cone (the user saw one in B4, 2026-12-03): its
++		/// glow over the brute force's, a smooth ratio for a smooth estimate, may not jump between neighboring pixels.
++		/// 128 x 128, pixels above 10% of the brightest (the faint outer fringe holds a smooth but steep relative error);
++		/// side view, along the beam toward the lamp, from behind and above, inside the cone off the axis. Logs Accurate's
++		/// steps for comparison. B4 (one sample for rays missing the inner cone) failed three views with 10-19% jumps.
++		/// </summary>
++		[TestCase(0.7f, -3f, 0f, 6f, 1f, 0f, 0f, 60f)]
++		[TestCase(0.7f, 0.6f, 0.3f, 7f, -0.15f, -0.05f, -1f, 60f)]
++		[TestCase(0.7f, 0f, 0.8f, 2.9f, 0f, -0.42f, 0.9f, 60f)]
++		[TestCase(0f, 0.3f, 0.2f, 3f, -0.1f, -0.05f, -1f, 60f)]
++		[TestCase(0.9f, -3f, 0f, 6f, 1f, 0f, 0f, 30f)]
++		public void Render_BalancedQuality_IsContinuous(float anisotropy, float lx, float ly, float lz, float dx, float dy,
++			float dz, float fieldOfView)
++		{
++			const int size = 128;
++			const float maximumStep = 0.03f;
++			var phase = anisotropy > 0f ? ScatteringPhase.HenyeyGreenstein : ScatteringPhase.Isotropic;
++			var model = new LightModel(phase, anisotropy, DistanceFalloff.RangeScaled, LampGlare.None);
++			var lightPosition = new Vector3(lx, ly, lz);
++			var lightDirection = new Vector3(dx, dy, dz).normalized;
++			var data = RenderScene.DefaultTestLight();
++			var rays = new List<Ray>();
++
++			LightContribution Render(LightQuality quality)
++			{
++				var descriptor = BuiltInLodsWith(quality);
++				try
++				{
++					using var scene = new RenderScene(size: size);
++					scene.UseScattering(phase, anisotropy, DistanceFalloff.RangeScaled, LampGlare.None);
++					scene.SetCamera(Vector3.zero, Vector3.forward, fieldOfView);
++					scene.UseProxyDescriptor(descriptor);
++					scene.AddLight(lightPosition, Quaternion.LookRotation(lightDirection), data);
++					if (rays.Count == 0)
++					{
++						for (var y = 0; y < size; y++)
++						for (var x = 0; x < size; x++)
++							rays.Add(scene.PixelRay(x, y));
++					}
++
++					return scene.RenderLightContribution();
++				}
++				finally
++				{
++					Object.DestroyImmediate(descriptor);
++				}
++			}
++
++			var balanced = Render(LightQuality.Balanced);
++			var accurate = Render(LightQuality.Accurate);
++			var reference = BruteForceGlow.Spot(rays, new BruteForceGlow.SpotLight(lightPosition, lightDirection, data), model, default);
++			var threshold = 0.1f * reference.Max();
++
++			float[] Ratio(LightContribution glow)
++			{
++				var ratio = new float[size * size];
++				for (var y = 0; y < size; y++)
++				for (var x = 0; x < size; x++)
++				{
++					var expected = reference[y * size + x];
++					ratio[y * size + x] = expected > threshold ? glow.Pixel(x, y).g / expected : float.NaN;
++				}
++
++				return ratio;
++			}
++
++			// The largest change of the ratio between two neighbors, and the step map (each pixel's larger step).
++			float WorstStep(float[] ratio, out Vector2Int at, float[] steps)
++			{
++				var worst = 0f;
++				at = Vector2Int.zero;
++				for (var y = 0; y < size; y++)
++				for (var x = 0; x < size; x++)
++				{
++					var here = ratio[y * size + x];
++					if (float.IsNaN(here))
++						continue;
++
++					var step = 0f;
++					if (x + 1 < size && !float.IsNaN(ratio[y * size + x + 1]))
++						step = math.max(step, math.abs(ratio[y * size + x + 1] - here));
++					if (y + 1 < size && !float.IsNaN(ratio[(y + 1) * size + x]))
++						step = math.max(step, math.abs(ratio[(y + 1) * size + x] - here));
++					steps[y * size + x] = step;
++					if (step > worst)
++					{
++						worst = step;
++						at = new Vector2Int(x, y);
++					}
++				}
++
++				return worst;
++			}
++
++			var balancedRatio = Ratio(balanced);
++			var accurateRatio = Ratio(accurate);
++			var balancedSteps = new float[size * size];
++			var accurateSteps = new float[size * size];
++			var worstBalanced = WorstStep(balancedRatio, out var balancedAt, balancedSteps);
++			var worstAccurate = WorstStep(accurateRatio, out var accurateAt, accurateSteps);
++			TestContext.WriteLine($"CONTINUITY worst step over the brute force: Balanced {worstBalanced:P2} at {balancedAt}, " +
++			                      $"Accurate {worstAccurate:P2} at {accurateAt}");
++
++			var imageDirectory = System.Environment.GetEnvironmentVariable(ImageDirectoryVariable);
++			if (!string.IsNullOrEmpty(imageDirectory))
++			{
++				var name = $"continuity_g{anisotropy}_{lx}_{ly}_{lz}".Replace(',', '.');
++				balanced.SavePng(System.IO.Path.Combine(imageDirectory, name + "_balanced.png"));
++				accurate.SavePng(System.IO.Path.Combine(imageDirectory, name + "_accurate.png"));
++				foreach (var (label, ratio, steps) in new[] { ("balanced", balancedRatio, balancedSteps), ("accurate", accurateRatio, accurateSteps) })
++				{
++					// Ratio (grey = equal, +-20% full scale) and step (red = maximumStep) maps.
++					var ratioMap = new Color[size * size];
++					var stepMap = new Color[size * size];
++					for (var i = 0; i < ratio.Length; i++)
++					{
++						if (float.IsNaN(ratio[i]))
++							continue;
++
++						var shade = math.saturate(0.5f + (ratio[i] - 1f) * 2.5f);
++						ratioMap[i] = new Color(shade, shade, shade, 1f);
++						var heat = math.saturate(steps[i] / maximumStep);
++						stepMap[i] = new Color(heat, 0.5f * (1f - heat), 0f, 1f);
++					}
++
++					TestImages.WritePng(System.IO.Path.Combine(imageDirectory, $"{name}_{label}_ratio.png"), ratioMap, size, size);
++					TestImages.WritePng(System.IO.Path.Combine(imageDirectory, $"{name}_{label}_steps.png"), stepMap, size, size);
++				}
++			}
++
++			Assert.Less(worstBalanced, maximumStep, $"A jump in Balanced's glow at {balancedAt}: a seam.");
++		}
++
++		/// <summary>
++		/// Balanced reads the inner cone table: with Spot Light Lookup Table off its LODs draw as Fast (the same picture).
++		/// </summary>
++		[Test]
++		public void Render_BalancedWithoutTheTable_DrawsAsFast()
++		{
++			LightContribution Render(LightQuality quality, out LightQuality drawn)
++			{
++				var descriptor = BuiltInLodsWith(quality);
++				try
++				{
++					using var scene = new RenderScene(size: 48);
++					scene.SetCamera(Vector3.zero, Vector3.forward);
++					scene.UseSpotLightLookupTable(false);
++					scene.UseProxyDescriptor(descriptor);
++					scene.AddLight(new Vector3(-3f, 0f, 6f), Quaternion.LookRotation(Vector3.right));
++					var lodQuality = LightQuality.Accurate;
++					var glow = scene.RenderLightContribution(() => lodQuality = scene.Feature.SpotLightRenderPass.LodQuality(0));
++					drawn = lodQuality;
++					return glow;
++				}
++				finally
++				{
++					Object.DestroyImmediate(descriptor);
++				}
++			}
++
++			var balanced = Render(LightQuality.Balanced, out var balancedDrawn);
++			var fast = Render(LightQuality.Fast, out _);
++			Assert.AreEqual(LightQuality.Fast, balancedDrawn);
++			Assert.Greater(Total(fast), 0.0);
++			Assert.AreEqual(Total(fast), Total(balanced), Total(fast) * 1e-5);
++		}
++
++		/// <summary>
++		/// The default LODs (user, 2026-12-03): Accurate on LOD 0, Balanced on LOD 1, Fast from LOD 2, in the built-in set
++		/// (no descriptor) and in a new descriptor asset.
++		/// </summary>
++		[Test]
++		public void DefaultLods_AccurateThenBalancedThenFast()
++		{
++			var builtIn = SpotLightProxyArrayData.CreateDefault(Allocator.Temp);
++			try
++			{
++				Assert.AreEqual(LightQuality.Accurate, builtIn.GetQuality(0));
++				Assert.AreEqual(LightQuality.Balanced, builtIn.GetQuality(1));
++				Assert.AreEqual(LightQuality.Fast, builtIn.GetQuality(2));
++			}
++			finally
++			{
++				builtIn.Dispose();
++			}
++
++			var asset = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();
++			try
++			{
++				var lods = asset.Lods;
++				Assert.AreEqual(LightQuality.Accurate, lods[0].Quality);
++				Assert.AreEqual(LightQuality.Balanced, lods[1].Quality);
++				for (var lod = 2; lod < lods.Length; lod++)
++					Assert.AreEqual(LightQuality.Fast, lods[lod].Quality, $"LOD {lod}");
++			}
++			finally
++			{
++				Object.DestroyImmediate(asset);
++			}
++		}
++
+ 		/// <summary>
+ 		/// A descriptor with the built-in LODs' bands and screen sizes, every LOD drawn with <paramref name="quality"/>.
+ 		/// </summary>
+diff --git a/Fuluma/Assets/root/Tests/Editor/ProxyMeshTests.cs b/Fuluma/Assets/root/Tests/Editor/ProxyMeshTests.cs
+index 122906d..dacef47 100644
+--- a/Fuluma/Assets/root/Tests/Editor/ProxyMeshTests.cs
++++ b/Fuluma/Assets/root/Tests/Editor/ProxyMeshTests.cs
+@@ -150,7 +150,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
+ 			descriptor.SetLods(new[]
+ 			{
+ 				new SpotLightProxyDescriptor(0.2f, LightQuality.Fast, 8, 4),
+-				new SpotLightProxyDescriptor(0.1f, 6, 4),
++				new SpotLightProxyDescriptor(0.1f, LightQuality.Balanced, 6, 4),
+ 				new SpotLightProxyDescriptor(0f, (LightQuality)7, 4)
+ 			});
+ 
+@@ -161,13 +161,16 @@ namespace Saesentsessis.Fuluma.Tests.Editor
+ 
+ 			try
+ 			{
+-				CollectionAssert.AreEqual(new[] { LightQuality.Fast, LightQuality.Accurate, LightQuality.Accurate }, lods.Qualities,
++				CollectionAssert.AreEqual(new[] { LightQuality.Fast, LightQuality.Balanced, LightQuality.Accurate }, lods.Qualities,
+ 					"An unknown value reads as Accurate.");
+-				CollectionAssert.AreEqual(new[] { LightQuality.Accurate, LightQuality.Accurate, LightQuality.Accurate }, builtIn.Qualities,
+-					"The built-in LODs are all Accurate.");
++				CollectionAssert.AreEqual(new[] { LightQuality.Accurate, LightQuality.Balanced, LightQuality.Fast }, builtIn.Qualities,
++					"The built-in LODs: Accurate, Balanced, Fast.");
+ 				CollectionAssert.AreEqual(new[] { LightQuality.Fast }, single.Qualities);
+-				foreach (var lod in fresh.Lods)
+-					Assert.AreEqual(LightQuality.Accurate, lod.Quality, "A new descriptor's LODs are Accurate.");
++				var freshLods = fresh.Lods;
++				Assert.AreEqual(LightQuality.Accurate, freshLods[0].Quality, "A new descriptor's LOD 0 is Accurate.");
++				Assert.AreEqual(LightQuality.Balanced, freshLods[1].Quality, "Its LOD 1 Balanced.");
++				for (var lod = 2; lod < freshLods.Length; lod++)
++					Assert.AreEqual(LightQuality.Fast, freshLods[lod].Quality, "Then Fast.");
+ 			}
+ 			finally
+ 			{
+diff --git a/Fuluma/Assets/root/Tests/Editor/Utils/RenderScene.cs b/Fuluma/Assets/root/Tests/Editor/Utils/RenderScene.cs
+index 9bc2206..a586059 100644
+--- a/Fuluma/Assets/root/Tests/Editor/Utils/RenderScene.cs
++++ b/Fuluma/Assets/root/Tests/Editor/Utils/RenderScene.cs
+@@ -133,6 +133,11 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
+ 		private LampGlare _previousGlare;
+ 		private LightBufferUpsample _previousUpsample;
+ 		private SpotLightProxyArrayDescriptor _previousDescriptor;
++
++		/// <summary>
++		/// The descriptor every scene starts with: the built-in LODs, all Accurate.
++		/// </summary>
++		private readonly SpotLightProxyArrayDescriptor _accurateLods;
+ 		private LightBufferTiming _previousTiming;
+ 		private bool _previousUseSceneDepth;
+ 		private GpuBufferType _previousGpuBufferType;
+@@ -191,6 +196,18 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
+ 			// check the quadrature).
+ 			UseSpotLightLookupTable(true);
+ 
++			// The spot lights' Accurate path at every LOD (the built-in LODs' meshes and screen sizes): the built-in set draws
++			// LODs 1 and 2 Balanced and Fast, which tests opt in to with their own descriptors.
++			_accurateLods = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();
++			_accurateLods.hideFlags = HideFlags.DontSave;
++			_accurateLods.SetLods(new[]
++			{
++				new SpotLightProxyDescriptor(0.25f, LightQuality.Accurate, 16, 12, 9, 7, 4),
++				new SpotLightProxyDescriptor(0.08f, LightQuality.Accurate, 12, 9, 7, 4),
++				new SpotLightProxyDescriptor(0f, LightQuality.Accurate, 10, 7, 4)
++			});
++			UseProxyDescriptor(_accurateLods);
++
+ 			// The default point light table columns, whatever the renderer asset says (tests opt in to the other layouts).
+ 			UsePointLightLookupAccuracy(LookupAccuracy);
+ 
+@@ -743,6 +760,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
+ 			if (_descriptorReplaced)
+ 				SetFeatureDescriptor(_previousDescriptor);
+ 
++			if (_accurateLods != null)
++				Object.DestroyImmediate(_accurateLods);
++
+ 			if (_pointDescriptorReplaced)
+ 				Feature.PointLightDescriptor = _previousPointDescriptor;
+ 

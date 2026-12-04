@@ -51,21 +51,34 @@ namespace Saesentsessis.Fuluma.Core.Lifecycle
 
 		internal static int ClientCount => Clients.Count;
 
+		/// <summary>
+		/// Adds an enabled client, once: O(1), its <see cref="ILightStoreClient.LifecycleSlot"/> tells whether it is in.
+		/// </summary>
 		internal static void AddClient(ILightStoreClient client)
 		{
-			if (Clients.Contains(client) == false)
-				Clients.Add(client);
-		}
-
-		internal static void RemoveClient(ILightStoreClient client)
-		{
-			var index = Clients.IndexOf(client);
-			if (index < 0)
+			var slot = client.LifecycleSlot - 1;
+			if ((uint)slot < (uint)Clients.Count && ReferenceEquals(Clients[slot], client))
 				return;
 
-			// Order does not matter, so swap-back keeps removal O(1) after the lookup.
-			Clients[index] = Clients[^1];
-			Clients.RemoveAt(Clients.Count - 1);
+			Clients.Add(client);
+			client.LifecycleSlot = Clients.Count;
+		}
+
+		/// <summary>
+		/// Removes a client: O(1), the last client takes its place (order doesn't matter) and is told its new slot.
+		/// </summary>
+		internal static void RemoveClient(ILightStoreClient client)
+		{
+			var index = client.LifecycleSlot - 1;
+			if ((uint)index >= (uint)Clients.Count || ReferenceEquals(Clients[index], client) == false)
+				return;
+
+			var last = Clients.Count - 1;
+			var moved = Clients[last];
+			Clients[index] = moved;
+			moved.LifecycleSlot = index + 1;
+			Clients.RemoveAt(last);
+			client.LifecycleSlot = 0;
 		}
 
 		/// <summary>

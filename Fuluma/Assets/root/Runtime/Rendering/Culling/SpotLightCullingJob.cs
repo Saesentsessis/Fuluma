@@ -33,6 +33,10 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 	/// </list>
 	/// </para>
 	/// </remarks>
+	// Performance-tuned in November 2026 and on 2026-12-04, against its generated assembly
+	// (docs/dev/CullingAssembly.md). Remove this comment with any change to the job: performance passes skip what
+	// carries it.
+	// The job includes SpotLightCullingMath and SpotLightCullingCamera: a change there removes this comment too.
 	// CompileSynchronously: the editor otherwise runs the managed version until Burst is ready (skews tests and timings).
 	[BurstCompile(FloatMode = FloatMode.Fast, CompileSynchronously = true)]
 	internal unsafe struct SpotLightCullingJob : IJobParallelForBatch
@@ -104,9 +108,9 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 				// Culled lights are written to bucket 0 too, but its count doesn't move on. The large offset is 0 unless
 				// the camera splits large lights off.
 				var outsideBucket = 1 + lod + math.select(0, largeOffset, large);
-				var bucket = visibility == SpotLightVisibility.Outside ? outsideBucket : InsideBucket;
+				var bucket = visibility == LightVisibility.Outside ? outsideBucket : InsideBucket;
 				lists[bucket * BatchSize + counts[bucket]] = (uint)i;
-				counts[bucket] += visibility == SpotLightVisibility.Culled ? 0 : 1;
+				counts[bucket] += visibility == LightVisibility.Culled ? 0 : 1;
 			}
 
 			for (var b = 0; b < bucketCount; b++)

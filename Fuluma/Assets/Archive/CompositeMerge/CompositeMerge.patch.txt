@@ -1,0 +1,113 @@
+From 5ba5116797d0b94c60b9a216364235e32bd16173 Mon Sep 17 00:00:00 2001
+From: Saesentsessis <61521276+Saesentsessis@users.noreply.github.com>
+Date: Wed, 25 Nov 2026 23:11:52 +0200
+Subject: [PATCH] feat (experiment): render graph light buffer reads urp's
+ depth copy when it exists, so the composite merges with the next pass
+
+Updates:
+- light buffer downsample and depth-aware composite read _CameraDepthTexture when urp makes it anyway (msaa, largeonly without depth input attachment), else the camera's depth attachment
+- the depth-aware composite then keeps the camera's depth attached read-only, so render graph merges it with the next pass rendering into color and depth (renderdoc: urp's transparents follow as the next subpass instead of a new render pass that reloads color and depth)
+
+Not merged: on a mali-g52 and a mali-g77 phone the extra full screen of pixels is gone but gpu cycles are unchanged, and depth written after urp's copy no longer reaches the light buffer (docs/dev/CompatibilityPath.md).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../URP/DownsampledLightBuffer.RenderGraph.cs |  4 +--
+ .../FulumaSpotLightRenderPass.RenderGraph.cs  | 28 +++++++++++++------
+ .../URP/FulumaSpotLightRenderPass.cs          |  4 +--
+ .../Rendering/URP/LightBufferLights.cs        |  2 +-
+ 4 files changed, 25 insertions(+), 13 deletions(-)
+
+diff --git a/Fuluma/Assets/root/Runtime/Rendering/URP/DownsampledLightBuffer.RenderGraph.cs b/Fuluma/Assets/root/Runtime/Rendering/URP/DownsampledLightBuffer.RenderGraph.cs
+index af4e846..31763fa 100644
+--- a/Fuluma/Assets/root/Runtime/Rendering/URP/DownsampledLightBuffer.RenderGraph.cs
++++ b/Fuluma/Assets/root/Runtime/Rendering/URP/DownsampledLightBuffer.RenderGraph.cs
+@@ -62,8 +62,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 
+ 		/// <summary>
+ 		/// Allocates this camera's targets and records the depth downsample from <paramref name="cameraDepth"/>
+-		/// (single-sampled: the camera's depth attachment, URP's resolved <c>_CameraDepthTexture</c> with MSAA, or the
+-		/// depth prepass's depth).
++		/// (single-sampled: the camera's depth attachment, URP's <c>_CameraDepthTexture</c> when URP makes it anyway, or
++		/// the depth prepass's depth).
+ 		/// </summary>
+ 		/// <param name="cameraColor">The camera's color target: the targets copy its dimension and slices (2D, or a
+ 		/// texture array with single-pass XR), so they match how the shaders declare them.</param>
+diff --git a/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaSpotLightRenderPass.RenderGraph.cs b/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaSpotLightRenderPass.RenderGraph.cs
+index 0b0074f..fdc56c4 100644
+--- a/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaSpotLightRenderPass.RenderGraph.cs
++++ b/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaSpotLightRenderPass.RenderGraph.cs
+@@ -19,12 +19,20 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 	internal partial class FulumaSpotLightRenderPass
+ 	{
+ 		/// <summary>
+-		/// Full-resolution depth the light buffer's downsample and depth-aware composite read: the camera's depth attachment
+-		/// itself when it is single-sampled (URP then needn't copy it into <c>_CameraDepthTexture</c>, a whole-screen pass
+-		/// plus a depth store and reload on tile-based GPUs), else URP's resolved copy.
++		/// Full-resolution depth the light buffer's downsample and depth-aware composite read: URP's
++		/// <c>_CameraDepthTexture</c> when URP makes it for this camera anyway (<see cref="NeedsCameraDepthTexture"/>: MSAA,
++		/// whose passes read single samples, or LargeOnly's small lights without a depth input attachment), else the
++		/// camera's depth attachment itself (URP then needn't copy it, a whole-screen pass plus a depth store and reload on
++		/// tile-based GPUs).
+ 		/// </summary>
+-		private static TextureHandle LightBufferDepthSource(UniversalResourceData resources, int msaaSamples)
+-			=> msaaSamples <= 1 ? resources.activeDepthTexture : resources.cameraDepthTexture;
++		/// <remarks>
++		/// Reading the copy leaves the attachment free, so the composite can keep it attached read-only and merge with the
++		/// next pass that renders into the camera's color and depth (<see cref="RecordLowResolutionPasses"/>). Depth written
++		/// after URP took the copy (another feature's geometry between the copy and this pass) is then missing from the
++		/// buffer's depth, as it already is for full-resolution draws reading the copy.
++		/// </remarks>
++		private TextureHandle LightBufferDepthSource(UniversalResourceData resources, int msaaSamples)
++			=> NeedsCameraDepthTexture(msaaSamples) ? resources.cameraDepthTexture : resources.activeDepthTexture;
+ 
+ 		private static void ExecutePass(RasterPassData data, RasterGraphContext context)
+ 		{
+@@ -235,9 +243,13 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 			var sceneDepth = _useSceneDepth ? LightBufferDepthSource(resources, msaaSamples) : TextureHandle.nullHandle;
+ 			var targets = RecordLowResolutionDraw(renderGraph, resources, cameraData, sceneDepth, drawSet, drawName, drawSampler);
+ 
+-			// The bilinear composite keeps the camera's depth attached (read-only, unused) so it merges into the following
+-			// passes; the depth-aware one samples it as a texture, so it can't.
+-			var keepDepthAttached = _lightBuffer.Upsample == LightBufferUpsample.Bilinear && msaaSamples <= 1;
++			// The composite keeps the camera's depth attached (read-only, unused) so it merges into the next pass rendering
++			// into the camera's color and depth (RenderGraph can't merge a pass into one that sampled its target): always
++			// the bilinear one, the depth-aware one when it samples URP's copy instead of the attachment. Measured with
++			// LargeOnly: without it RenderGraph began URP's transparents pass anew, reloading color and depth, even with no
++			// transparent objects (docs/dev/CompatibilityPath.md).
++			var samplesAttachment = _lightBuffer.Upsample == LightBufferUpsample.DepthAware && NeedsCameraDepthTexture(msaaSamples) == false;
++			var keepDepthAttached = samplesAttachment == false && msaaSamples <= 1;
+ 			_lightBuffer.RecordComposite(renderGraph, targets, resources.activeColorTexture, sceneDepth,
+ 				keepDepthAttached ? resources.activeDepthTexture : TextureHandle.nullHandle);
+ 		}
+diff --git a/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaSpotLightRenderPass.cs b/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaSpotLightRenderPass.cs
+index 433c321..ba02163 100644
+--- a/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaSpotLightRenderPass.cs
++++ b/Fuluma/Assets/root/Runtime/Rendering/URP/FulumaSpotLightRenderPass.cs
+@@ -39,8 +39,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 	/// <para>
+ 	/// With a light buffer scale below 1 the lights draw into a downsampled light buffer: all of them, or with
+ 	/// <see cref="LightBufferLights.LargeOnly"/> only the large and camera-inside ones (culling splits them off), the
+-	/// others drawing at full resolution first. The buffer's depth is made from the camera's depth attachment, or from
+-	/// URP's depth texture with MSAA.
++	/// others drawing at full resolution first. The buffer's depth is made from URP's depth texture when URP makes it
++	/// anyway (MSAA; LargeOnly without a depth input attachment), else from the camera's depth attachment.
+ 	/// </para>
+ 	/// <para>
+ 	/// This file holds what doesn't depend on how URP runs the pass: settings, materials, culling and the draw loop.
+diff --git a/Fuluma/Assets/root/Runtime/Rendering/URP/LightBufferLights.cs b/Fuluma/Assets/root/Runtime/Rendering/URP/LightBufferLights.cs
+index b599099..ee2d860 100644
+--- a/Fuluma/Assets/root/Runtime/Rendering/URP/LightBufferLights.cs
++++ b/Fuluma/Assets/root/Runtime/Rendering/URP/LightBufferLights.cs
+@@ -16,7 +16,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
+ 		/// Lights at least <see cref="FulumaRenderFeature.LargeLightScreenSize"/> on screen, and every light the camera is
+ 		/// inside of, draw into the downsampled buffer; smaller lights draw at full resolution. One more raster pass than
+ 		/// <see cref="All"/>. The full-resolution lights read depth as an input attachment where supported (else URP's
+-		/// depth texture); the buffer reads the camera's depth attachment, or URP's depth texture with MSAA.
++		/// depth texture); the buffer then reads URP's depth texture too, else the camera's depth attachment.
+ 		/// </summary>
+ 		[InspectorName("Large Only")]
+ 		LargeOnly = 1
+-- 
+2.32.0.windows.2
+

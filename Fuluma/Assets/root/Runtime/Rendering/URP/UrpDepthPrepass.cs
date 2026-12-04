@@ -18,6 +18,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 	/// <item>the camera needs the depth texture and the renderer's Depth Texture Mode is "Force Prepass";</item>
 	/// <item>depth priming (Forced, or Auto off mobile; no MSAA, base camera).</item>
 	/// </list>
+	/// From Unity 6.2 the prepass draws the renderer's Prepass Layer Mask: a prepass counts only when it draws exactly the
+	/// opaque layers the camera sees, since a depth without some opaque layers (or with layers the opaque pass skips)
+	/// would let the glow through objects the opaque pass draws (or hide it behind objects it doesn't).
 	/// Prepasses other features cause (passes needing normals, or depth before the opaques) aren't visible from public API,
 	/// so they aren't detected (<see cref="LightBufferTiming.BeforeOpaques"/> is the setting for those projects). Cases this
 	/// can't judge (deferred rendering, the Scene view) answer "no prepass": the buffer is then drawn after the opaques,
@@ -32,7 +35,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// <summary>
 		/// What URP's rules ask of the device (<see cref="QueryDevice"/>); <see cref="DeviceFlags.None"/> until queried.
 		/// </summary>
-		private static DeviceFlags s_deviceFlags;
+		private static DeviceFlags _deviceFlags;
 
 #if !UNITY_6000_3_OR_NEWER || (URP_COMPATIBILITY_MODE && !UNITY_6000_4_OR_NEWER)
 		/// <summary>
@@ -50,7 +53,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// <see cref="CompatibilityDepth.Unusable"/>: a prepass whose depth Fuluma can't read in time.
 		/// </summary>
 		/// <param name="passNeedsDepthTexture">Whether Fuluma's own passes ask URP for the depth texture.</param>
-		public static CompatibilityDepth FindCompatibilityDepth(UniversalRendererData data, in CameraState camera,
+		public static CompatibilityDepth FindCompatibilityDepth(UniversalRendererData data, in DepthPrepassCameraState camera,
 			bool passNeedsDepthTexture)
 		{
 			if (data == null || camera.UniversalRenderer == false || camera.IsSceneView)
@@ -60,9 +63,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			if (data.renderingMode == RenderingMode.Deferred || IsDeferredPlus(data))
 				return CompatibilityDepth.None;
 
-			// URP 14 and 17.0 build the prepass from the opaque layers; later versions may use the prepass layers. Either
-			// missing the camera answers "none".
-			if ((data.opaqueLayerMask & camera.CullingMask) == 0 || PrepassLayersMiss(data, camera))
+			// URP 14 and 17.0 build the prepass from the opaque layers; from 6.2 from the prepass layers, which must then
+			// match the opaque layers the camera sees. No visible opaque layer, or different layers, answer "none".
+			if ((data.opaqueLayerMask & camera.CullingMask) == 0 || PrepassLayersDiffer(data, camera))
 				return CompatibilityDepth.None;
 
 			var canCopyDepth = CanCopyDepth(camera.MsaaSamples);
@@ -78,7 +81,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 #endif
 
-
 		/// <summary>
 		/// True when the settings make URP render a full depth prepass for this camera. Its depth is then, after
 		/// <c>AfterRenderingPrePasses</c>, in the camera's depth attachment with depth priming
@@ -87,7 +89,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// <param name="passNeedsDepthTexture">Whether the caller's own pass asks URP for the depth texture (after the
 		/// opaques; it decides whether URP may copy depth, which depth priming needs).</param>
 		/// <param name="inDepthAttachment">Whether the prepass depth is the camera's depth attachment (primed).</param>
-		public static bool Renders(UniversalRendererData data, in CameraState camera, bool passNeedsDepthTexture,
+		public static bool Renders(UniversalRendererData data, in DepthPrepassCameraState camera, bool passNeedsDepthTexture,
 			out bool inDepthAttachment)
 		{
 			inDepthAttachment = false;
@@ -105,10 +107,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				return false;
 #endif
 
-			// URP skips the prepass when no prepass layer is visible to the camera. Before Unity 6.2 (no prepass layer
-			// mask) the prepass draws the opaque layers.
+			// URP skips the prepass when no prepass layer is visible to the camera. A prepass whose visible layers differ
+			// from the opaque ones doesn't hold the opaques' depth: answer "no prepass" (the buffer is drawn after the
+			// opaques). Before Unity 6.2 (no prepass layer mask) the prepass draws the opaque layers.
 #if UNITY_6000_2_OR_NEWER
-			if ((data.prepassLayerMask & camera.CullingMask) == 0)
+			if (PrepassLayersDiffer(data, camera))
 				return false;
 #else
 			if ((data.opaqueLayerMask & camera.CullingMask) == 0)
@@ -125,7 +128,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			return prepassForTexture || priming;
 		}
 
-		private static bool UsesDepthPriming(UniversalRendererData data, in CameraState camera, bool needsDepth,
+		private static bool UsesDepthPriming(UniversalRendererData data, in DepthPrepassCameraState camera, bool needsDepth,
 			bool canCopyDepth)
 		{
 #if UNITY_ANDROID || UNITY_IOS || UNITY_TVOS || UNITY_EMBEDDED_LINUX
@@ -148,7 +151,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 #if !UNITY_6000_3_OR_NEWER || (URP_COMPATIBILITY_MODE && !UNITY_6000_4_OR_NEWER)
-		private static bool UsesDepthPrimingCompatibility(UniversalRendererData data, in CameraState camera, bool canCopyDepth)
+		private static bool UsesDepthPrimingCompatibility(UniversalRendererData data, in DepthPrepassCameraState camera, bool canCopyDepth)
 		{
 #if UNITY_ANDROID || UNITY_IOS || UNITY_TVOS || UNITY_EMBEDDED_LINUX
 			const bool recommended = false;
@@ -177,12 +180,18 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			=> false;
 #endif
 
-		private static bool PrepassLayersMiss(UniversalRendererData data, in CameraState camera)
+#endif
+
+		/// <summary>
+		/// Whether the prepass misses the camera, or draws other layers than the opaque pass among those the camera sees
+		/// (Unity 6.2+; before it the prepass draws the opaque layers).
+		/// </summary>
+		private static bool PrepassLayersDiffer(UniversalRendererData data, in DepthPrepassCameraState camera)
 #if UNITY_6000_2_OR_NEWER
-			=> (data.prepassLayerMask & camera.CullingMask) == 0;
+			=> (data.prepassLayerMask & camera.CullingMask) == 0
+			   || ((data.prepassLayerMask ^ data.opaqueLayerMask) & camera.CullingMask) != 0;
 #else
 			=> false;
-#endif
 #endif
 
 		/// <summary>
@@ -191,21 +200,24 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		private static bool CanCopyDepth(int msaaSamples)
 		{
-			if (s_deviceFlags == DeviceFlags.None)
-				s_deviceFlags = QueryDevice();
+			if (_deviceFlags == DeviceFlags.None)
+				_deviceFlags = QueryDevice();
 
-			return (s_deviceFlags & (msaaSamples > 1 ? DeviceFlags.CopiesMsaaDepth : DeviceFlags.CopiesDepth)) != 0;
+			return (_deviceFlags & (msaaSamples > 1 ? DeviceFlags.CopiesMsaaDepth : DeviceFlags.CopiesDepth)) != 0;
 		}
 
 		/// <summary>
-		/// Whether this device runs WebGL or WebGPU, where URP never primes depth.
+		/// Whether URP turns depth priming off for the web (WebGL and WebGPU). URP decides it at compile time, so it is
+		/// also true in the Editor while the build target is WebGL, and false for WebGPU on any other target: this
+		/// mirrors that exactly.
 		/// </summary>
 		private static bool IsWebGl()
 		{
-			if (s_deviceFlags == DeviceFlags.None)
-				s_deviceFlags = QueryDevice();
-
-			return (s_deviceFlags & DeviceFlags.WebGl) != 0;
+#if PLATFORM_WEBGL
+			return true;
+#else
+			return false;
+#endif
 		}
 
 		private static DeviceFlags QueryDevice()
@@ -217,98 +229,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			if (SystemInfo.supportsMultisampledTextures != 0 && SystemInfo.graphicsDeviceType != GraphicsDeviceType.OpenGLES3)
 				flags |= DeviceFlags.CopiesMsaaDepth;
 
-			var webGl = Application.platform == RuntimePlatform.WebGLPlayer;
-#if UNITY_6000_0_OR_NEWER
-			webGl |= SystemInfo.graphicsDeviceType == GraphicsDeviceType.WebGPU;
-#endif
-			if (webGl)
-				flags |= DeviceFlags.WebGl;
-
 			return flags;
-		}
-
-		/// <summary>
-		/// What the rule reads from a camera, taken from whichever camera data the render path has. Fields are ordered
-		/// by size, largest first.
-		/// </summary>
-		[StructLayout(LayoutKind.Sequential)]
-		public readonly struct CameraState
-		{
-#if UNITY_6000_0_OR_NEWER
-			public static CameraState From(UniversalCameraData cameraData)
-				=> new(cameraData.renderer, cameraData.isSceneViewCamera, cameraData.camera, cameraData.requiresDepthTexture,
-					cameraData.renderType, cameraData.clearDepth, cameraData.targetTexture,
-					cameraData.cameraTargetDescriptor.msaaSamples);
-#endif
-
-#if !UNITY_6000_3_OR_NEWER || (URP_COMPATIBILITY_MODE && !UNITY_6000_4_OR_NEWER)
-			public static CameraState From(in CameraData cameraData)
-				=> new(cameraData.renderer, cameraData.isSceneViewCamera, cameraData.camera, cameraData.requiresDepthTexture,
-					cameraData.renderType, cameraData.clearDepth, cameraData.targetTexture,
-					cameraData.cameraTargetDescriptor.msaaSamples);
-#endif
-
-			public readonly RenderTexture TargetTexture;
-			public readonly int CullingMask;
-			public readonly CameraRenderType RenderType;
-			public readonly Flags State;
-
-			/// <summary>
-			/// The camera target's MSAA sample count (1 to 8).
-			/// </summary>
-			public readonly byte MsaaSamples;
-
-			private CameraState(ScriptableRenderer renderer, bool isSceneView, Camera camera, bool requiresDepthTexture,
-				CameraRenderType renderType, bool clearDepth, RenderTexture targetTexture, int msaaSamples)
-			{
-				TargetTexture = targetTexture;
-				CullingMask = camera.cullingMask;
-				RenderType = renderType;
-				// Qualified: inside this struct, UniversalRenderer names the property.
-				State = (renderer is UnityEngine.Rendering.Universal.UniversalRenderer ? Flags.UniversalRenderer : Flags.None)
-				        | (isSceneView ? Flags.SceneView : Flags.None)
-				        | (requiresDepthTexture ? Flags.RequiresDepthTexture : Flags.None)
-				        | (clearDepth ? Flags.ClearDepth : Flags.None)
-				        | (camera.cameraType == CameraType.Reflection ? Flags.Reflection : Flags.None);
-				MsaaSamples = (byte)math.clamp(msaaSamples, 1, byte.MaxValue);
-			}
-
-			/// <summary>
-			/// The camera renders with URP's Universal Renderer (not the 2D one).
-			/// </summary>
-			public bool UniversalRenderer => (State & Flags.UniversalRenderer) != 0;
-
-			public bool IsSceneView => (State & Flags.SceneView) != 0;
-
-			public bool RequiresDepthTexture => (State & Flags.RequiresDepthTexture) != 0;
-
-			public bool ClearDepth => (State & Flags.ClearDepth) != 0;
-
-			public bool IsReflection => (State & Flags.Reflection) != 0;
-
-			/// <summary>
-			/// The camera's yes/no properties, packed into one byte.
-			/// </summary>
-			[System.Flags]
-			public enum Flags : byte
-			{
-				None = 0,
-				UniversalRenderer = 1 << 0,
-				SceneView = 1 << 1,
-				RequiresDepthTexture = 1 << 2,
-				ClearDepth = 1 << 3,
-				Reflection = 1 << 4
-			}
-		}
-
-		[System.Flags]
-		private enum DeviceFlags : byte
-		{
-			None = 0,
-			Queried = 1 << 0,
-			CopiesDepth = 1 << 1,
-			CopiesMsaaDepth = 1 << 2,
-			WebGl = 1 << 3
 		}
 
 #if !UNITY_6000_3_OR_NEWER || (URP_COMPATIBILITY_MODE && !UNITY_6000_4_OR_NEWER)
@@ -339,5 +260,14 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			Unusable
 		}
 #endif
+
+		[System.Flags]
+		private enum DeviceFlags : byte
+		{
+			None = 0,
+			Queried = 1 << 0,
+			CopiesDepth = 1 << 1,
+			CopiesMsaaDepth = 1 << 2
+		}
 	}
 }

@@ -8,8 +8,8 @@ using UnityEngine;
 namespace Saesentsessis.Fuluma.Rendering.Proxy
 {
 	/// <summary>
-	/// The proxy mesh LODs fake spot lights are drawn with: per LOD the vertex rings of its cap and the screen size from
-	/// which it is used. Assigned to the Fuluma renderer feature; without one, a built-in set of three LODs is used.
+	/// The proxy mesh LODs fake spot lights are drawn with: per LOD the vertex rings of its cap, the screen size from
+	/// which it is used and how accurately its lights are shaded. Assigned to the Fuluma renderer feature; without one, a built-in set of three LODs is used.
 	/// </summary>
 	[CreateAssetMenu(fileName = "New Spot Light Proxy Array", menuName = "Saesentsessis/Fuluma/Spot Light Proxy Array Descriptor")]
 	public class SpotLightProxyArrayDescriptor : ScriptableObject
@@ -47,13 +47,14 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 		/// Copies the LODs into native memory. The caller owns the result and must dispose it.
 		/// </summary>
 		/// <param name="allocator">Allocator of the result's arrays.</param>
-		/// <returns>Every LOD's band resolutions, range and screen size.</returns>
+		/// <returns>Every LOD's band resolutions, range, screen size and quality.</returns>
 		internal SpotLightProxyArrayData CreateData(Allocator allocator)
 		{
 			var data = new SpotLightProxyArrayData(
 				new NativeArray<int>(CountBands(), allocator, NativeArrayOptions.UninitializedMemory),
 				new NativeArray<BufferRange>(lods.Length, allocator, NativeArrayOptions.UninitializedMemory),
-				new NativeArray<float>(lods.Length, allocator, NativeArrayOptions.UninitializedMemory));
+				new NativeArray<float>(lods.Length, allocator, NativeArrayOptions.UninitializedMemory),
+				new NativeArray<LightQuality>(lods.Length, allocator, NativeArrayOptions.UninitializedMemory));
 
 			try
 			{
@@ -76,28 +77,37 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 		{
 			var count = 0;
 
+			// A missing entry adds nothing here; CopyLods rejects it.
 			for (var i = 0; i < lods.Length; i++)
-				count += lods[i].BandResolutions.Length;
+			{
+				if (lods[i] != null)
+					count += lods[i].BandResolutions.Length;
+			}
 
 			return count;
 		}
 
 		/// <summary>
-		/// Writes every LOD's band resolutions back to back, its range within them and its screen size.
+		/// Writes every LOD's band resolutions back to back, its range within them, its screen size and its quality. A
+		/// missing entry fails here with an <see cref="ArgumentException"/>, like a LOD without bands fails in the mesh
+		/// builder: the render pass then falls back to the built-in LODs (as the point light descriptor does).
 		/// </summary>
 		private unsafe void CopyLods(in SpotLightProxyArrayData data)
 		{
 			var resolutions = (int*)data.Resolutions.GetUnsafePtr();
 			var lodRanges = data.LodRanges; // views of the same memory
 			var screenSizes = data.ScreenSizes;
+			var qualities = data.Qualities;
 			var offset = 0;
 
 			for (var i = 0; i < lods.Length; i++)
 			{
-				var source = lods[i].BandResolutions;
+				var lod = lods[i] ?? throw new ArgumentException($"Spot light proxy LOD {i} is missing.");
+				var source = lod.BandResolutions;
 
 				lodRanges[i] = new BufferRange(offset, source.Length);
-				screenSizes[i] = lods[i].ScreenSize;
+				screenSizes[i] = lod.ScreenSize;
+				qualities[i] = lod.Quality;
 
 				fixed (int* sourcePtr = source)
 					UnsafeUtility.MemCpy(resolutions + offset, sourcePtr, (long)source.Length * sizeof(int));

@@ -4,10 +4,19 @@
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
 // SRGBToLinear: the light color is converted in linear-space projects.
 #include "Packages/com.unity.render-pipelines.core/ShaderLibrary/Color.hlsl"
-#include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareDepthTexture.hlsl"
+#include "../ShaderLibrary/FulumaLightCommon.hlsl"
+#include "../ShaderLibrary/FulumaSceneDepth.hlsl"
 
-// Largest MSAA sample count the nearest-sample depth loop handles.
-#define FULUMA_MAX_MSAA_SAMPLES 8
+// Two-color gradient profiles are profiled lights too: every profiled path applies, with paired integrals.
+#if defined(_FULUMA_SPOT_PROFILE_2COLOR) && !defined(_FULUMA_SPOT_PROFILE)
+#define _FULUMA_SPOT_PROFILE
+#endif
+
+// Variants that read the shared chord table: profiled lights (_FULUMA_SPOT_PROFILE, every LOD) and unprofiled lights' inner
+// cone (_FULUMA_SPOT_INNER_TABLE, Accurate).
+#if defined(_FULUMA_SPOT_PROFILE) || defined(_FULUMA_SPOT_INNER_TABLE)
+#define FULUMA_SPOT_CHORD_TABLE
+#endif
 
 // ---------------------------------------------------------------------------------------------------------------------
 // GPU data. Layouts must match Runtime/Data/PackedTransformData.cs and Runtime/Data/PackedSpotLightData.cs (16 B each).
@@ -22,54 +31,71 @@ struct FulumaPackedSpotLightData
 {
     uint packedColor;       // RGBA8, R in the lowest byte; A is an intensity multiplier
     float range;
-    float cosOuter;         // cosine of the outer half-angle
+    uint packedOuter;       // low 16 bits: half 1 - cos(outer half-angle), high 16 bits: profile index
     uint packedHalves;      // low 16 bits: half angleScale, high 16 bits: half intensity
 };
 
-// Clip box variants, one per clip class (FulumaSpotLightRenderPass draws each class with its own): _FULUMA_CLIP_BOX_SINGLE
-// for lights with one box, _FULUMA_CLIP_BOX_PAIR for one keep and one subtract box, _FULUMA_CLIP_BOX_UNION for two keep
-// boxes, _FULUMA_CLIP_BOX_EXCLUDE for two subtract boxes, _FULUMA_CLIP_BOXES for the rest (three or four boxes; or any
-// lights, when culling didn't sort them).
-#if defined(_FULUMA_CLIP_BOX_SINGLE) || defined(_FULUMA_CLIP_BOX_PAIR) || defined(_FULUMA_CLIP_BOX_UNION) \
-    || defined(_FULUMA_CLIP_BOX_EXCLUDE) || defined(_FULUMA_CLIP_BOXES)
-#define FULUMA_CLIPPING
-#endif
-
-// Every clip variant transforms its boxes in the vertex stage (FulumaSpotLightForwardPass.hlsl): the pixel gets each
-// box's ray in box space through varyings and does no buffer loads or matrix math. The general variant (up to four
-// boxes) packs its four boxes' terms into float4s (FULUMA_CLIP_BOX_PACKED_VARYINGS) to stay well inside the 15 fragment
-// input rows GLES 3.0 guarantees.
-#if defined(_FULUMA_CLIP_BOX_SINGLE) || defined(_FULUMA_CLIP_BOX_PAIR) || defined(_FULUMA_CLIP_BOX_UNION) \
-    || defined(_FULUMA_CLIP_BOX_EXCLUDE)
-#define FULUMA_CLIP_BOX_VARYINGS
-#endif
-#if defined(_FULUMA_CLIP_BOX_PAIR) || defined(_FULUMA_CLIP_BOX_UNION) || defined(_FULUMA_CLIP_BOX_EXCLUDE)
-#define FULUMA_CLIP_BOX_PAIR_VARYINGS
-#endif
-#if defined(_FULUMA_CLIP_BOXES)
-#define FULUMA_CLIP_BOX_PACKED_VARYINGS
-#endif
-
-#if defined(FULUMA_CLIPPING)
-#include "../ShaderLibrary/ClipBoxes.hlsl"
-#endif
+// Clip box variants (one per clip class) and the clip box library.
+#include "../ShaderLibrary/ClipBoxVariants.hlsl"
 
 // The light data's buffers and loaders, per GPU buffer type.
 #include "FulumaSpotLightStorage.hlsl"
-
-// MSAA sample count of the depth input attachment (only read by the _DEPTH_AS_INPUT_ATTACHMENT_MSAA variant).
-int _FulumaMsaaSampleCount;
 
 // Shape of the proxy LOD this draw uses, set per draw by the pass (SpotLightProxyShape.cs). x: cos(pi / rim segments),
 // y: largest cap face angle per radian of the widened half-angle.
 float4 _FulumaSpotProxyShape;
 
+// The scalars share the first 16 B register, then the float4s: 48 B (a float4 can't straddle a register, so a scalar
+// after them would take a register of its own).
 CBUFFER_START(UnityPerMaterial)
     float _Intensity;
-    float _FulumaNearFadeDistance;  // _FULUMA_NEAR_FADE: eye-depth distance past the near plane over which the glow fades in
+    float _FulumaNearFadeScale;     // inside pass: 1 / the eye-depth distance past the near plane over which the glow fades in (1e9: no fade)
     float _FulumaClipPieceLimit;    // _FULUMA_CLIP_BOXES: most pieces of a ray integrated (3 to 5), the rest merge
-    float4 _FulumaPhase;            // _FULUMA_PHASE_HG: (a, b, m) of the phase function, see FulumaSpotPhase
+    float _FulumaSpotChordSlice;    // _FULUMA_SPOT_INNER_TABLE: the Scattering settings' slice of the shared table
+    float4 _FulumaPhase;            // xyz, _FULUMA_PHASE_HG: (a, b, m) of the phase function, see FulumaSpotPhase; w: the
+                                    // lamp's padding (source radius^2, 0 for a point lamp), FulumaMakeSpotSampleConstants
+    float4 _FulumaSpotChordScale;   // FULUMA_SPOT_CHORD_TABLE: the chord table's addressing (PointLightChordTable.ShaderScale)
+    float4 _FulumaSpotProfileParams; // _FULUMA_SPOT_PROFILE: x: entries of the profile-to-row remap, y: 1 / rows of the
+                                     // per-slice textures, z: the colored profiles' first row (their slice is row - z)
 CBUFFER_END
+
+// FULUMA_SPOT_CHORD_TABLE: the shared chord table array Q(h, phi) (LookupTableRegistry.cs, PointLightChordTable.cs); the
+// slice baked from the Scattering settings is _FulumaSpotChordSlice, a profiled light's comes from the remap. Bilinear,
+// clamped.
+TEXTURE2D_ARRAY(_FulumaSpotChordTable);
+SAMPLER(sampler_FulumaSpotChordTable);
+
+// _FULUMA_SPOT_PROFILE: profile slot to chord table slice (R16_SFloat, -1: no slice yet, the light is skipped for the
+// frame; FulumaSpotLightRenderPass.UpdateRemap), read with a load in the vertex stage. Laid out in rows of 256 slots
+// (FULUMA_PROFILE_REMAP_WIDTH): slot s at (s & 255, s >> 8), so every one of the store's 65535 slots stays addressable.
+Texture2D<float> _FulumaSpotProfileSlices;
+
+// _FULUMA_SPOT_PROFILE: rows per chord table slice (a slice belongs to one profile; FulumaSpotLightRenderPass
+// .UploadProfileData), as many rows as the table has slices, five texels each (RGBA32F, loaded): the weighted Fast path's
+// radial proxy's eight coefficients in d / range and phase constants (a, b, m); then the core color with the gradient
+// and the edge color (linear; white for monochrome profiles).
+Texture2D<float4> _FulumaSpotProfileData;
+#define FULUMA_SPOT_PROFILE_CORE_TEXEL 3
+
+#if defined(_FULUMA_SPOT_PROFILE_2COLOR)
+// Two-color gradient profiles: the colored table array (LookupTableKind.PointColored, RGBA16F: the chord table's two sides in
+// RG, the integral with the profile's Blend weight inside it in BA; one slice per colored profile, the chord table's layout).
+TEXTURE2D_ARRAY(_FulumaSpotColoredTable);
+SAMPLER(sampler_FulumaSpotColoredTable);
+#endif
+
+// _FULUMA_SPOT_PROFILE: per slice a row of FULUMA_SPOT_ANGULAR_SAMPLES texels (RG16F, bilinear, clamped): R the angular
+// profile P at x = i / (n - 1), G its mean M along a segment between two points of the outer cone at u = x / (1 + x)
+// (Fast candidate A).
+TEXTURE2D(_FulumaSpotAngularTable);
+SAMPLER(sampler_FulumaSpotAngularTable);
+#define FULUMA_SPOT_ANGULAR_SAMPLES 256.0
+
+// The table slice of a profiled light's profile, or -1 while it has none (first used after this frame's settle).
+float FulumaSpotSliceOfProfile(uint profile)
+{
+    return profile < (uint)_FulumaSpotProfileParams.x ? round(_FulumaSpotProfileSlices.Load(FulumaProfileRemapTexel(profile))) : -1.0;
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Decoded light
@@ -82,10 +108,14 @@ struct FulumaSpotLight
     float cosOuter;
     float angleScale;   // 1 / (cosInner - cosOuter)
     float3 radiance;    // linear color * intensity * alpha * material intensity
+    uint profile;       // the light's profile slot in its store (0: unprofiled)
+    float slice;        // _FULUMA_SPOT_PROFILE: the profile's data row (fragment stage; 0 elsewhere): its chord table slice,
+                        // or for _FULUMA_SPOT_PROFILE_2COLOR _FulumaSpotProfileParams.z plus its colored table slice
+    float3 gradientRadiance; // _FULUMA_SPOT_PROFILE_2COLOR: (edge - core) times the radiance (radiance is core times it)
 };
 
 // Inverse of QuaternionUtils.PackPolar / ToPolarRotation (Runtime/Utils/QuaternionUtils.cs):
-// azimuth = atan2(x, z) in [-pi, pi], elevation = asin(y) in [-pi/2, pi/2].
+// azimuth = atan2(x, z) in [-pi, pi], elevation = atan2(y, sqrt(x^2 + z^2)) in [-pi/2, pi/2], each unorm16 (rounded).
 float3 FulumaDecodePolarDirection(uint packed)
 {
     float azimuth = ((packed >> 16) / 65535.0 * 2.0 - 1.0) * PI;
@@ -96,11 +126,6 @@ float3 FulumaDecodePolarDirection(uint packed)
     sincos(elevation, sinElevation, cosElevation);
 
     return float3(cosElevation * sinAzimuth, sinElevation, cosElevation * cosAzimuth);
-}
-
-float4 FulumaDecodeRGBA8(uint packed)
-{
-    return float4(packed & 0xFF, (packed >> 8) & 0xFF, (packed >> 16) & 0xFF, packed >> 24) / 255.0;
 }
 
 // Decodes a light loaded with FulumaLoadDrawLight (FulumaSpotLightStorage.hlsl).
@@ -118,54 +143,13 @@ FulumaSpotLight FulumaDecodeSpotLight(FulumaPackedTransformData transform, Fulum
     light.position = transform.position;
     light.direction = FulumaDecodePolarDirection(transform.packedDirection);
     light.range = data.range;
-    light.cosOuter = data.cosOuter;
+    light.cosOuter = 1.0 - f16tof32(data.packedOuter & 0xFFFF);
     light.angleScale = f16tof32(data.packedHalves & 0xFFFF);
     light.radiance = color.rgb * (intensity * color.a * _Intensity);
+    light.profile = data.packedOuter >> 16;
+    light.slice = 0.0;
+    light.gradientRadiance = 0.0;
     return light;
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-// Scene depth: input attachment when the platform supports reading depth that way, else URP's _CameraDepthTexture.
-// Drawn into a downsampled light buffer: the low-resolution depth the pass made (farthest depth of each block, or
-// farthest and nearest alternating for the depth-aware composite), at this low-resolution pixel, as linear eye depth
-// (not raw depth).
-
-#if defined(_DEPTH_LOW_RES)
-#include "../../LightBuffer/FulumaLowResDepth.hlsl"
-FULUMA_LOW_RES_DEPTH_TEXTURE(_FulumaLowResDepth);
-#endif
-
-float LoadFulumaSceneDepth(float2 fragCoord)
-{
-#if defined(_DEPTH_LOW_RES)
-    return FULUMA_LOAD_LOW_RES_DEPTH(_FulumaLowResDepth, uint2(fragCoord));
-#elif defined(_DEPTH_AS_INPUT_ATTACHMENT) && UNITY_VERSION >= 60060000
-    // URP declares FetchSceneDepth from Unity 6000.6 (UNITY_VERSION is 60060000 there: 6000.3.0 is 60030000, measured).
-    // Fuluma never enables the input attachment variants before that (no API to bind it), so older versions
-    // compile them as the depth-texture path below.
-    return FetchSceneDepth(fragCoord);
-#elif defined(_DEPTH_AS_INPUT_ATTACHMENT_MSAA) && UNITY_VERSION >= 60060000
-    // Nearest of all samples: the glow never reaches past geometry covering any part of the pixel.
-    float nearest = FetchSceneDepth(fragCoord, 0);
-
-    UNITY_UNROLL
-    for (int i = 1; i < FULUMA_MAX_MSAA_SAMPLES; i++)
-    {
-        if (i >= _FulumaMsaaSampleCount)
-            break;
-
-        float sampleDepth = FetchSceneDepth(fragCoord, i);
-    #if UNITY_REVERSED_Z
-        nearest = max(nearest, sampleDepth);
-    #else
-        nearest = min(nearest, sampleDepth);
-    #endif
-    }
-
-    return nearest;
-#else
-    return LoadSceneDepth(uint2(fragCoord));
-#endif
 }
 
 #endif // FULUMA_SPOT_LIGHT_INPUT_INCLUDED

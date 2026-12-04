@@ -17,14 +17,6 @@ public sealed class MobileGpuStats : MonoBehaviour
 	private const string LogStatsArgument = "-fulumaLogStats";
 	private const float Interval = 1f;
 
-	private readonly List<(string Label, ProfilerRecorder Recorder, double Sum)> _counters = new();
-	private readonly FrameTiming[] _timings = new FrameTiming[1];
-	private readonly StringBuilder _text = new();
-
-	private double _cpuSum, _gpuSum, _frameSum;
-	private int _timedFrames, _frames;
-	private float _elapsed;
-
 	[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
 	private static void CreateIfRequested()
 	{
@@ -60,6 +52,23 @@ public sealed class MobileGpuStats : MonoBehaviour
 			Screen.SetResolution(Screen.width, Screen.height, Screen.fullScreenMode, best);
 	}
 
+	private static string ListRefreshRates()
+	{
+		var rates = new SortedSet<int>();
+		foreach (var mode in Screen.resolutions)
+			rates.Add(Mathf.RoundToInt((float)mode.refreshRateRatio.value));
+
+		return string.Join("/", rates);
+	}
+
+	private readonly List<(string Label, ProfilerRecorder Recorder, double Sum)> _counters = new();
+	private readonly FrameTiming[] _timings = new FrameTiming[1];
+	private readonly StringBuilder _text = new();
+
+	private double _cpuSum, _gpuSum, _frameSum;
+	private int _timedFrames, _frames;
+	private float _elapsed;
+
 	private void OnEnable()
 	{
 		var mali = SystemMetricsMali.Instance;
@@ -90,25 +99,6 @@ public sealed class MobileGpuStats : MonoBehaviour
 		Add("Visible primitives", mali.GpuVisiblePrimitives);
 		Add("Ext read bytes", mali.GpuMemoryReadBytes);
 		Add("Ext write bytes", mali.GpuMemoryWriteBytes);
-	}
-
-	private static string ListRefreshRates()
-	{
-		var rates = new SortedSet<int>();
-		foreach (var mode in Screen.resolutions)
-			rates.Add(Mathf.RoundToInt((float)mode.refreshRateRatio.value));
-
-		return string.Join("/", rates);
-	}
-
-	private void Add(string label, Unity.Profiling.LowLevel.Unsafe.ProfilerRecorderHandle handle)
-	{
-		if (handle.Valid == false)
-			return;
-
-		var recorder = new ProfilerRecorder(handle, 1, ProfilerRecorderOptions.Default);
-		recorder.Start();
-		_counters.Add((label, recorder, 0.0));
 	}
 
 	private void OnDisable()
@@ -142,6 +132,16 @@ public sealed class MobileGpuStats : MonoBehaviour
 
 		if (_elapsed >= Interval)
 			Flush();
+	}
+
+	private void Add(string label, Unity.Profiling.LowLevel.Unsafe.ProfilerRecorderHandle handle)
+	{
+		if (handle.Valid == false)
+			return;
+
+		var recorder = new ProfilerRecorder(handle, 1, ProfilerRecorderOptions.Default);
+		recorder.Start();
+		_counters.Add((label, recorder, 0.0));
 	}
 
 	private void Flush()

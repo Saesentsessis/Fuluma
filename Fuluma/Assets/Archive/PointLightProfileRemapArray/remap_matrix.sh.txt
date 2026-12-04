@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Point light profile remap on one phone: the R16_UInt texture (one vertex-stage load) against the material array (~6 ALU
+# per vertex), 1024 static point lights, 300 occluders, full resolution, no MSAA, point LODs, g 0.8, 128 rows, compute bake.
+# <rounds> interleaved rounds, 22 s each with frozen lights, GPU counters of the last 3 s. Installs Fuluma_lut.apk first.
+# Usage: ANDROID_SERIAL=<serial> remap_matrix.sh <rounds>
+set -u
+DIR="$(dirname "$0")"
+ROUNDS=$1
+ADB="/c/Program Files/Unity/Hub/Editor/6000.7.0b4/Editor/Data/PlaybackEngines/AndroidPlayer/SDK/platform-tools/adb.exe"
+"$ADB" install -r "$DIR/Fuluma_lut.apk" | tail -n 1
+"$ADB" shell pm list packages | grep -q com.saesentsessis.fuluma.profiling || { echo "install failed"; exit 1; }
+MODEL=$("$ADB" shell getprop ro.product.model | tr -d '\r')
+
+COMMON="-fulumaLightCount 0 -fulumaPointLightCount 1024 -fulumaOccluders 300 -fulumaMsaa 1 -fulumaLightBufferScale 1 -fulumaFalloff RangeScaled -fulumaGlare None -fulumaPhase HenyeyGreenstein -fulumaAnisotropy 0.8 -fulumaPointLutBaking PreferGPUCompute -fulumaPointLutRows 128 -fulumaPointLods"
+CONFIGS=(
+	"texture|-fulumaFreezeLights"
+	"array|-fulumaPointProfileArray"
+)
+
+for round in $(seq 1 "$ROUNDS"); do
+	for entry in "${CONFIGS[@]}"; do
+		name="${entry%%|*}"; args="${entry#*|}"
+		run="remap_r${round}_$name"
+		# shellcheck disable=SC2086
+		bash "$DIR/android_run.sh" "$run" 22 -fulumaFreezeLights $args $COMMON > /dev/null
+		log="$DIR/Captures/Android/$MODEL/$run.log"
+		cycles=$(grep '\[FulumaGpu\] frame' "$log" | tail -n 3 | sed 's/.*\[FulumaGpu\] //' \
+			| awk -F'|' '{split($2,a," "); c+=a[4]; n++} END{if (n) printf "%.2f", c/n/1e6; else printf "n/a"}')
+		drawn=$(grep 'Fuluma point lights:' "$log" | tail -n 1 | sed -E 's/.*static, ([0-9]+) drawn.*per LOD ([0-9 \/]+).*/\1 (\2)/')
+		path=$(grep 'Point scattering' "$log" | tail -n 1 | sed -E 's/.*Point scattering //')
+		thermal=$(grep -m1 'Thermal Status' "$log" | sed 's/.*: //')
+		printf "%-10s r%s %-17s cycles %7sM  drawn %-22s thermal %-3s %s\n" "$MODEL" "$round" "$name" "$cycles" "$drawn" "$thermal" "$path"
+	done
+done

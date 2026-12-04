@@ -37,9 +37,11 @@ namespace Saesentsessis.Fuluma.Editor.Components
 				FulumaShapes.ClipBoxGizmo(box.transform.localToWorldMatrix, box.Shape, BoxColor);
 		}
 
+		private readonly RegistrationStatus _status = new();
+
 		private BoxBoundsHandle _handle;
 
-		private readonly RegistrationStatus _status = new();
+		private void OnEnable() => _handle = new BoxBoundsHandle { wireframeColor = BoxColor, handleColor = BoxColor };
 
 		/// <inheritdoc/>
 		public override void OnInspectorGUI()
@@ -48,19 +50,6 @@ namespace Saesentsessis.Fuluma.Editor.Components
 				DrawStatus((FakeLightClipBox)target);
 
 			base.OnInspectorGUI();
-		}
-
-		private void OnEnable() => _handle = new BoxBoundsHandle { wireframeColor = BoxColor, handleColor = BoxColor };
-
-		private void DrawStatus(FakeLightClipBox box)
-		{
-			var registered = box.TryGetRegistration(out var store, out var handle);
-			var reason = registered ? default
-				: EditorUtility.IsPersistent(box) ? RegistrationStatus.PrefabAsset
-				: box.isActiveAndEnabled == false ? RegistrationStatus.Disabled
-				: RegistrationStatus.Unknown;
-
-			_status.Draw(RegistrationStatus.Subject.ClipBox, box.OverrideStore, registered, store, handle.Mode, reason);
 		}
 
 		private void OnSceneGUI()
@@ -82,6 +71,17 @@ namespace Saesentsessis.Fuluma.Editor.Components
 				box.Shape = new ClipBoxData { Center = _handle.center, Size = _handle.size };
 				PrefabUtility.RecordPrefabInstancePropertyModifications(box);
 			}
+		}
+
+		private void DrawStatus(FakeLightClipBox box)
+		{
+			var registered = box.TryGetRegistration(out var store, out var handle);
+			var reason = registered ? default
+				: EditorUtility.IsPersistent(box) ? RegistrationStatus.PrefabAsset
+				: box.isActiveAndEnabled == false ? RegistrationStatus.Disabled
+				: RegistrationStatus.Unknown;
+
+			_status.Draw(RegistrationStatus.Subject.ClipBox, box.OverrideStore, registered, store, handle.Mode, reason);
 		}
 	}
 }

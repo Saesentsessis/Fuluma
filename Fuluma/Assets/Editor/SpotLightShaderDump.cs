@@ -12,8 +12,8 @@ using Unity.Scripting.LifecycleManagement;
 namespace Saesentsessis.Fuluma.Editor.Tools
 {
 	/// <summary>
-	/// Compiles every variant of the spot light shader for several graphics APIs and writes the compiled blobs to disk,
-	/// for disassembly and offline analysis (fxc/dxc, spirv-dis/spirv-cross, Mali Offline Compiler, ...).
+	/// Compiles listed variants of the spot and point light shaders for several graphics APIs and writes the compiled blobs
+	/// to disk, for disassembly and offline analysis (fxc/dxc, spirv-dis/spirv-cross, Mali Offline Compiler, ...).
 	/// See docs/dev/ShaderInspection.md.
 	/// </summary>
 	/// <remarks>
@@ -26,19 +26,14 @@ namespace Saesentsessis.Fuluma.Editor.Tools
 #endif
 	public static class SpotLightShaderDump
 	{
-		// Each shader goes to its own subfolder, so variants can be dumped side by side for comparison (add entries here).
-		private static readonly (string name, string folder)[] Shaders =
-		{
-			("Hidden/Fuluma/Analytical/SpotLight", "SpotLight")
-		};
 		private const string DefaultDirectory = "Temp/FulumaShaderDump";
 		private const string DirectoryArgument = "-fulumaShaderDumpDir";
 
 		private static readonly string[][] DepthVariants =
 		{
 			Array.Empty<string>(),
-			new[] { "_DEPTH_AS_INPUT_ATTACHMENT" },
-			new[] { "_DEPTH_AS_INPUT_ATTACHMENT_MSAA" },
+			new[] { "_FULUMA_DEPTH_INPUT_ATTACHMENT" },
+			new[] { "_FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA" },
 			new[] { "_DEPTH_LOW_RES" },
 			new[] { "_FULUMA_CLIP_BOX_SINGLE" },
 			new[] { "_FULUMA_CLIP_BOX_PAIR" },
@@ -49,8 +44,50 @@ namespace Saesentsessis.Fuluma.Editor.Tools
 			new[] { "_DEPTH_LOW_RES", "_FULUMA_CLIP_BOXES" },
 			new[] { "_FULUMA_PHASE_HG" },
 			new[] { "_FULUMA_FALLOFF_UNITY" },
-			new[] { "_FULUMA_POINT_LAMP" },
-			new[] { "_FULUMA_PHASE_HG", "_FULUMA_FALLOFF_UNITY", "_FULUMA_POINT_LAMP" }
+			new[] { "_FULUMA_PHASE_HG", "_FULUMA_FALLOFF_UNITY" },
+			// The inner cone from the lookup table, Accurate and Fast, with and without the phase and a clip box.
+			new[] { "_FULUMA_SPOT_INNER_TABLE" },
+			new[] { "_FULUMA_SPOT_INNER_TABLE", "_FULUMA_PHASE_HG" },
+			new[] { "_FULUMA_ONE_SAMPLE" },
+			new[] { "_FULUMA_ONE_SAMPLE", "_FULUMA_PHASE_HG" },
+			new[] { "_FULUMA_ONE_SAMPLE", "_FULUMA_CLIP_BOX_SINGLE" },
+			new[] { "_FULUMA_ONE_SAMPLE", "_FULUMA_SPOT_INNER_TABLE" },
+			new[] { "_FULUMA_ONE_SAMPLE", "_FULUMA_SPOT_INNER_TABLE", "_FULUMA_PHASE_HG" },
+			new[] { "_FULUMA_ONE_SAMPLE", "_FULUMA_SPOT_INNER_TABLE", "_FULUMA_CLIP_BOX_SINGLE" },
+			// Profiled lights (the whole ray from the table), Accurate and Fast, with a clip box.
+			new[] { "_FULUMA_SPOT_PROFILE" },
+			new[] { "_FULUMA_SPOT_PROFILE", "_FULUMA_CLIP_BOX_SINGLE" },
+			new[] { "_FULUMA_SPOT_PROFILE", "_FULUMA_ONE_SAMPLE" },
+			new[] { "_FULUMA_SPOT_PROFILE", "_FULUMA_ONE_SAMPLE", "_FULUMA_CLIP_BOX_SINGLE" }
+		};
+
+		// The point light shader's variants (every one reads the chord table): depth sources, every clip class, and the constant-buffer path (16 and 64 KB windows) with and without clip boxes.
+		private static readonly string[][] PointVariants =
+		{
+			Array.Empty<string>(),
+			new[] { "_FULUMA_DEPTH_INPUT_ATTACHMENT" },
+			new[] { "_DEPTH_LOW_RES" },
+			new[] { "_DEPTH_NONE" },
+			new[] { "_FULUMA_CLIP_BOX_SINGLE" },
+			new[] { "_FULUMA_CLIP_BOX_PAIR" },
+			new[] { "_FULUMA_CLIP_BOX_UNION" },
+			new[] { "_FULUMA_CLIP_BOX_EXCLUDE" },
+			new[] { "_FULUMA_CLIP_BOXES" },
+			new[] { "_FULUMA_CONSTANT_BUFFERS" },
+			new[] { "_FULUMA_CONSTANT_BUFFERS_LARGE" },
+			new[] { "_FULUMA_CONSTANT_BUFFERS", "_FULUMA_CLIP_BOX_SINGLE" },
+			new[] { "_FULUMA_CONSTANT_BUFFERS", "_FULUMA_CLIP_BOXES" },
+			// The closed form (unprofiled lights with the feature's Point Light Lookup Table off): isotropic, Henyey-Greenstein
+			// Accurate and Fast, and with clip boxes.
+			new[] { "_FULUMA_POINT_CLOSED_FORM" },
+			new[] { "_FULUMA_POINT_CLOSED_FORM", "_FULUMA_PHASE_HG" },
+			new[] { "_FULUMA_POINT_CLOSED_FORM", "_FULUMA_PHASE_HG", "_FULUMA_ONE_SAMPLE" },
+			new[] { "_FULUMA_POINT_CLOSED_FORM", "_FULUMA_CLIP_BOX_SINGLE" },
+			new[] { "_FULUMA_POINT_CLOSED_FORM", "_FULUMA_CLIP_BOX_PAIR" },
+			new[] { "_FULUMA_POINT_CLOSED_FORM", "_FULUMA_CLIP_BOX_EXCLUDE" },
+			new[] { "_FULUMA_POINT_CLOSED_FORM", "_FULUMA_CLIP_BOXES" },
+			new[] { "_FULUMA_POINT_CLOSED_FORM", "_FULUMA_PHASE_HG", "_FULUMA_CLIP_BOXES" },
+			new[] { "_FULUMA_POINT_CLOSED_FORM", "_FULUMA_CONSTANT_BUFFERS" }
 		};
 
 		private static readonly (ShaderCompilerPlatform platform, BuildTarget target, string extension)[] Targets =
@@ -69,12 +106,14 @@ namespace Saesentsessis.Fuluma.Editor.Tools
 				.Select(target => target.Value)
 				.ToArray();
 
-		[MenuItem("Tools/Fuluma/Dump Spot Light Shader")]
-		private static void DumpFromMenu()
+		// Each shader goes to its own subfolder, so variants can be dumped side by side for comparison (add entries here).
+		// A property, not a field: it reads the variant tables whatever their declaration order (static fields initialize
+		// in declaration order).
+		private static (string name, string folder, string[][] variants)[] Shaders => new[]
 		{
-			var directory = Dump(DefaultDirectory);
-			EditorUtility.RevealInFinder(directory);
-		}
+			("Hidden/Fuluma/Analytical/SpotLight", "SpotLight", DepthVariants),
+			("Hidden/Fuluma/Analytical/PointLight", "PointLight", PointVariants)
+		};
 
 		/// <summary>
 		/// Entry point for <c>-executeMethod</c>; reads the output folder from <c>-fulumaShaderDumpDir</c>.
@@ -97,13 +136,20 @@ namespace Saesentsessis.Fuluma.Editor.Tools
 		{
 			directory = Path.GetFullPath(directory);
 
-			foreach (var (name, folder) in Shaders)
-				DumpShader(name, Path.Combine(directory, folder));
+			foreach (var (name, folder, variants) in Shaders)
+				DumpShader(name, Path.Combine(directory, folder), variants);
 
 			return directory;
 		}
 
-		private static void DumpShader(string shaderName, string directory)
+		[MenuItem("Tools/Fuluma/Dump Spot Light Shader")]
+		private static void DumpFromMenu()
+		{
+			var directory = Dump(DefaultDirectory);
+			EditorUtility.RevealInFinder(directory);
+		}
+
+		private static void DumpShader(string shaderName, string directory, string[][] variants)
 		{
 			var shader = Shader.Find(shaderName);
 			if (shader == null)
@@ -118,7 +164,7 @@ namespace Saesentsessis.Fuluma.Editor.Tools
 			for (var passIndex = 0; passIndex < subshader.PassCount; passIndex++)
 			{
 				var pass = subshader.GetPass(passIndex);
-				DumpPass(pass, $"{passIndex}{pass.Name}", directory, report);
+				DumpPass(pass, $"{passIndex}{pass.Name}", directory, variants, report);
 			}
 
 			File.WriteAllText(Path.Combine(directory, "report.txt"), report.ToString());
@@ -130,10 +176,11 @@ namespace Saesentsessis.Fuluma.Editor.Tools
 		/// of its default D3D variant. File names start with the pass index and name, e.g.
 		/// <c>0FulumaSpotLightInside_D3D_default_Fragment.dxbc</c>.
 		/// </summary>
-		private static void DumpPass(ShaderData.Pass pass, string passName, string directory, StringBuilder report)
+		private static void DumpPass(ShaderData.Pass pass, string passName, string directory, string[][] variants,
+			StringBuilder report)
 		{
 			foreach (var (platform, target, extension) in Targets)
-			foreach (var keywords in DepthVariants)
+			foreach (var keywords in variants)
 			foreach (var stage in new[] { ShaderType.Vertex, ShaderType.Fragment })
 			{
 				var variantName = keywords.Length == 0 ? "default" : string.Join("+", keywords).Trim('_');

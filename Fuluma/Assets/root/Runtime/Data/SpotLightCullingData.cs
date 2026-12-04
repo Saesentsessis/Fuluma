@@ -48,11 +48,13 @@ namespace Saesentsessis.Fuluma.Data
 		public static float3 Direction(Quaternion rotation) => Direction((quaternion)rotation);
 
 		/// <summary>
-		/// Whether <paramref name="light"/> adds any light: radiance is rgb × intensity × alpha.
+		/// Whether <paramref name="light"/> adds any light: radiance is rgb × intensity × alpha, over a positive range (a
+		/// zero range has no volume: it would cost an instance and draw no pixel). NaN intensity or range count as dark.
 		/// </summary>
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
 		public static bool Emits(in PackedSpotLightData light)
-			=> (float)light.Intensity > 0f && (light.PackedColor & 0xFF000000u) != 0u && (light.PackedColor & 0x00FFFFFFu) != 0u;
+			=> (float)light.Intensity > 0f && light.Range > 0f && (light.PackedColor & 0xFF000000u) != 0u
+			   && (light.PackedColor & 0x00FFFFFFu) != 0u;
 
 		/// <summary>
 		/// The range culling keeps for <paramref name="light"/>: its own, or a negative one when it emits nothing (see
@@ -87,7 +89,7 @@ namespace Saesentsessis.Fuluma.Data
 		/// </summary>
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
 		internal SpotLightCullingData(in Placement placement, in PackedSpotLightData light)
-			: this(placement.Position, Direction(placement.Rotation), CullingRange(light), light.CosOuter)
+			: this(placement.Position, Direction(placement.UnitRotation), CullingRange(light), light.CosOuter)
 		{
 		}
 

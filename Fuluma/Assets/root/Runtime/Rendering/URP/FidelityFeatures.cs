@@ -1,4 +1,5 @@
 using System;
+using UnityEngine;
 
 namespace Saesentsessis.Fuluma.Rendering.URP
 {
@@ -40,6 +41,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// Pick a proxy mesh LOD per light by its size on screen. Off: every light uses LOD0, and culling skips LOD
 		/// selection. Changing it recreates the feature's pass.
 		/// </summary>
+		[InspectorName("Spot Light LODs")]
 		SpotLightLods = 1 << 16,
 
 		/// <summary>
@@ -47,6 +49,64 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// (the default intersection leaves holes or speckles there, worse the farther the camera is). A few more
 		/// instructions per pixel on every light. Applies immediately.
 		/// </summary>
-		WideConePrecision = 1 << 17
+		WideConePrecision = 1 << 17,
+
+		/// <summary>
+		/// Pick a point light proxy mesh LOD per light by its size on screen. Off: every point light uses LOD0, and culling
+		/// skips LOD selection. Changing it recreates the feature's passes.
+		/// </summary>
+		[InspectorName("Point Light LODs")]
+		PointLightLods = 1 << 18,
+
+		/// <summary>
+		/// Accurate spot lights integrate the part of each ray inside the inner cone from the shared lookup table (the slice
+		/// of the Scattering settings): two texture fetches, exact with Henyey-Greenstein scattering, cheaper than their
+		/// quadrature. Off: the quadrature. Applies from the next frame.
+		/// </summary>
+		[InspectorName("Spot Light Lookup Table")]
+		SpotLightLookupTable = 1 << 19,
+
+		/// <summary>
+		/// Point lights without a profile draw through the shared lookup table (the slice of the Scattering settings): two
+		/// texture fetches, whatever the phase. Off: they draw in closed form, with no table slice for them (exact with
+		/// isotropic scattering; Henyey-Greenstein adds samples of the phase, less accurate from an anisotropy of about
+		/// 0.6). Profiled point lights always draw through the table. Applies from the next frame.
+		/// </summary>
+		[InspectorName("Point Light Lookup Table")]
+		PointLightLookupTable = 1 << 20,
+
+		/// <summary>
+		/// Spot lights draw with their light profile (<c>LightStore.SetProfile</c>): through the lookup table with the
+		/// profile's light model and, for a <c>SpotLightProfile</c>, its angular profile. Off: profiled spot lights draw
+		/// like unprofiled ones (the Scattering settings), and builds strip the profiled variants. Applies from the next
+		/// frame.
+		/// </summary>
+		[InspectorName("Spot Light Profiles")]
+		SpotLightProfiles = 1 << 21,
+
+		/// <summary>
+		/// Spot light profiles with a two-color gradient draw it. Off (or with Spot Light Profiles off): they draw
+		/// monochrome (the profile's own integral, in the light's color), and builds strip the two-color variants.
+		/// Applies from the next frame.
+		/// </summary>
+		[InspectorName("Spot Light Profile Colors")]
+		SpotLightProfileColors = 1 << 22,
+
+		/// <summary>
+		/// Point lights draw with their light profile (<c>LightStore.SetProfile</c>): through the lookup table with the
+		/// profile's light model. Off: profiled point lights draw like unprofiled ones (the Scattering settings, through
+		/// the table or in closed form as Point Light Lookup Table says), and builds strip what only they need. Applies
+		/// from the next frame.
+		/// </summary>
+		[InspectorName("Point Light Profiles")]
+		PointLightProfiles = 1 << 23,
+
+		/// <summary>
+		/// Point light profiles with a two-color gradient draw it. Off (or with Point Light Profiles off): they draw
+		/// monochrome (the profile's own integral, in the light's color), and builds strip the two-color variants.
+		/// Applies from the next frame.
+		/// </summary>
+		[InspectorName("Point Light Profile Colors")]
+		PointLightProfileColors = 1 << 24
 	}
 }

@@ -1,0 +1,227 @@
+using System;
+using Saesentsessis.Fuluma.Rendering.URP;
+using Unity.Mathematics;
+using UnityEngine;
+
+namespace Saesentsessis.Fuluma.Rendering.Lookup
+{
+	/// <summary>
+	/// What the spot light shader evaluates in ALU for a profiled light (<c>_FULUMA_SPOT_PROFILE</c>): per profile
+	/// <see cref="RowsPerProfile"/> rows of <c>_FulumaSpotProfileData</c>. Rows 0-1: the angular profile P as eight
+	/// coefficients of a degree 7 polynomial in <c>v = sqrt(x)</c> (P(0) and P(1) kept exact; the default <c>x^2</c> is
+	/// <c>v^4</c>). Rows 2-3: the radial proxy, the table weight's radial part (the window squared, or a Curve profile's
+	/// radial curve) as eight coefficients in <c>d / range</c>. Row 4: the profile's Henyey-Greenstein constants (a, b, m).
+	/// </summary>
+	/// <remarks>
+	/// Least squares in double precision over even samples; a few milliseconds per profile at most, run only when a profile
+	/// or the falloff changes. Curves with kinks or very steep starts don't fit a polynomial of this degree closely
+	/// (docs/dev/LookupTextures.md, "Cutting the texture reads").
+	/// </remarks>
+	internal static class SpotLightProfileFit
+	{
+		/// <summary>
+		/// Rows per profile, and the most profile indices the shader holds (<c>FULUMA_SPOT_MAX_PROFILES</c>): index 0 is the
+		/// Scattering settings, so entries 1 to <see cref="MaxProfiles"/> - 1 of the list can be profiled.
+		/// </summary>
+		public const int RowsPerProfile = 5;
+		public const int MaxProfiles = 32;
+		public const int Rows = RowsPerProfile * MaxProfiles;
+
+		private const int Coefficients = 8;
+		private const int Samples = 257;
+
+		/// <summary>
+		/// The rows of <paramref name="profile"/> under the feature's <paramref name="falloff"/>.
+		/// </summary>
+		public static void WriteRows(LightProfile profile, DistanceFalloff falloff, Span<Vector4> rows)
+		{
+			Span<double> angular = stackalloc double[Coefficients];
+			Span<double> radial = stackalloc double[Coefficients];
+			FitAngular(profile as SpotLightProfile, angular);
+			FitRadial(profile, falloff, radial);
+
+			rows[0] = new Vector4((float)angular[0], (float)angular[1], (float)angular[2], (float)angular[3]);
+			rows[1] = new Vector4((float)angular[4], (float)angular[5], (float)angular[6], (float)angular[7]);
+			rows[2] = new Vector4((float)radial[0], (float)radial[1], (float)radial[2], (float)radial[3]);
+			rows[3] = new Vector4((float)radial[4], (float)radial[5], (float)radial[6], (float)radial[7]);
+
+			var g = profile.Source == LightProfileSource.RawTable ? 0f : math.clamp(profile.Anisotropy, 0f, 0.99f);
+			rows[4] = new Vector4(1f - g * g, 1f + g * g, 2f * g, 0f);
+		}
+
+		/// <summary>
+		/// Texels per row of the angular texture (the shader's measurement switch <c>FULUMA_SPOT_PROFILE_ANGULAR_TEXTURE</c>).
+		/// </summary>
+		public const int AngularSamples = 256;
+
+		/// <summary>
+		/// The angular profile P at x = i / (n - 1), clamped to 0..1 (no curve: <c>x^2</c>).
+		/// </summary>
+		public static void SampleAngular(SpotLightProfile profile, Span<float> destination)
+		{
+			var curve = profile != null ? profile.AngularProfile : null;
+			var last = destination.Length - 1;
+			for (var i = 0; i <= last; i++)
+			{
+				var x = (float)i / last;
+				destination[i] = curve != null ? math.saturate(curve.Evaluate(x)) : x * x;
+			}
+		}
+
+		/// <summary>
+		/// The angular profile in <c>v = sqrt(x)</c>: exactly <c>v^4</c> without a curve; otherwise least squares with the
+		/// ends kept: c0 = P(0), c7 = P(1) - P(0) - (c1 + ... + c6).
+		/// </summary>
+		internal static void FitAngular(SpotLightProfile profile, Span<double> coefficients)
+		{
+			coefficients.Clear();
+			var curve = profile != null ? profile.AngularProfile : null;
+			if (curve == null)
+			{
+				coefficients[4] = 1.0;
+				return;
+			}
+
+			double P(double v) => math.saturate(curve.Evaluate((float)(v * v)));
+			var p0 = P(0.0);
+			var p1 = P(1.0);
+
+			// Unknowns c1..c6; basis b_k(v) = v^k - v^7, target P(v) - p0 - (p1 - p0) v^7.
+			const int unknowns = 6;
+			Span<double> normal = stackalloc double[unknowns * unknowns];
+			Span<double> right = stackalloc double[unknowns];
+			Span<double> basis = stackalloc double[unknowns];
+			for (var i = 0; i < Samples; i++)
+			{
+				var v = (double)i / (Samples - 1);
+				var v7 = Pow(v, 7);
+				for (var k = 0; k < unknowns; k++)
+					basis[k] = Pow(v, k + 1) - v7;
+
+				Accumulate(normal, right, basis, P(v) - p0 - (p1 - p0) * v7);
+			}
+
+			Span<double> solution = stackalloc double[unknowns];
+			Solve(normal, right, solution);
+			coefficients[0] = p0;
+			var sum = 0.0;
+			for (var k = 0; k < unknowns; k++)
+			{
+				coefficients[k + 1] = solution[k];
+				sum += solution[k];
+			}
+
+			coefficients[7] = p1 - p0 - sum;
+		}
+
+		/// <summary>
+		/// The radial proxy in <c>rho = d / range</c>: the range-scaled window squared exactly (<c>1 - 2 rho^2 + rho^4</c>),
+		/// URP's window squared (<c>(1 - rho^4)^2</c>) or a Curve profile's radial curve by least squares, 1 for a Raw Table
+		/// (no curve to follow).
+		/// </summary>
+		internal static void FitRadial(LightProfile profile, DistanceFalloff falloff, Span<double> coefficients)
+		{
+			coefficients.Clear();
+			switch (profile.Source)
+			{
+				case LightProfileSource.RawTable:
+					coefficients[0] = 1.0;
+					return;
+				case LightProfileSource.Model when falloff == DistanceFalloff.RangeScaled:
+					coefficients[0] = 1.0;
+					coefficients[2] = -2.0;
+					coefficients[4] = 1.0;
+					return;
+			}
+
+			Span<float> curve = stackalloc float[Samples];
+			if (profile.Source == LightProfileSource.Curve)
+				profile.SampleRadialProfile(curve);
+
+			Span<double> normal = stackalloc double[Coefficients * Coefficients];
+			Span<double> right = stackalloc double[Coefficients];
+			Span<double> basis = stackalloc double[Coefficients];
+			for (var i = 0; i < Samples; i++)
+			{
+				var rho = (double)i / (Samples - 1);
+				var target = profile.Source == LightProfileSource.Curve
+					? math.max(curve[i], 0f)
+					: (1.0 - Pow(rho, 4)) * (1.0 - Pow(rho, 4));
+				for (var k = 0; k < Coefficients; k++)
+					basis[k] = Pow(rho, k);
+
+				Accumulate(normal, right, basis, target);
+			}
+
+			Solve(normal, right, coefficients);
+		}
+
+		private static double Pow(double x, int n)
+		{
+			var result = 1.0;
+			for (var i = 0; i < n; i++)
+				result *= x;
+
+			return result;
+		}
+
+		private static void Accumulate(Span<double> normal, Span<double> right, ReadOnlySpan<double> basis, double target)
+		{
+			var n = basis.Length;
+			for (var r = 0; r < n; r++)
+			{
+				right[r] += basis[r] * target;
+				for (var c = 0; c < n; c++)
+					normal[r * n + c] += basis[r] * basis[c];
+			}
+		}
+
+		/// <summary>
+		/// Gaussian elimination with partial pivoting; <paramref name="matrix"/> and <paramref name="right"/> are consumed.
+		/// </summary>
+		private static void Solve(Span<double> matrix, Span<double> right, Span<double> solution)
+		{
+			var n = right.Length;
+			for (var column = 0; column < n; column++)
+			{
+				var pivot = column;
+				for (var row = column + 1; row < n; row++)
+				{
+					if (math.abs(matrix[row * n + column]) > math.abs(matrix[pivot * n + column]))
+						pivot = row;
+				}
+
+				if (pivot != column)
+				{
+					for (var c = 0; c < n; c++)
+						(matrix[column * n + c], matrix[pivot * n + c]) = (matrix[pivot * n + c], matrix[column * n + c]);
+
+					(right[column], right[pivot]) = (right[pivot], right[column]);
+				}
+
+				var diagonal = matrix[column * n + column];
+				if (math.abs(diagonal) < 1e-300)
+					continue;
+
+				for (var row = column + 1; row < n; row++)
+				{
+					var factor = matrix[row * n + column] / diagonal;
+					for (var c = column; c < n; c++)
+						matrix[row * n + c] -= factor * matrix[column * n + c];
+
+					right[row] -= factor * right[column];
+				}
+			}
+
+			for (var row = n - 1; row >= 0; row--)
+			{
+				var sum = right[row];
+				for (var c = row + 1; c < n; c++)
+					sum -= matrix[row * n + c] * solution[c];
+
+				var diagonal = matrix[row * n + row];
+				solution[row] = math.abs(diagonal) < 1e-300 ? 0.0 : sum / diagonal;
+			}
+		}
+	}
+}

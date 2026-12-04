@@ -15,17 +15,17 @@ namespace Saesentsessis.Fuluma.Core
 		/// <summary>
 		/// Number of fake spot lights registered for rendering, in both pools.
 		/// </summary>
-		public int SpotLightCount => _staticSpotLights.Length + _dynamicSpotLights.Length;
+		public int SpotLightCount => StaticSpotLightCount + DynamicSpotLightCount;
 
 		/// <summary>
 		/// Number of static fake spot lights (transform set from code).
 		/// </summary>
-		public int StaticSpotLightCount => _staticSpotLights.Length;
+		public int StaticSpotLightCount => LiveCount(_staticSpotLights.Length, FakeLightType.Spot, LightTransformMode.Static);
 
 		/// <summary>
 		/// Number of dynamic fake spot lights (transform read from a <see cref="Transform"/> every frame).
 		/// </summary>
-		public int DynamicSpotLightCount => _dynamicSpotLights.Length;
+		public int DynamicSpotLightCount => LiveCount(_dynamicSpotLights.Length, FakeLightType.Spot, LightTransformMode.Dynamic);
 
 		/// <summary>
 		/// Lights the static pool holds before it grows. 0 until the store allocates.
@@ -45,6 +45,7 @@ namespace Saesentsessis.Fuluma.Core
 		/// <returns>Handle to update/remove the added light.</returns>
 		public LightHandle AddSpotLight(in Placement placement, in SpotLightData light)
 		{
+			MarkChanged();
 			EnsureAllocated();
 			CompleteSpotLightJobs(LightTransformMode.Static);
 
@@ -62,6 +63,7 @@ namespace Saesentsessis.Fuluma.Core
 		/// <exception cref="ArgumentNullException"><paramref name="transform"/> is null.</exception>
 		public LightHandle AddSpotLight(Transform transform, in SpotLightData light)
 		{
+			MarkChanged();
 			if (transform == null)
 				throw new ArgumentNullException(nameof(transform));
 
@@ -74,11 +76,13 @@ namespace Saesentsessis.Fuluma.Core
 		}
 
 		/// <summary>
-		/// Replaces the color, intensity, range and angles of a spot light in either pool.
+		/// Replaces the color, intensity, range and angles of a spot light in either pool (its profile stays: see
+		/// <see cref="SetProfile"/>).
 		/// </summary>
 		/// <returns>False if the handle is dead.</returns>
 		public bool SetSpotLight(in LightHandle handle, in SpotLightData light)
 		{
+			MarkChanged();
 			if (TryGetSpotLightIndex(handle, out var denseIndex) == false)
 				return false;
 
@@ -95,6 +99,7 @@ namespace Saesentsessis.Fuluma.Core
 		/// <see cref="Transform"/>.</returns>
 		public bool SetSpotLightPlacement(in LightHandle handle, in Placement placement)
 		{
+			MarkChanged();
 			if (handle.Mode != LightTransformMode.Static || TryGetSpotLightIndex(handle, out var denseIndex) == false)
 				return false;
 
@@ -115,6 +120,7 @@ namespace Saesentsessis.Fuluma.Core
 		/// <exception cref="ArgumentException">The arrays differ in length.</exception>
 		public int SetSpotLightPlacements(NativeArray<LightHandle> handles, NativeArray<Placement> placements)
 		{
+			MarkChanged();
 			if (handles.Length != placements.Length)
 				throw new ArgumentException($"{handles.Length} handles but {placements.Length} placements.", nameof(placements));
 
@@ -146,14 +152,24 @@ namespace Saesentsessis.Fuluma.Core
 		/// </summary>
 		public void ClearSpotLights()
 		{
+			MarkChanged();
 			if (_allocated == false)
 				return;
+
+			// Once this frame's upload has read the store, the lights stay in the arrays until the next frame (see Remove).
+			if (DefersRemovals)
+			{
+				DeferRemovalOfAll(_staticSpotLights.Allocator, FakeLightType.Spot, LightTransformMode.Static);
+				DeferRemovalOfAll(_dynamicSpotLights.Allocator, FakeLightType.Spot, LightTransformMode.Dynamic);
+				return;
+			}
 
 			CompleteSpotLightJobs(LightTransformMode.Dynamic);
 
 			_staticSpotLights.Clear();
 			_dynamicSpotLights.Clear();
 			ClearTransforms(_dynamicSpotLightTransforms);
+			NoteProfileUsersRemoved();
 		}
 
 		/// <summary>
@@ -164,13 +180,25 @@ namespace Saesentsessis.Fuluma.Core
 			if (TryGetSpotLightIndex(handle, out _) == false)
 				return false;
 
+			if (DefersRemovals)
+				DeferRemoval(handle);
+			else
+				RemoveSpotLightNow(handle);
+
+			return true;
+		}
+
+		/// <summary>
+		/// Removes a live spot light from its pool's lists at once (swap-back).
+		/// </summary>
+		private void RemoveSpotLightNow(in LightHandle handle)
+		{
 			CompleteSpotLightJobs(handle.Mode);
 			PoolOf(handle.Mode).Remove(handle.Slot, out var removedDense);
+			NoteProfileUsersRemoved();
 
 			if (handle.Mode == LightTransformMode.Dynamic)
 				_dynamicSpotLightTransforms.RemoveAtSwapBack(removedDense);
-
-			return true;
 		}
 
 		/// <summary>
@@ -180,7 +208,7 @@ namespace Saesentsessis.Fuluma.Core
 		{
 			denseIndex = -1;
 			return _allocated && handle.Type == FakeLightType.Spot && handle.Epoch == _epoch
-			       && PoolOf(handle.Mode).TryGetDenseIndex(handle.Slot, out denseIndex);
+			       && PoolOf(handle.Mode).TryGetDenseIndex(handle.Slot, out denseIndex) && IsPendingRemoval(handle) == false;
 		}
 
 		/// <summary>

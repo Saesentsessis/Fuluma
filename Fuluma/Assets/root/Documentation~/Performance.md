@@ -37,6 +37,13 @@ hardware and in other scenes will differ: test on your target platforms.
 **CPU:** main-thread and worker times from Fuluma's profiler markers, averaged per frame, in the same phone runs;
 culling at scale from an Editor benchmark on an Intel i5-11400F.
 
+**Point lights, lookup tables and light profiles** (measured 2026-12-02 to 2026-12-04, Unity 6000.7.0b4): the same
+phones, counter and run length as above, with development Vulkan (and OpenGL ES) players built for each comparison.
+Rounds were interleaved (each table gives their number), the thermal status stayed at 0, and one phone ran at a time.
+The point light scene is the stress scene's box and occluders with 1024 static point lights instead of the spot lights
+(ranges of 4 to 6 units, random hues; 464 visible from the same pose). The Adreno 618 phone (Xiaomi Poco X3,
+2400×1080) has no Mali counters: its numbers are GPU frame times from `FrameTimingManager`.
+
 ## Mobile GPU (Mali-G52, Mali-G77)
 
 ### Light buffer scale
@@ -137,6 +144,82 @@ No errors, and the pictures match the Vulkan ones.
 and uploads it on the main thread: 0.13–0.20 ms on the Mali-G52 phone and 0.08–0.12 ms on the Mali-G77 phone with 433
 visible lights (with or without clip boxes), 0.24–0.28 ms and 0.17–0.19 ms with 1759.
 
+## Point lights and lookup tables
+
+Measured 2026-12-02 to 2026-12-04 on the Mali-G52 and Mali-G77 phones (see Methodology): Vulkan, full resolution, MSAA
+off, 300 occluders, a 128-row lookup table with Sqrt Chord Columns, compute bake. Profiled lights always draw through
+the lookup table, and point lights without a profile too while **Point Light Lookup Table** is on (the default; off,
+they draw in closed form, compared in [Lookup Tables](LookupTables.md#point-lights-in-closed-form)); spot lights
+without a profile use it for their inner cone while **Spot Light Lookup Table** is on (the default).
+
+### Point lights
+
+1024 static point lights (464 visible), Henyey-Greenstein phase (anisotropy 0.8), Point Light LODs on; every light
+uses a light profile with the same anisotropy. Three rounds:
+
+| Profile            |   Mali-G52    |   Mali-G77    |
+|--------------------|:-------------:|:-------------:|
+| Monochrome         | 51.7 M cycles | 16.4 M cycles |
+| Two-color gradient | 58.4 M (+13%) | 18.9 M (+15%) |
+
+A monochrome profile draws with the same shader as a light without one, and the phase is baked into the table
+(isotropic and anisotropy 0.8 measured the same). A two-color gradient reads a 64-bit texel per table lookup instead of
+a 32-bit one; only lights with such a profile pay for it, since they draw with their own shader variant.
+
+### Spot light profiles
+
+1024 static spot lights (the stress scene, 433 visible), every LOD Accurate, Spot Light Lookup Table on; every light
+profiled with a plain Light Profile (the default penumbra), compared with the same lights without a profile. Three
+rounds:
+
+| Spot lights        | Mali-G52, isotropic / anisotropy 0.8 | Mali-G77, isotropic / anisotropy 0.8 |
+|--------------------|:------------------------------------:|:------------------------------------:|
+| No profile         |          36.5 M / 40.0 M             |           10.2 M / 10.9 M            |
+| Monochrome profile |    41.9 M (+15%) / 41.8 M (+5%)      |    12.7 M (+25%) / 12.7 M (+17%)     |
+
+A two-color gradient on the same profiled lights (isotropic, a separate run of three rounds):
+
+| Spot lights, isotropic |   Mali-G52   |   Mali-G77   |
+|------------------------|:------------:|:------------:|
+| Monochrome profile     |    41.1 M    |    12.6 M    |
+| Two-color gradient     | 43.7 M (+6%) | 13.4 M (+6%) |
+
+A profile costs 5–25% over the same Accurate spot lights without one. Profiled lights cost the same at any anisotropy
+(the phase is in the table), so the gap is smaller with Henyey-Greenstein. A two-color gradient adds about 6%.
+
+### Spot Light Lookup Table
+
+1024 static spot lights without profiles, every LOD Accurate; the inner cone from the quadrature (Spot Light Lookup
+Table off) compared with the table (on, the default). Two rounds, 2026-12-03:
+
+| Scattering                               |   Mali-G52, off → on   |    Mali-G77, off → on    |
+|------------------------------------------|:----------------------:|:------------------------:|
+| Isotropic                                | 38.0 → 36.4 M (−4.3%)  | 10.58 → 10.31 M (−2.6%)  |
+| Henyey-Greenstein phase (anisotropy 0.8) | 43.2 → 39.8 M (−7.9%)  | 11.50 → 10.83 M (−5.8%)  |
+
+The table is cheaper than the quadrature it replaces, and more accurate facing the lamp at high anisotropy (worst pixel
+against a brute-force integral at anisotropy 0.9: 3.9% → 0.2%).
+
+### OpenGL ES 3.2 (Mali-G52)
+
+The point light and spot light profile scenes above on an OpenGL ES 3.2 player (constant buffers; both tables baked by
+GPU raster there), mean of two runs, compared with the Vulkan rows above:
+
+| 1024 lights                                  | OpenGL ES 3.2 | Vulkan |
+|----------------------------------------------|:-------------:|:------:|
+| Point, monochrome profile                    | 57.8 M (+12%) | 51.7 M |
+| Point, two-color gradient                    | 66.2 M (+13%) | 58.4 M |
+| Spot, monochrome profile (isotropic)         | 44.0 M (+7%)  | 41.1 M |
+| Spot, two-color gradient (isotropic)         | 46.7 M (+7%)  | 43.7 M |
+
+OpenGL ES costs 7–13% more than Vulkan on every row; the two-color gradient adds the same share on both APIs (point
++15% / +13%, spot +6% / +6%). The pictures match Vulkan's.
+
+**Adreno 618** (Xiaomi Poco X3, 2400×1080, Vulkan, the same point and spot scenes, three rounds, battery at 15–17%):
+`FrameTimingManager` GPU times moved 5–7% between rounds of unchanged configurations, so smaller effects can't be
+resolved. Point lights took 41.3 ms with a monochrome profile and 40.8 ms with a two-color gradient; spot lights
+34.8 ms and 37.3 ms.
+
 ## Desktop GPU (RTX 3060)
 
 16,384 lights at native 4K.
@@ -220,19 +303,84 @@ The index upload stayed under 0.016 ms.
 **Dynamic clip boxes** (162 boxes following Transforms): the mirror's main-thread upload took 0.12 ms on the Mali-G52
 phone and 0.08 ms on the Mali-G77 phone; the copy itself runs on a worker.
 
+**Point light culling at scale** (65,536 static point lights, the same benchmark and scenes as the spot lights above,
+one run with both):
+
+| Lights       | 11 worker threads | One thread, per light |
+|--------------|:-----------------:|:---------------------:|
+| Point lights |  0.061–0.084 ms   |       4.6–7.0 ns      |
+| Spot lights  |  0.069–0.103 ms   |       5.6–8.2 ns      |
+
+A point light's culling input is its bounding sphere alone. The index upload stayed under 0.019 ms.
+
+**Culling reuse** (2026-12-04, still camera, 1024 static spot lights in clip box rooms): a pass reuses its last culling
+while the camera's view and projection and the store are unchanged. The main-thread culling schedule dropped from
+0.136 to 0.004 ms on the Mali-G52 phone and from 0.061 to 0.003 ms on the Mali-G77 phone; the job (0.153 / 0.051 ms
+on the workers), the wait and the index upload dropped to zero. Material binding and draw recording still run for
+every camera. Point lights reuse their culling the same way (not measured separately).
+
+**Lookup tables** (2026-12-03, the phones' spot light scene, 1024 lights per type, main thread, steady state): the
+registry settles every table once per frame, before any camera renders (`Fuluma.Lookup.Settle`):
+
+| Lookup settle                                                     | Mali-G52 phone | Mali-G77 phone |
+|-------------------------------------------------------------------|:--------------:|:--------------:|
+| No slice requested (Spot Light Lookup Table off, no point lights) |  0.02–0.03 ms  |  0.02–0.03 ms  |
+| Spot light inner cones                                            |    0.058 ms    |    0.044 ms    |
+| Spot and point lights sharing the table                           | 0.065–0.081 ms |    0.047 ms    |
+
+A slice is baked once, when a profile or the Scattering settings it depends on change, by the first camera that draws
+with the table. Editor benchmark (i5-11400F, RTX 3060, Direct3D 12, median of 8 cold tables, Accurate Chord Columns):
+a 128-row table with 1 / 4 / 16 slices took 2.1 / 5.6 / 21 ms with the CPU bake, 0.38–1.8 ms with the GPU raster bake
+and 0.31–1.6 ms with the compute bake (any size, 1 to 16 slices); one compute run of a 4-slice table took 372 ms once.
+
 ## Memory
 
 Per item of a store's capacity:
 
 |            | CPU                                          | GPU                                                           |
 |------------|----------------------------------------------|---------------------------------------------------------------|
-| Spot light | 88 B, plus the slot allocator's bookkeeping  | 64 B, plus 16 B per dynamic buffer (112 B with the default 3) |
-| Clip box   | 140 B, plus the slot allocator's bookkeeping | 48 B, plus 48 B per dynamic buffer (192 B with the default 3) |
+| Spot light  | 88 B, plus the slot allocator's bookkeeping  | 64 B, plus 16 B per dynamic buffer (112 B with the default 3) |
+| Point light | 56 B, plus the slot allocator's bookkeeping  | 64 B, plus 16 B per dynamic buffer (112 B with the default 3) |
+| Clip box    | 140 B, plus the slot allocator's bookkeeping | 48 B, plus 48 B per dynamic buffer (192 B with the default 3) |
 
 - **CPU** memory is allocated with a store's first light or box and grows as needed. Dynamic lights and boxes also
   take an entry in the store's `TransformAccessArray`.
-- **GPU** buffers start at **Spot Light Buffer Size** (at least 64, rounded up to a power of two) and **Clip Box
-  Buffer Size** (at least 16) and grow as needed; the defaults allocate 28 KB for lights and 3 KB for clip boxes.
-  **Dynamic Buffer Count** sets the dynamic buffers. The render feature's inspector shows these sizes under each
-  field.
+- **GPU** buffers start at **Spot Light Buffer Size** and **Point Light Buffer Size** (each at least 64, rounded up to
+  a power of two) and **Clip Box Buffer Size** (at least 16) and grow as needed; the defaults allocate 28 KB for spot
+  lights, 28 KB for point lights and 3 KB for clip boxes. **Dynamic Buffer Count** sets the dynamic buffers. The render
+  feature's inspector shows these sizes under each field.
 - Each camera also keeps a GPU list of its visible lights (4 B per entry).
+
+**Lookup tables** (GPU; one table per row count and column layout, shared by every render feature):
+
+| Slice                                                       | Texels            | Size per slice                    |
+|-------------------------------------------------------------|-------------------|-----------------------------------|
+| Scattering settings or monochrome profile (RG16F)           | rows × (2 × rows) | 4 B per texel: 128 KB at 128 rows |
+| Two-color gradient profile (RGBA16F, in a table of its own) | rows × (2 × rows) | 8 B per texel: 256 KB at 128 rows |
+
+- **Lookup Table Rows** (default 128) sets the size: 512 rows take 16 times as much (2 MB per monochrome slice).
+- A slice exists only while some light uses its profile (the Scattering settings count as one), and goes **Lookup
+  Table Release Delay** (15 s) after its last light; `ReleaseUnusedLookupSlices()` frees unused slices at once. A
+  two-color profile takes a slice in the colored table instead of one in the monochrome table.
+- **Lookup Table Strategy** Fewer Rebuilds (the default) doubles the slice count when the table is full and shrinks it
+  only once a quarter or less is used: up to about twice the slices of Least Memory, which holds exactly the slices in
+  use.
+- A table gets its texture when a camera first draws with it, and loses it when no camera has read it for the release
+  delay. The CPU bake keeps no CPU copy where the GPU can copy between textures; elsewhere the table also stays in CPU
+  memory.
+- Per light pass, a remap texture maps the store's profile slots to slices (R16_SFloat, 2 B per slot: one row up to
+  256 slots, rounded up to a power of two, then rows of 256, so all 65535 slots fit in 256 rows on every graphics API).
+  Point lights with two-color profiles add a color texture (RGBA16F, 16 B per slot, two rows per row of slots);
+  profiled spot lights add, per table slice, an angular profile row (RG16F, 1 KB) and a data row (RGBA32F, 80 B).
+
+**Shader variants** (resident in a player's memory, decompressed: about 24 KB per spot light variant and 14 KB per
+point light variant, plus their build compile time):
+
+- The profile fidelity features are on by default, and Automatic stripping keeps a light type's profiled variants
+  with its **Profiles** feature on and its two-color ones with **Profile Colors** too, whatever profiles the lights
+  use (profiles can be created at runtime): with all four on, about three times the spot light variants and twice the
+  point light variants of a project without profiles.
+- A project that uses no light profiles: untick **Spot Light Profiles**, **Spot Light Profile Colors**, **Point Light
+  Profiles** and **Point Light Profile Colors** in the render feature. One that uses only monochrome profiles: untick
+  the two **Profile Colors**. A build with Automatic stripping logs a note for a feature with them on when the project
+  has no Light Profile asset.

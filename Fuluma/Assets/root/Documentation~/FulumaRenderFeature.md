@@ -5,7 +5,7 @@ URP Renderer Feature: `FulumaRenderFeature`
 The URP renderer feature that culls and draws the fake lights of one light store, at full resolution or through a
 downsampled light buffer.
 
-![Fuluma Render Feature on a Universal Renderer, with its default settings](https://raw.githubusercontent.com/Saesentsessis/Fuluma/main/resources/images/FulumaRenderFeatureInspector.png)
+![Fuluma Render Feature on a Universal Renderer, with its default settings (sections folded)](https://raw.githubusercontent.com/Saesentsessis/Fuluma/main/resources/images/FulumaRenderFeatureInspector.png)
 
 ## Overview
 
@@ -40,6 +40,8 @@ upscaled. It works with URP's RenderGraph and in URP's Compatibility Mode (see
 
 **Lights**
 
+![The Lights section: Override Store, Camera Layers, Light Intensity, at their defaults](https://raw.githubusercontent.com/Saesentsessis/Fuluma/main/resources/images/InspectorLights.png)
+
 | Property        | Description                                                                                                                                       | Default              | Range           | Runtime change     |
 |-----------------|---------------------------------------------------------------------------------------------------------------------------------------------------|----------------------|-----------------|--------------------|
 | Override Store  | The store whose lights this feature draws. Empty: the default store, where components register unless they name a store of their own.             | None (default store) | Any Light Store | Recreates the pass |
@@ -52,23 +54,41 @@ upscaled. It works with URP's RenderGraph and in URP's Compatibility Mode (see
 
 **Scattering**
 
-Each option is its own shader variant; see [Scattering](../README.md#scattering) for how they look and cost.
+![The Scattering section: Scattering Phase, Scattering Anisotropy, Distance Falloff, Lamp Glare, at their defaults](https://raw.githubusercontent.com/Saesentsessis/Fuluma/main/resources/images/InspectorScattering.png)
+
+They apply to every light without a [light profile](LightProfile.md). Point lights draw every option through the
+[lookup table](LookupTables.md); for spot lights Henyey-Greenstein and Unity falloff are shader variants, Lamp Glare a
+material value, and so is Henyey-Greenstein for point lights in closed form (**Point Light Lookup Table** off). See
+[Scattering](../README.md#scattering) for how they look and cost.
 
 | Property              | Description                                                                                                                                                                                                                                                                                                                                                                                                       | Default      | Range                        | Runtime change |
 |-----------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------|------------------------------|----------------|
 | Scattering Phase      | How the haze scatters light toward the camera. Isotropic: equally in every direction, a beam looks the same from every side. Henyey-Greenstein: mostly onward, as real haze does, so beams look faint from the side and bright when looking toward their lamp.                                                                                                                                                    | Isotropic    | Isotropic, Henyey-Greenstein | Immediate      |
-| Scattering Anisotropy | With Henyey-Greenstein: how strongly the haze scatters onward (the mean cosine of the scattering angle). 0 scatters equally in every direction; real haze sits around 0.7 to 0.85. It redistributes light without adding any. Above 0.8 the glow toward the lamp gets less accurate (worst view ray off by up to about 14% at 0.8 and a third at 0.9 against an exact integral); the whole range stays available. | 0.7          | 0 to 0.95                    | Immediate      |
+| Scattering Anisotropy | With Henyey-Greenstein: how strongly the haze scatters onward (the mean cosine of the scattering angle). 0 scatters equally in every direction; real haze sits around 0.7 to 0.85. It redistributes light without adding any. Point lights and spot lights' inner cones (from the lookup table) stay within about 1% at any value; above 0.8 a spot light's penumbra gets less accurate toward the lamp (worst view ray off by up to about 14% at 0.8 and a third at 0.9 against an exact integral), and point lights in closed form stay within about 1% on average on Accurate LODs (Fast LODs: about 10% off); the whole range stays available. | 0.7          | 0 to 0.95                    | Immediate      |
 | Distance Falloff      | How the glow fades with the distance from the lamp. Range Scaled: inverse square scaled by the light's range, so a light looks the same at any size. Unity: URP's own light attenuation, inverse square in world units with URP's fade toward the range, so intensity means what a Unity Light's does.                                                                                                            | Range Scaled | Range Scaled, Unity          | Immediate      |
 | Lamp Glare            | How bright a light gets at its lamp. None: the lamp has a small size (2% of the range), keeping the glow next to it finite. Point: a point lamp, glaring where rays pass close to it.                                                                                                                                                                                                                             | None         | None, Point                  | Immediate      |
 
 **Fidelity**
 
+![The Fidelity section with the Fidelity Features list open: every fidelity feature but Wide Cone Precision ticked by default](https://raw.githubusercontent.com/Saesentsessis/Fuluma/main/resources/images/InspectorFidelity.png)
+
 | Property                 | Description                                                                                                                                                                                                                               | Default                     | Range           | Runtime change                                                                  |
 |--------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------|-----------------|---------------------------------------------------------------------------------|
-| Fidelity Features        | Optional parts of the rendering, each trading quality against cost: Scene Depth, Clip Boxes, Near Plane Fade, Wide Cone Precision, Spot Light LODs. See [Fidelity Features](../README.md#fidelity-features) for what each does and costs. | All but Wide Cone Precision | Any combination | Scene Depth and Spot Light LODs recreate the pass; the others apply immediately |
+| Fidelity Features        | Optional parts of the rendering, each trading quality against cost: Scene Depth, Clip Boxes, Near Plane Fade, Wide Cone Precision, Spot Light LODs, Point Light LODs, Spot Light Lookup Table, Point Light Lookup Table, Spot Light Profiles, Spot Light Profile Colors, Point Light Profiles, Point Light Profile Colors (below). See [Fidelity Features](../README.md#fidelity-features) for what each does and costs. | All but Wide Cone Precision | Any combination | Scene Depth and the LOD flags recreate the passes; the lookup table and profile flags apply from the next frame; the others immediately |
 | Near Plane Fade Distance | Distance past the near clipping plane, along the view direction, over which the glow fades in (with Near Plane Fade on).                                                                                                                  | 0.5                         | ≥ 0.001         | Immediate                                                                       |
 
+The lookup table and profile flags:
+
+| Flag | On (the default) | Off |
+|---|---|---|
+| Spot Light Lookup Table | Accurate spot lights without a profile take the part of each ray inside the inner cone from the [lookup table](LookupTables.md)'s Scattering slice (two fetches, exact with any phase): cheaper, and more accurate facing the lamp at high anisotropy. | The inner cone is sampled like the penumbra. Profiled spot lights draw through the table either way. |
+| Point Light Lookup Table | Point lights without a profile draw through the lookup table's Scattering slice. | They draw in closed form, with no table slice: exact with Isotropic scattering; Henyey-Greenstein takes 3 phase samples per ray, within about 1% on average on Accurate point LODs (Fast LODs: about 10% from an anisotropy of 0.8) ([Lookup Tables](LookupTables.md#point-lights-in-closed-form)). Profiled point lights draw through the table either way. |
+| Spot Light Profiles, Point Light Profiles | Lights of that type draw with their [light profile](LightProfile.md) (`LightStore.SetProfile`, a component's Profile). | Profiled lights of that type draw like unprofiled ones (the Scattering settings); Automatic stripping drops that type's profiled variants. |
+| Spot Light Profile Colors, Point Light Profile Colors | Profiles with a Two-Color Gradient draw it on lights of that type (with that type's Profiles on). | Those profiles draw monochrome, in the light's color; Automatic stripping drops that type's two-color variants. |
+
 **Memory**
+
+![The Memory section: Dynamic Buffer Count and GPU Buffer Type, at their defaults](https://raw.githubusercontent.com/Saesentsessis/Fuluma/main/resources/images/InspectorMemory.png)
 
 | Property             | Description                                                                                                                                                                                                                                                                                                                                                                                                            | Default | Range  | Runtime change                                                      |
 |----------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------|--------|---------------------------------------------------------------------|
@@ -100,6 +120,8 @@ Each option is its own shader variant; see [Scattering](../README.md#scattering)
 
 **Spot Lights**
 
+![The Spot Lights section: descriptor, Max Spot Lights, Spot Light Buffer Size with its GPU memory, shader](https://raw.githubusercontent.com/Saesentsessis/Fuluma/main/resources/images/InspectorSpotLights.png)
+
 | Property               | Description                                                                                                                                      | Default              | Range                                                     | Runtime change                                                      |
 |------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------|----------------------|-----------------------------------------------------------|---------------------------------------------------------------------|
 | Spot Light Descriptor  | Proxy mesh LODs for spot lights, picked per light by its size on screen. See [Spot Light Proxy Array](SpotLightProxyArrayDescriptor.md).         | None (built-in set)  | Any Spot Light Proxy Array                                | Recreates the pass                                                  |
@@ -110,11 +132,56 @@ Each option is its own shader variant; see [Scattering](../README.md#scattering)
 > [!NOTE]
 > **Max Spot Lights.** Visible lights past the limit are skipped, with a warning logged once.
 
+**Point Lights**
+
+![The Point Lights section: descriptor, Max Point Lights, Point Light Buffer Size with its GPU memory, shader](https://raw.githubusercontent.com/Saesentsessis/Fuluma/main/resources/images/InspectorPointLights.png)
+
+| Property                | Description                                                                                                                                        | Default              | Range                                                     | Runtime change                                                      |
+|-------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------|----------------------|-----------------------------------------------------------|---------------------------------------------------------------------|
+| Point Light Descriptor  | Proxy mesh LODs for point lights, picked per light by its size on screen. See [Point Light Proxy Array](PointLightProxyArrayDescriptor.md).        | None (built-in set)  | Any Point Light Proxy Array                               | Recreates the pass                                                  |
+| Max Point Lights        | Most point lights drawn per camera, static and dynamic together. Visible lights past it are skipped, with a warning.                               | 65536                | ≥ 1                                                       | Immediate                                                           |
+| Point Light Buffer Size | Initial capacity, in point lights, of the store's GPU buffers; they grow when needed. The line under the field shows the GPU memory it allocates. | 256                  | ≥ 1 (allocates at least 64, rounded up to a power of two) | Inspector only; used when the store's GPU buffers are first created |
+| Point Light Shader      | `Hidden/Fuluma/Analytical/PointLight`, filled in by the Editor when empty so builds include it.                                                    | The package's shader | Shader                                                    | Recreates the pass                                                  |
+
+**Lookup Table**
+
+![The Lookup Table section: rows, baking, accuracy, release delay, strategy and the bake shaders, at their defaults](https://raw.githubusercontent.com/Saesentsessis/Fuluma/main/resources/images/InspectorLookupTable.png)
+
+| Property                   | Description                                                                                                                                        | Default              | Range                 | Runtime change                                |
+|----------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------|----------------------|-----------------------|-----------------------------------------------|
+| Lookup Table Rows          | Rows of the lookup table the point lights and the spot lights' inner cones draw through; it is twice as wide, 8 bytes per row² and slice (128 KB at 128 rows). | 128 | 8 to 512 | Next frame (recreates and rebakes the table) |
+| Lookup Table Baking        | How the table is baked: Prefer GPU Compute, GPU Raster (a full-screen triangle) or CPU (Burst jobs). A type the device can't do falls back to the next one. | Prefer GPU Compute | Lookup Table Baking | Next frame |
+| Lookup Table Accuracy      | How the table lays out its columns along each row's chord: Sqrt Chord Columns (the cheapest) or Accurate Chord Columns (denser at the ray's closest point to the lamp, about a fifth more point light shading). | Sqrt Chord Columns | Point Light Lookup Accuracy | Next frame (rebakes the table) |
+| Lookup Table Release Delay | Seconds a table slice (a profile's, or the Scattering settings') stays after the last light using it is gone (0: freed at the next frame). Lights that come back within it reuse the slice without a rebake. | 15 | ≥ 0 | Next frame |
+| Lookup Table Strategy      | How the table's slice count follows the slices in use. Fewer Rebuilds: doubles when full (1, 2, 4, 8...), keeps freed slices for the next ones and shrinks only at a quarter use (up to twice the memory). Least Memory: exactly the slices in use, recreated on every change. | Fewer Rebuilds | Lookup Table Strategy | Next frame |
+| Lookup Table Compute Shader, Lookup Table Raster Shader | The table's bake shaders, filled in by the Editor when empty so builds include them. | The package's shaders | Shaders | Recreates the pass |
+
+Point lights draw through a pre-integrated chord lookup table: two texture fetches per light and view ray, whatever the
+phase, falloff window or profile (without a profile, only with the **Point Light Lookup Table** fidelity feature on;
+off, they draw in closed form); with **Spot Light Lookup Table**, Accurate spot lights integrate the part of each ray
+inside their inner cone from it too. The table holds one slice per profile some light uses (the feature's Scattering
+settings count as one; no lights reading it, no table). Every Fuluma render feature shares the same tables: two
+features with the same Lookup Table Rows and Accuracy and the same Scattering settings bake one slice. It is baked on
+the first camera that draws and rebaked, slice by slice, when what it is baked from changes; when its slice count
+changes, the slices it keeps are copied over on the GPU instead of rebaked. Features sharing a table: the best baking type and Fewer Rebuilds win.
+Memory, baking per graphics API and when changes apply: [Lookup Tables](LookupTables.md).
+
+Point lights share the feature's Light Intensity, Scattering settings, Scene Depth, near-plane fade, clip boxes, light
+buffer and event with spot lights.
+
+> [!NOTE]
+> **New fidelity flags on existing features.** Point Light LODs and the lookup table and profile flags are on for new
+> render features. Features saved before they existed keep their flags as they were, so these are off: tick them, or
+> every point light uses LOD0, spot lights sample their inner cone, point lights draw in closed form and profiles draw
+> as if unset.
+
 > [!WARNING]
 > **Shaders in builds.** Builds include only referenced shaders. The Editor fills in empty shader fields; a build
 > flow that clears them leaves the player without the shaders, and the lights don't draw.
 
 **Clip Boxes**
+
+![The Clip Boxes section: Clip Box Piece Limit and Clip Box Buffer Size with its GPU memory](https://raw.githubusercontent.com/Saesentsessis/Fuluma/main/resources/images/InspectorClipBoxes.png)
 
 | Property             | Description                                                                                                                                                                                                                                                                | Default | Range                                                     | Runtime change                                                      |
 |----------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------|-----------------------------------------------------------|---------------------------------------------------------------------|
@@ -122,6 +189,8 @@ Each option is its own shader variant; see [Scattering](../README.md#scattering)
 | Clip Box Buffer Size | Initial capacity, in clip boxes, of the store's GPU box buffers; they grow when needed.                                                                                                                                                                                    | 16      | ≥ 1 (allocates at least 16, rounded up to a power of two) | Inspector only; used when the store's GPU buffers are first created |
 
 **Light Buffer**
+
+![The Light Buffer section: scale, lights, large light screen size, upsample, timing and shader, at their defaults](https://raw.githubusercontent.com/Saesentsessis/Fuluma/main/resources/images/InspectorLightBuffer.png)
 
 | Property                | Description                                                                                                                                                                                                                                                                          | Default              | Range                               | Runtime change                                                                  |
 |-------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------|-------------------------------------|---------------------------------------------------------------------------------|
@@ -152,12 +221,15 @@ Each option is its own shader variant; see [Scattering](../README.md#scattering)
 | `OverrideStore`                                                                                                                  | The store drawn; null means `LightStore.Default`. Reading it never creates the default store. |
 | `Store`                                                                                                                          | The store actually drawn: `OverrideStore`, or `LightStore.Default`.                           |
 | `CameraLayers`, `LightIntensity`                                                                                                 | Camera filter and global intensity.                                                           |
-| `ScatteringPhase`, `ScatteringAnisotropy`, `DistanceFalloff`, `LampGlare`                                                        | Scattering settings; each switches the shader variant at once, without recreating the pass.   |
+| `ScatteringPhase`, `ScatteringAnisotropy`, `DistanceFalloff`, `LampGlare`                                                        | Scattering settings; they apply at once, without recreating the pass (the point lights' table slice from the next frame). |
 | `FidelityFeatures`                                                                                                               | All fidelity features as one flags value; changed bits are applied only.                      |
-| `UseSceneDepth`, `UseClipBoxes`, `UseNearPlaneFade`, `UseWideConePrecision`, `UseSpotLightLods`                                  | One fidelity feature each.                                                                    |
+| `UseSceneDepth`, `UseClipBoxes`, `UseNearPlaneFade`, `UseWideConePrecision`, `UseSpotLightLods`, `UsePointLightLods`             | One fidelity feature each.                                                                    |
+| `UseSpotLightLookupTable`, `UsePointLightLookupTable`, `UseSpotLightProfiles`, `UseSpotLightProfileColors`, `UsePointLightProfiles`, `UsePointLightProfileColors` | One lookup table or profile fidelity feature each; they apply from the next frame. |
 | `NearPlaneFadeDistance`, `ClipBoxPieceLimit`, `MaxSpotLights`, `SpotLightDescriptor`, `SpotLightShader`                          | As in the Inspector.                                                                          |
 | `LightBufferScale`, `LightBufferLights`, `LargeLightScreenSize`, `LightBufferUpsample`, `LightBufferTiming`, `LightBufferShader` | Light buffer settings.                                                                        |
 | `SpotLightBufferSize`, `ClipBoxBufferSize`, `DynamicBufferCount`                                                                 | Read-only: the capacities used when a store's GPU buffers are created.                        |
+| `LookupTableRows`, `LookupTableBaking`, `LookupTableAccuracy`, `LookupTableReleaseDelay`, `LookupTableStrategy` | Lookup table settings; they apply from the next frame. |
+| `ReleaseUnusedLookupSlices()` | Frees, at the next frame, every lookup table slice no light uses (of every feature), without waiting for the release delay, and shrinks the tables as far as their strategies allow. |
 | `GpuBufferType`, `ActiveGpuBufferType` | The GPU Buffer Type setting (setting it recreates the pass), and the type it resolved to on this device (`GpuBufferStorage`: None, Structured or Constant). |
 
 > [!WARNING]
@@ -167,9 +239,19 @@ Each option is its own shader variant; see [Scattering](../README.md#scattering)
 > setups in a shader variant collection on Project Settings > Fuluma, or use Custom mode there. Light Buffer Scale is
 > safe to change at runtime.
 
+> [!NOTE]
+> **Profile variants.** The four profile fidelity features are on by default, so Automatic stripping keeps every
+> profiled and two-color variant (about three times the spot light variants and twice the point light variants of a
+> project without profiles; about 24 KB resident per spot light variant and 14 KB per point light variant). Untick
+> those a project doesn't use ([Performance](Performance.md#memory)); a build notes a feature that has them on while
+> the project has no Light Profile asset.
+
 > [!TIP]
 > **Pass rebuilds.** Settings marked "Recreates the pass" rebuild the materials and proxy mesh, so change them on
-> events such as a settings menu, not every frame.
+> events such as a settings menu, not every frame. Setting them from a script only marks the passes for a rebuild,
+> which runs once at the start of the next frame's rendering: changing several such settings in a row costs one
+> rebuild. The values themselves are corrected at once, and reading the feature's state that depends on the passes
+> (such as `ActiveGpuBufferType`) rebuilds them first.
 
 Pointing the feature at another store, for example one per loaded level:
 

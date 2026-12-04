@@ -6,7 +6,7 @@ using Unity.Scripting.LifecycleManagement;
 namespace Saesentsessis.Fuluma.Rendering.Buffers
 {
 	/// <summary>
-	/// Hooks around the per-frame upload of light data to the GPU (<see cref="SpotLightGpuMirror"/>), in play mode and in
+	/// Hooks around the per-frame upload of light data to the GPU (<see cref="LightGpuMirror"/>), in play mode and in
 	/// the Editor alike.
 	/// </summary>
 #if UNITY_6000_5_OR_NEWER

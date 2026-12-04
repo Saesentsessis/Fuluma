@@ -284,7 +284,7 @@ markers, frame time on the phones.
   message and the docs say so.
 - **Per-platform stripping (done 2026-11-29, with ShaderWorks 0.2.0; design in ShaderWorks' repository,
   `docs/dev/PerPlatformStripping.md`):** `FulumaShaderStrippingSource` keeps per compiler platform what
-  `GpuBufferTypes.Reachable` gives on its graphics APIs (table `GpuBufferApiSupport`), and `FulumaBufferTypeBuildCheck`
+  `GpuBufferTypes.Reachable` gives on its graphics APIs (table `GpuBufferApiSupport`), and `FulumaStrippingBuildCheck`
   warns when a Custom selection strips a reachable type. The plan was:
   - an explicit `Constant` strips the structured variants;
   - `PreferStructured` / `Auto` keep the constant variants only for GLES3x, OpenGLCore and WebGL;

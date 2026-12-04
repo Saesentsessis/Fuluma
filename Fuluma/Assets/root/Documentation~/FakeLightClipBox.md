@@ -5,7 +5,7 @@ Component: `FakeLightClipBox` (**GameObject > Light > Volumetric > Fake Light Cl
 An oriented box that limits where fake lights glow. Lights reference up to four boxes, each as Keep (the light
 exists only inside) or Subtract (the light is removed inside).
 
-<!-- Image: a selected clip box with its box handle around a room, and a light's Clip Boxes slots referencing it. -->
+![A selected Fake Light Clip Box: its box handle in the Scene view, and the Inspector with the registration note, Override Store, Sync Transform and the Shape's center and size](https://raw.githubusercontent.com/Saesentsessis/Fuluma/main/resources/images/FakeLightClipBoxInspector.png)
 
 ## Overview
 
@@ -43,7 +43,7 @@ and costs.
 | Property       | Description                                                                                                                    | Default          | Range           | Runtime change       |
 |----------------|--------------------------------------------------------------------------------------------------------------------------------|------------------|-----------------|----------------------|
 | Override Store | Light store to register the box in. Empty: the default store (`LightStore.Default`). Only lights in the same store can use it. | None             | Any Light Store | Re-registers the box |
-| Sync Transform | On: the box follows its Transform every frame (dynamic). Off: it is static and moves only when `ApplyTransform()` is called.   | Off              |                 | Re-registers the box |
+| Sync Transform | On: the box follows its Transform every frame (dynamic). Off: it is static and moves only when `ApplyTransform()` is called (in the Editor outside play mode, Scene view, Inspector and undo moves apply by themselves).   | Off              |                 | Re-registers the box |
 | Shape          | Center and size of the box in this Transform's space (rotation and scale apply).                                               | Center 0, size 1 | Any             | Immediate            |
 
 > [!IMPORTANT]

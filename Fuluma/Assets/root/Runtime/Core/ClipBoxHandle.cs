@@ -20,12 +20,6 @@ namespace Saesentsessis.Fuluma.Core
 		/// </summary>
 		public static ClipBoxHandle Null => default;
 
-		/// <summary>Whether both handles refer to the same slot, epoch and mode.</summary>
-		public static bool operator ==(ClipBoxHandle left, ClipBoxHandle right) => left.Equals(right);
-
-		/// <summary>Whether the handles differ in slot, epoch or mode.</summary>
-		public static bool operator !=(ClipBoxHandle left, ClipBoxHandle right) => !left.Equals(right);
-
 		/// <summary>
 		/// Slot in the store's box array; <see cref="StableIndexHandle.Index"/> is the box index lights reference.
 		/// </summary>
@@ -66,5 +60,11 @@ namespace Saesentsessis.Fuluma.Core
 
 		/// <inheritdoc/>
 		public override int GetHashCode() => HashCode.Combine(Slot, Epoch, (byte)Mode);
+
+		/// <summary>Whether both handles refer to the same slot, epoch and mode.</summary>
+		public static bool operator ==(ClipBoxHandle left, ClipBoxHandle right) => left.Equals(right);
+
+		/// <summary>Whether the handles differ in slot, epoch or mode.</summary>
+		public static bool operator !=(ClipBoxHandle left, ClipBoxHandle right) => !left.Equals(right);
 	}
 }
