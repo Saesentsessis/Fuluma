@@ -44,7 +44,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		private static bool s_verified;
 
 		/// <summary>
-		/// A spot light as the spot reference reads it: apex, unit axis and the packed light's range and angles.
+		/// A spot light as the spot reference reads it: apex, unit axis and the packed light's range and angles, and the
+		/// penumbra's shape: the angular profile <c>x^AngularPower</c> (2: the default, spot lights without a profile).
 		/// </summary>
 		public readonly struct SpotLight
 		{
@@ -53,8 +54,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			public readonly float Range;
 			public readonly float CosOuter;
 			public readonly float AngleScale;
+			public readonly float AngularPower;
 
-			public SpotLight(float3 apex, float3 axis, in SpotLightData data)
+			public SpotLight(float3 apex, float3 axis, in SpotLightData data, float angularPower = 2f)
 			{
 				var packed = data.Pack();
 				Apex = apex;
@@ -62,6 +64,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 				Range = packed.Range;
 				CosOuter = packed.CosOuter;
 				AngleScale = (float)packed.AngleScale;
+				AngularPower = angularPower;
 			}
 		}
 
@@ -129,7 +132,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 				if (falloff <= 0f)
 					continue;
 
-				var angular = falloff * falloff;
+				var angular = light.AngularPower == 2f ? falloff * falloff : math.pow(falloff, light.AngularPower);
 				var rangeFraction = d2 / (range * range);
 				var window = model.Falloff == DistanceFalloff.Unity
 					? math.saturate(1f - rangeFraction * rangeFraction)

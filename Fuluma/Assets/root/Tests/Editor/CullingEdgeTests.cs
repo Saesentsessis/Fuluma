@@ -613,13 +613,13 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 				var expected = count switch
 				{
-					0 => ClipClassJob.NoBoxes,
-					1 => ClipClassJob.OneBox,
-					2 => subtracts == 0 ? ClipClassJob.TwoKeeps : subtracts == 1 ? ClipClassJob.KeepMinusSubtract : ClipClassJob.TwoSubtracts,
-					_ => ClipClassJob.General
+					0 => ClipClasses.NoBoxes,
+					1 => ClipClasses.OneBox,
+					2 => subtracts == 0 ? ClipClasses.TwoKeeps : subtracts == 1 ? ClipClasses.KeepMinusSubtract : ClipClasses.TwoSubtracts,
+					_ => ClipClasses.General
 				};
 
-				var actual = ClipClassJob.ClipClass(references);
+				var actual = ClipClasses.Of(references);
 				if (actual != expected)
 					Assert.Fail($"{count} boxes with subtract bits {System.Convert.ToString(roles, 2)} from index {firstIndex}: class {actual}, expected {expected}.");
 
@@ -627,41 +627,49 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			}
 
 			Assert.AreEqual((1 + 2 + 4 + 8 + 16) * 4, checkedCombinations);
-			Assert.AreEqual(6, ClipClassJob.ClassCount);
+			Assert.AreEqual(6, ClipClasses.Count);
 		}
 
 		/// <summary>
-		/// The partition job reorders each bucket's index list in place so the classes sit back to back in class order,
-		/// and reports the size of each class's run. On a list with all six classes interleaved (and on an empty list, a
-		/// one-light list and a list of one class) the result must hold exactly the lights it started with, each class in
-		/// one run, the runs in class order with the reported counts; the lists of other buckets, right before and after
-		/// it in the same array, must be untouched.
+		/// The partition job reorders each bucket's index list in place so the classes (clip class, then unprofiled before
+		/// profiled) sit back to back in class order, and reports the size of each class's run. On a list with all twelve
+		/// classes interleaved (and on an empty list, a one-light list and a list of one class) the result must hold exactly
+		/// the lights it started with, each class in one run, the runs in class order with the reported counts; the lists of
+		/// other buckets, right before and after it in the same array, must be untouched. Profile indices past the flags
+		/// count as unprofiled.
 		/// <para>Guards the in-place sort losing or duplicating a light, or running over into the next bucket's
 		/// lights.</para>
 		/// </summary>
 		[Test]
-		public void ClipClassJob_SortsEachBucketInPlace_KeepingEveryIndex()
+		public void LightClassJob_SortsEachBucketInPlace_KeepingEveryIndex()
 		{
 			const int seed = 606;
 			var random = new Random(seed);
 
-			// 400 "lights" with random classes (class 5: three boxes).
+			// Profile indices 0-4: 2 and 3 are profiled; 4 is past the flags.
+			var profileFlags = new NativeArray<byte>(new byte[] { 0, 0, 1, 1 }, Allocator.TempJob);
+
+			// 400 "lights" with random classes (clip class 5: three boxes) and profiles.
 			var references = new NativeArray<PackedClipBoxReferences>(400, Allocator.TempJob);
-			var classes = new int[references.Length];
+			var lights = new NativeArray<PackedSpotLightData>(400, Allocator.TempJob);
+			var keys = new int[references.Length];
 			for (var i = 0; i < references.Length; i++)
 			{
-				classes[i] = random.Next(ClipClassJob.ClassCount);
-				references[i] = ReferencesOfClass(classes[i], i);
-				Assert.AreEqual(classes[i], ClipClassJob.ClipClass(references[i]));
+				var clipClass = random.Next(ClipClasses.Count);
+				var profile = (ushort)random.Next(5);
+				references[i] = ReferencesOfClass(clipClass, i);
+				lights[i] = new PackedSpotLightData { Profile = profile };
+				keys[i] = LightClasses.Key(clipClass, profile is 2 or 3);
+				Assert.AreEqual(clipClass, ClipClasses.Of(references[i]));
 			}
 
-			// Four buckets in one index array: an empty one, one light, 250 lights of every class, 60 lights without boxes.
-			// Regions are larger than their counts, as in the culler; the rest holds a marker.
+			// Four buckets in one index array: an empty one, one light, 250 lights of every class, 30 unprofiled lights without
+			// boxes. Regions are larger than their counts, as in the culler; the rest holds a marker.
 			const uint marker = 0xDEADBEEF;
 			var regionStarts = new NativeArray<int>(new[] { 0, 10, 20, 300 }, Allocator.TempJob);
-			var counters = new NativeArray<int>(new[] { 0, 1, 250, 60 }, Allocator.TempJob);
+			var counters = new NativeArray<int>(new[] { 0, 1, 250, 30 }, Allocator.TempJob);
 			var indices = new NativeArray<uint>(400, Allocator.TempJob);
-			var classCounts = new NativeArray<ClipClassCounts>(4, Allocator.TempJob);
+			var classCounts = new NativeArray<LightClassCounts>(4, Allocator.TempJob);
 
 			try
 			{
@@ -675,9 +683,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				for (uint i = 100; i < 350; i++)
 					bucketLights[2].Add(i);
 				bucketLights[3] = new List<uint>();
-				for (uint i = 0; bucketLights[3].Count < 60; i++)
+				for (uint i = 0; bucketLights[3].Count < 30; i++)
 				{
-					if (classes[i] == ClipClassJob.NoBoxes)
+					if (keys[i] == 0)
 						bucketLights[3].Add(i);
 				}
 
@@ -685,9 +693,13 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				for (var i = 0; i < bucketLights[bucket].Count; i++)
 					indices[regionStarts[bucket] + i] = bucketLights[bucket][i];
 
-				new ClipClassJob
+				new LightClassJob<PackedSpotLightData>
 				{
 					References = references,
+					Lights = lights,
+					ProfileFlags = profileFlags,
+					ByClipClass = true,
+					ByProfile = true,
 					Indices = indices,
 					Counters = counters,
 					RegionStarts = regionStarts,
@@ -704,15 +716,16 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 						sorted.Add(indices[start + i]);
 
 					CollectionAssert.AreEquivalent(bucketLights[bucket], sorted, $"Seed {seed}, bucket {bucket}: the lights after the sort.");
+					Assert.AreEqual(count, classCounts[bucket].Before(LightClasses.Count), $"Seed {seed}, bucket {bucket}: runs in all.");
 
 					// Class order, with the reported runs.
 					var position = 0;
-					for (var clipClass = 0; clipClass < ClipClassJob.ClassCount; clipClass++)
+					for (var key = 0; key < LightClasses.Count; key++)
 					{
-						var run = clipClass < ClipClassCounts.StoredCount ? classCounts[bucket][clipClass] : count - classCounts[bucket].Stored;
-						Assert.AreEqual(bucketLights[bucket].Count(light => classes[light] == clipClass), run, $"Seed {seed}, bucket {bucket}: lights of class {clipClass}.");
+						var run = classCounts[bucket][key];
+						Assert.AreEqual(bucketLights[bucket].Count(light => keys[light] == key), run, $"Seed {seed}, bucket {bucket}: lights of class {key}.");
 						for (var i = 0; i < run; i++, position++)
-							Assert.AreEqual(clipClass, classes[sorted[position]], $"Seed {seed}, bucket {bucket}: position {position} isn't of class {clipClass}.");
+							Assert.AreEqual(key, keys[sorted[position]], $"Seed {seed}, bucket {bucket}: position {position} isn't of class {key}.");
 					}
 
 					Assert.AreEqual(count, position);
@@ -729,7 +742,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			}
 			finally
 			{
+				profileFlags.Dispose();
 				references.Dispose();
+				lights.Dispose();
 				regionStarts.Dispose();
 				counters.Dispose();
 				indices.Dispose();
@@ -743,34 +758,42 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		/// <para>Guards draws reaching past the kept lights of a bucket into the next bucket's.</para>
 		/// </summary>
 		[Test]
-		public void ClipClassCounts_Trimmed_KeepsClassOrder()
+		public void LightClassCounts_Trimmed_KeepsClassOrder()
 		{
-			var counts = new ClipClassCounts { NoBoxes = 3, OneBox = 2, KeepMinusSubtract = 4, TwoKeeps = 1, TwoSubtracts = 5 };
-			Assert.AreEqual(15, counts.Stored);
+			var counts = default(LightClassCounts);
+			var runs = new[] { 3, 0, 2, 1, 4, 0, 1, 0, 5, 0, 0, 2 };
+			for (var key = 0; key < LightClasses.Count; key++)
+				counts[key] = runs[key];
 
-			void AssertTrimmed(int kept, int a, int b, int c, int d, int e)
+			Assert.AreEqual(18, counts.Before(LightClasses.Count));
+
+			void AssertTrimmed(int kept, params int[] expected)
 			{
 				var trimmed = counts.Trimmed(kept);
-				Assert.AreEqual((a, b, c, d, e), (trimmed.NoBoxes, trimmed.OneBox, trimmed.KeepMinusSubtract, trimmed.TwoKeeps, trimmed.TwoSubtracts),
-					$"Kept {kept}.");
-				Assert.LessOrEqual(trimmed.Stored, kept);
+				for (var key = 0; key < LightClasses.Count; key++)
+					Assert.AreEqual(key < expected.Length ? expected[key] : 0, trimmed[key], $"Kept {kept}, class {key}.");
+
+				Assert.LessOrEqual(trimmed.Before(LightClasses.Count), kept);
 			}
 
-			AssertTrimmed(0, 0, 0, 0, 0, 0);
-			AssertTrimmed(2, 2, 0, 0, 0, 0);
-			AssertTrimmed(3, 3, 0, 0, 0, 0);
-			AssertTrimmed(7, 3, 2, 2, 0, 0);
-			AssertTrimmed(10, 3, 2, 4, 1, 0);
-			AssertTrimmed(15, 3, 2, 4, 1, 5);
-			AssertTrimmed(40, 3, 2, 4, 1, 5);
+			AssertTrimmed(0);
+			AssertTrimmed(2, 2);
+			AssertTrimmed(3, 3);
+			AssertTrimmed(7, 3, 0, 2, 1, 1);
+			AssertTrimmed(10, 3, 0, 2, 1, 4);
+			AssertTrimmed(18, runs);
+			AssertTrimmed(40, runs);
 
-			// The indexer reads and writes the stored classes; the general class isn't stored.
-			var written = default(ClipClassCounts);
-			for (var clipClass = 0; clipClass < ClipClassJob.ClassCount; clipClass++)
-				written[clipClass] = clipClass + 1;
+			// A region nothing ordered: every light in one class.
+			var all = LightClassCounts.AllIn(LightClasses.Key(ClipClasses.General, false), 9);
+			Assert.AreEqual(9, all[LightClasses.Key(ClipClasses.General, false)]);
+			Assert.AreEqual(0, all.Before(LightClasses.Key(ClipClasses.General, false)));
 
-			Assert.AreEqual(1 + 2 + 3 + 4 + 5, written.Stored);
-			Assert.AreEqual(0, written[ClipClassJob.General]);
+			// Indices outside the classes read 0 and ignore writes.
+			counts[-1] = 7;
+			counts[LightClasses.Count] = 7;
+			Assert.AreEqual(0, counts[-1]);
+			Assert.AreEqual(0, counts[LightClasses.Count]);
 		}
 
 		// ---------- Constant-buffer records ----------
@@ -1408,11 +1431,11 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var references = PackedClipBoxReferences.Empty;
 			var roles = clipClass switch
 			{
-				ClipClassJob.NoBoxes => new ClipBoxRole[0],
-				ClipClassJob.OneBox => new[] { salt % 2 == 0 ? ClipBoxRole.Keep : ClipBoxRole.Subtract },
-				ClipClassJob.KeepMinusSubtract => salt % 2 == 0 ? new[] { ClipBoxRole.Keep, ClipBoxRole.Subtract } : new[] { ClipBoxRole.Subtract, ClipBoxRole.Keep },
-				ClipClassJob.TwoKeeps => new[] { ClipBoxRole.Keep, ClipBoxRole.Keep },
-				ClipClassJob.TwoSubtracts => new[] { ClipBoxRole.Subtract, ClipBoxRole.Subtract },
+				ClipClasses.NoBoxes => new ClipBoxRole[0],
+				ClipClasses.OneBox => new[] { salt % 2 == 0 ? ClipBoxRole.Keep : ClipBoxRole.Subtract },
+				ClipClasses.KeepMinusSubtract => salt % 2 == 0 ? new[] { ClipBoxRole.Keep, ClipBoxRole.Subtract } : new[] { ClipBoxRole.Subtract, ClipBoxRole.Keep },
+				ClipClasses.TwoKeeps => new[] { ClipBoxRole.Keep, ClipBoxRole.Keep },
+				ClipClasses.TwoSubtracts => new[] { ClipBoxRole.Subtract, ClipBoxRole.Subtract },
 				_ => salt % 2 == 0 ? new[] { ClipBoxRole.Keep, ClipBoxRole.Subtract, ClipBoxRole.Keep } : new[] { ClipBoxRole.Keep, ClipBoxRole.Keep, ClipBoxRole.Subtract, ClipBoxRole.Subtract }
 			};
 

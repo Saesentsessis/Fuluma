@@ -91,6 +91,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		private int _previousPointLookupRows;
 		private bool _pointProfilesReplaced;
 		private LightProfile[] _previousPointProfiles;
+		private bool _spotProfilesReplaced;
+		private LightProfile[] _previousSpotProfiles;
 		private LookupTableBaking _previousPointLookupBaking;
 		private bool _pointLookupAccuracyReplaced;
 		private PointLightLookupAccuracy _previousPointLookupAccuracy;
@@ -416,6 +418,20 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			}
 
 			Feature.PointLightProfiles = profiles;
+		}
+
+		/// <summary>
+		/// The feature's spot light profiles until <see cref="Dispose"/> (none for every test unless set).
+		/// </summary>
+		public void UseSpotLightProfiles(params LightProfile[] profiles)
+		{
+			if (_spotProfilesReplaced == false)
+			{
+				_previousSpotProfiles = Feature.SpotLightProfiles;
+				_spotProfilesReplaced = true;
+			}
+
+			Feature.SpotLightProfiles = profiles;
 		}
 
 		/// <summary>
@@ -811,6 +827,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			if (_pointProfilesReplaced)
 				Feature.PointLightProfiles = _previousPointProfiles;
 
+			if (_spotProfilesReplaced)
+				Feature.SpotLightProfiles = _previousSpotProfiles;
+
 			if (_profileSlotsReplaced)
 			{
 				Feature.LookupTableReleaseDelay = _previousReleaseDelay;
@@ -856,6 +875,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			Feature.UseClipBoxes = _previousUseClipBoxes;
 			Feature.ClipBoxPieceLimit = _previousClipBoxPieceLimit;
 			Feature.ForceGeneralClipVariant = false;
+			Feature.ProfiledFastAsAccurate = false;
 
 			foreach (var box in _boxes)
 				Feature.Store.Remove(box);

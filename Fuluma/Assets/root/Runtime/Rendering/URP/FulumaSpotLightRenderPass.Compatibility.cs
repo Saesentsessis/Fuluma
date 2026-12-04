@@ -38,12 +38,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		public override void OnCameraSetup(CommandBuffer cmd, ref RenderingData renderingData)
 		{
-			if (IsCreated == false || _innerTableEnabled == false)
+			if (IsCreated == false)
 				return;
 
 			// For the table this camera draws.
-			SwitchToSettledInnerTable();
-			_innerTable?.BakeOnGpu(cmd);
+			SwitchToSettledChordTable();
+			_chordTable?.BakeOnGpu(cmd);
 		}
 
 		/// <summary>

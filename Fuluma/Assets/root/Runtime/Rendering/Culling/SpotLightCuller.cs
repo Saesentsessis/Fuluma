@@ -81,12 +81,24 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		private readonly int[] _compactStarts = new int[SlotCount];
 		private readonly int[] _counts = new int[SlotCount];
 
-		// Clip class counts (ClipClassJob) per slot, as found and as kept; and per pool whether it had references
-		// to order by (without, every light of it has no boxes).
+		// Class counts (LightClassJob: clip class, then unprofiled before profiled) per slot, as found and as kept; and per
+		// pool whether it had references to order by (without, every light of it has no boxes).
 		private NativeArray<int> _regionStarts;
-		private NativeArray<ClipClassCounts> _foundClasses;
-		private readonly ClipClassCounts[] _classes = new ClipClassCounts[SlotCount];
+		private NativeArray<LightClassCounts> _foundClasses;
+		private readonly LightClassCounts[] _classes = new LightClassCounts[SlotCount];
 		private readonly bool[] _poolHasReferences = new bool[PoolCount];
+
+		/// <summary>
+		/// The profiles' flags the partition reads (<see cref="LightClassJob{TLight}.ProfileFlags"/>: profiled), copied at
+		/// <see cref="Schedule"/> so the caller may change its own while the jobs run.
+		/// </summary>
+		private NativeList<byte> _profiled;
+
+		/// <summary>
+		/// The clip class of lights a region wasn't ordered by clip class for: without boxes, or general when clip boxes
+		/// draw without the partition (<c>ForceGeneralClipVariant</c>).
+		/// </summary>
+		private int _defaultClipClass;
 
 		private GraphicsBuffer _buffer;
 		private JobHandle _handle;
@@ -107,11 +119,20 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		private NativeArray<uint4> _noRows;
 		private NativeArray<uint2> _noReferences;
 
+		/// <summary>
+		/// Empty stand-ins for the partition's inputs it doesn't read (a job's arrays must exist).
+		/// </summary>
+		private NativeArray<PackedClipBoxReferences> _noClipBoxReferences;
+		private NativeArray<PackedSpotLightData> _noLights;
+
 		public SpotLightCuller()
 		{
 			_counters = new NativeArray<int>(SlotCount, Allocator.Persistent);
 			_regionStarts = new NativeArray<int>(SlotCount, Allocator.Persistent);
-			_foundClasses = new NativeArray<ClipClassCounts>(SlotCount, Allocator.Persistent);
+			_foundClasses = new NativeArray<LightClassCounts>(SlotCount, Allocator.Persistent);
+			_profiled = new NativeList<byte>(16, Allocator.Persistent);
+			_noClipBoxReferences = new NativeArray<PackedClipBoxReferences>(0, Allocator.Persistent);
+			_noLights = new NativeArray<PackedSpotLightData>(0, Allocator.Persistent);
 		}
 
 		/// <summary>
@@ -167,10 +188,16 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		public int LowResolutionLights { get; private set; }
 
 		/// <summary>
-		/// Whether the last <see cref="Schedule"/> ordered each region by clip class (<see cref="ClipClassJob"/>;
-		/// see the draw ranges' <c>clipClasses</c>).
+		/// Whether the last <see cref="Schedule"/> ordered each region by clip class (<see cref="ClipClasses"/>;
+		/// see the draw ranges' <c>classes</c>).
 		/// </summary>
 		public bool PartitionedByClipClass { get; private set; }
+
+		/// <summary>
+		/// Whether the last <see cref="Schedule"/> ordered each region unprofiled before profiled (some profile index is
+		/// profiled; see the draw ranges' <c>classes</c>).
+		/// </summary>
+		public bool PartitionedByProfile { get; private set; }
 
 		/// <summary>
 		/// Whether the last <see cref="Schedule"/> used <see cref="SpotLightCullingFastJob"/> (one LOD) rather than
@@ -190,10 +217,26 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		/// lights of <paramref name="store"/> (what its GPU mirror holds). Pair with <see cref="Complete"/>.
 		/// </summary>
 		/// <param name="partitionByClipClass">Also order each region by clip class (<see cref="PartitionedByClipClass"/>).</param>
+		/// <param name="profiled">Per profile index, nonzero when its lights draw through the lookup table: each region is
+		/// also ordered unprofiled before profiled (<see cref="PartitionedByProfile"/>). Empty: none is.</param>
+		/// <param name="defaultClipClass">The clip class of lights not ordered by clip class (general when clip boxes draw
+		/// without the partition).</param>
 		public JobHandle Schedule(LightStore store, in SpotLightCullingCamera camera, int staticCount, int dynamicCount,
-			bool partitionByClipClass = false)
+			bool partitionByClipClass = false, NativeArray<byte> profiled = default, int defaultClipClass = ClipClasses.NoBoxes)
 		{
 			_handle.Complete();
+
+			var anyProfiled = false;
+			_profiled.Clear();
+			if (profiled.IsCreated)
+			{
+				_profiled.CopyFrom(profiled);
+				for (var profile = 0; profile < profiled.Length; profile++)
+					anyProfiled |= profiled[profile] != 0;
+			}
+
+			PartitionedByProfile = anyProfiled;
+			_defaultClipClass = defaultClipClass;
 
 			// Before the culling jobs: getting the references may first drop removed boxes from them, which waits for
 			// every reader of the store.
@@ -221,7 +264,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			if (staticCount > 0)
 			{
 				handle = ScheduleJob(staticSpheres, staticLights, staticCount, camera, LightTransformMode.Static, default);
-				handle = SchedulePartition(staticReferences, LightTransformMode.Static, handle);
+				handle = SchedulePartition(store, staticReferences, LightTransformMode.Static, handle);
 			}
 
 			if (dynamicCount > 0)
@@ -229,7 +272,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 				var dynamicHandle = ScheduleJob(dynamicSpheres, dynamicLights, dynamicCount, camera, LightTransformMode.Dynamic,
 					dynamicDependency);
 				handle = JobHandle.CombineDependencies(handle,
-					SchedulePartition(dynamicReferences, LightTransformMode.Dynamic, dynamicHandle));
+					SchedulePartition(store, dynamicReferences, LightTransformMode.Dynamic, dynamicHandle));
 			}
 
 			_handle = handle;
@@ -396,27 +439,27 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			=> SplitsLargeLights && (uint)lod < (uint)LodCount ? Draw(pool, 1 + LodCount + lod) : default;
 
 		/// <summary>
-		/// <see cref="InsideDraw(LightTransformMode)"/> and its clip classes (<see cref="ClipClassJob"/>): how many
-		/// of its lights fall into each class, in the order it lists them (<see cref="ClipClassCounts"/>); the rest
-		/// are general. All 0 unless <see cref="PartitionedByClipClass"/>.
+		/// <see cref="InsideDraw(LightTransformMode)"/> and its classes (<see cref="LightClassJob{TLight}"/>): how many of its
+		/// lights fall into each, in the order it lists them. A region nothing ordered has all its lights in one class (the
+		/// default clip class, unprofiled).
 		/// </summary>
-		public RangeInt InsideDraw(LightTransformMode pool, out ClipClassCounts clipClasses)
-			=> Draw(pool, SpotLightCullingJob.InsideBucket, out clipClasses);
+		public RangeInt InsideDraw(LightTransformMode pool, out LightClassCounts classes)
+			=> Draw(pool, SpotLightCullingJob.InsideBucket, out classes);
 
 		/// <summary>
-		/// <see cref="OutsideDraw(LightTransformMode, int)"/> and its clip classes (as
-		/// <see cref="InsideDraw(LightTransformMode, out ClipClassCounts)"/>).
+		/// <see cref="OutsideDraw(LightTransformMode, int)"/> and its classes (as
+		/// <see cref="InsideDraw(LightTransformMode, out LightClassCounts)"/>).
 		/// </summary>
-		public RangeInt OutsideDraw(LightTransformMode pool, int lod, out ClipClassCounts clipClasses) => Draw(pool, 1 + lod, out clipClasses);
+		public RangeInt OutsideDraw(LightTransformMode pool, int lod, out LightClassCounts classes) => Draw(pool, 1 + lod, out classes);
 
 		/// <summary>
-		/// <see cref="LargeDraw(LightTransformMode, int)"/> and its clip classes (as
-		/// <see cref="InsideDraw(LightTransformMode, out ClipClassCounts)"/>).
+		/// <see cref="LargeDraw(LightTransformMode, int)"/> and its classes (as
+		/// <see cref="InsideDraw(LightTransformMode, out LightClassCounts)"/>).
 		/// </summary>
-		public RangeInt LargeDraw(LightTransformMode pool, int lod, out ClipClassCounts clipClasses)
+		public RangeInt LargeDraw(LightTransformMode pool, int lod, out LightClassCounts classes)
 		{
-			clipClasses = default;
-			return SplitsLargeLights && (uint)lod < (uint)LodCount ? Draw(pool, 1 + LodCount + lod, out clipClasses) : default;
+			classes = default;
+			return SplitsLargeLights && (uint)lod < (uint)LodCount ? Draw(pool, 1 + LodCount + lod, out classes) : default;
 		}
 
 		public void Dispose()
@@ -437,6 +480,11 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			DisposeIfCreated(ref _boxStats);
 			DisposeIfCreated(ref _noRows);
 			DisposeIfCreated(ref _noReferences);
+			DisposeIfCreated(ref _noClipBoxReferences);
+			DisposeIfCreated(ref _noLights);
+			if (_profiled.IsCreated)
+				_profiled.Dispose();
+
 			_recordBuffer?.Release();
 			_recordBuffer = null;
 			_boxTableBuffer?.Release();
@@ -465,20 +513,28 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		}
 
 		/// <summary>
-		/// A slot's lights per clip class, within what <see cref="Complete"/> kept (the beginning of the region). Zero when
-		/// not partitioned: every light then counts as general.
+		/// A slot's lights per class, within what <see cref="Complete"/> kept (the beginning of the region). A pool nothing
+		/// ordered has every kept light in its default class.
 		/// </summary>
-		private ClipClassCounts KeptClasses(int pool, int slot)
+		private LightClassCounts KeptClasses(int pool, int slot)
 		{
-			if (PartitionedByClipClass == false)
-				return default;
-
 			var kept = _counts[slot];
-			if (_poolHasReferences[pool] == false)
-				return new ClipClassCounts { NoBoxes = kept };
+			if (PartitionsPool(pool) == false)
+				return LightClassCounts.AllIn(LightClasses.Key(PoolClipClass(pool), false), kept);
 
 			return _foundClasses[slot].Trimmed(kept);
 		}
+
+		/// <summary>
+		/// Whether a pool's regions are ordered: by clip class (it has references) or by profile.
+		/// </summary>
+		private bool PartitionsPool(int pool) => (PartitionedByClipClass && _poolHasReferences[pool]) || PartitionedByProfile;
+
+		/// <summary>
+		/// The clip class of a pool's lights when its regions aren't ordered by clip class: without boxes when partitioning
+		/// by clip class found no references, else the default (general when clip boxes draw unpartitioned).
+		/// </summary>
+		private int PoolClipClass(int pool) => PartitionedByClipClass ? ClipClasses.NoBoxes : _defaultClipClass;
 
 		private RangeInt Draw(LightTransformMode pool, int bucket)
 		{
@@ -489,9 +545,9 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			return new RangeInt(_compactStarts[slot], _counts[slot]);
 		}
 
-		private RangeInt Draw(LightTransformMode pool, int bucket, out ClipClassCounts clipClasses)
+		private RangeInt Draw(LightTransformMode pool, int bucket, out LightClassCounts classes)
 		{
-			clipClasses = (uint)bucket < (uint)BucketCount ? _classes[Slot((int)pool, bucket)] : default;
+			classes = (uint)bucket < (uint)BucketCount ? _classes[Slot((int)pool, bucket)] : default;
 			return Draw(pool, bucket);
 		}
 
@@ -529,18 +585,24 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		}
 
 		/// <summary>
-		/// Orders one pool's regions by clip class once its culling job is done. Nothing to do without references (no
-		/// light of the pool has boxes).
+		/// Orders one pool's regions by class once its culling job is done; nothing to do when neither clip classes (with
+		/// references) nor profiles apply.
 		/// </summary>
-		private JobHandle SchedulePartition(NativeArray<PackedClipBoxReferences> references, LightTransformMode pool,
-			JobHandle culling)
+		private JobHandle SchedulePartition(LightStore store, NativeArray<PackedClipBoxReferences> references,
+			LightTransformMode pool, JobHandle culling)
 		{
-			if (PartitionedByClipClass == false || references.IsCreated == false)
+			if (PartitionsPool((int)pool) == false)
 				return culling;
 
-			return new ClipClassJob
+			var byClipClass = PartitionedByClipClass && references.IsCreated;
+			return new LightClassJob<PackedSpotLightData>
 			{
-				References = references,
+				References = byClipClass ? references : _noClipBoxReferences,
+				Lights = PartitionedByProfile ? store.GetSpotLights(pool) : _noLights,
+				ProfileFlags = _profiled.AsArray(),
+				ByClipClass = byClipClass,
+				ByProfile = PartitionedByProfile,
+				DefaultClipClass = PoolClipClass((int)pool),
 				Indices = _indices,
 				Counters = _counters,
 				RegionStarts = _regionStarts,
@@ -550,8 +612,8 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		}
 
 		/// <summary>
-		/// Each slot's first record row and plain lights (those drawn without clip boxes: the region's NoBoxes class when
-		/// drawing by clip class, else every light), and the rows they need in all.
+		/// Each slot's first record row and plain lights (those drawn without clip boxes: the region's lights without boxes,
+		/// profiled or not, when drawing by clip class, else every light), and the rows they need in all.
 		/// </summary>
 		private int LayOutRecords(bool clipBoxes)
 		{
@@ -562,7 +624,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			for (var slot = 0; slot < SlotCount; slot++)
 			{
 				var count = _counts[slot];
-				var plain = clipBoxes ? math.min(_classes[slot].NoBoxes, count) : count;
+				var plain = clipBoxes ? math.min(_classes[slot].Before(LightClasses.Key(ClipClasses.OneBox, false)), count) : count;
 				_rowStarts[slot] = rows;
 				_plainCounts[slot] = plain;
 				_slotLayout[slot] = new int4(_compactStarts[slot], count, rows, plain);

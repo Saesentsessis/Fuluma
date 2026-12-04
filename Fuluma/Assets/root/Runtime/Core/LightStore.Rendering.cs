@@ -105,6 +105,26 @@ namespace Saesentsessis.Fuluma.Core
 		/// Changes whenever the set of profiles point lights use changes (a profile gains its first light or loses its
 		/// last one, in either pool) or the store is reallocated or released.
 		/// </summary>
+		/// <summary>
+		/// <see cref="PointLightProfileUsageKey"/> for spot lights.
+		/// </summary>
+		internal long SpotLightProfileUsageKey => _allocated
+			? ((long)_epoch << 32) | (uint)(_staticSpotLights.ProfileUsageVersion + _dynamicSpotLights.ProfileUsageVersion)
+			: (long)_epoch << 32;
+
+		/// <summary>
+		/// One past the largest profile index any spot light uses (0 without spot lights).
+		/// </summary>
+		internal int SpotLightProfileRange => _allocated
+			? Unity.Mathematics.math.max(_staticSpotLights.ProfileUsers.Length, _dynamicSpotLights.ProfileUsers.Length)
+			: 0;
+
+		/// <summary>
+		/// Whether some spot light (static or dynamic) uses profile <paramref name="profile"/>.
+		/// </summary>
+		internal bool IsSpotLightProfileUsed(int profile)
+			=> _allocated && (_staticSpotLights.UsersOf(profile) > 0 || _dynamicSpotLights.UsersOf(profile) > 0);
+
 		internal long PointLightProfileUsageKey => _allocated
 			? ((long)_epoch << 32) | (uint)(_staticPointLights.ProfileUsageVersion + _dynamicPointLights.ProfileUsageVersion)
 			: (long)_epoch << 32;

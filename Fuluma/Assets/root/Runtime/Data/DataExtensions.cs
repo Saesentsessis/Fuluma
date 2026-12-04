@@ -89,14 +89,23 @@ namespace Saesentsessis.Fuluma.Data
 		public static PackedSpotLightData Pack(this SpotLightData data)
 		{
 			var halfAngles = ClampHalfAngles(data.InnerAngleDegrees, data.OuterAngleDegrees);
-			var cosines = math.cos(math.radians(halfAngles));
+
+			// 1 - cos as 2 sin^2(angle / 2): no cancellation near 1, so narrow cones keep their precision. The outer one
+			// goes into a half rounded toward zero (the decoded cone is never wider than the clamp), and the angle scale
+			// is built from that decoded value, so the inner cone the shader rebuilds (cosOuter + 1 / scale) stays exact.
+			var sines = math.sin(math.radians(halfAngles) * 0.5f);
+			var oneMinusCos = 2f * sines * sines;
+			var outer = (half)oneMinusCos.y;
+			if ((float)outer > oneMinusCos.y)
+				outer.value--;
 
 			return new PackedSpotLightData
 			{
 				PackedColor = Utils.ColorUtils.ToPackedRGBA(data.Color),
 				Range = data.Range,
-				CosOuter = cosines.y,
-				AngleScale = (half)(1f / math.max(1.0e-4f, cosines.x - cosines.y)),
+				OneMinusCosOuter = outer,
+				Profile = data.Profile,
+				AngleScale = (half)(1f / math.max(1.0e-4f, (float)outer - oneMinusCos.x)),
 				Intensity = PackIntensity(data.Intensity)
 			};
 		}

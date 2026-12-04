@@ -56,6 +56,12 @@ namespace Saesentsessis.Fuluma.Editor.Build
 				KeywordValues(ReachableVariants(feature, context)));
 			pattern = schema.WithValues(pattern, FulumaShaderKeywords.SpotLightQuality, Qualities(feature));
 			pattern = schema.WithValue(pattern, FulumaShaderKeywords.SpotLightLookupTable, feature.UseSpotLightLookupTable ? 1 : 0);
+
+			// The profiled variants only when one of the feature's spot light profiles is set (a profile set only at runtime
+			// needs Custom stripping).
+			if (HasSpotLightProfiles(feature) == false)
+				pattern = schema.WithValue(pattern, FulumaShaderKeywords.SpotLightProfile, 0);
+
 			return pattern;
 		}
 
@@ -89,6 +95,20 @@ namespace Saesentsessis.Fuluma.Editor.Build
 				(int)feature.LookupTableAccuracy);
 
 			return pattern;
+		}
+
+		/// <summary>
+		/// Whether one of <paramref name="feature"/>'s spot light profiles is set.
+		/// </summary>
+		internal static bool HasSpotLightProfiles(FulumaRenderFeature feature)
+		{
+			foreach (var profile in feature.SpotLightProfiles)
+			{
+				if (profile != null)
+					return true;
+			}
+
+			return false;
 		}
 
 		/// <summary>

@@ -120,6 +120,16 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			KeywordValue.Of("_FULUMA_SPOT_INNER_TABLE", "Inner Cone")
 		});
 
+		/// <summary>
+		/// Profiled spot lights (<c>SpotLightData.Profile</c> naming one of <c>FulumaRenderFeature.SpotLightProfiles</c>),
+		/// drawn through the lookup table.
+		/// </summary>
+		public static readonly KeywordGroup SpotLightProfile = new("spotLightProfile", "Spot Light Profile", new[]
+		{
+			KeywordValue.None("Unprofiled"),
+			KeywordValue.Of("_FULUMA_SPOT_PROFILE", "Profiled")
+		});
+
 		public static readonly KeywordGroup Upsample = new("upsample", "Light Buffer Upsample", new[]
 		{
 			KeywordValue.None("Bilinear"),
@@ -138,7 +148,7 @@ namespace Saesentsessis.Fuluma.Editor.Build
 		public static readonly ShaderKeywordSchema SpotLight = new("spotLight", SpotLightShaderName, "Spot Light Shader", new[]
 		{
 			DepthSource, NearPlaneFade, ClipClass, WideConePrecision, ScatteringPhase, DistanceFalloff, LampGlare, GpuBufferType,
-			SpotLightQuality, SpotLightLookupTable
+			SpotLightQuality, SpotLightLookupTable, SpotLightProfile
 		});
 
 		public static readonly ShaderKeywordSchema PointLight = new("pointLight", PointLightShaderName, "Point Light Shader", new[]

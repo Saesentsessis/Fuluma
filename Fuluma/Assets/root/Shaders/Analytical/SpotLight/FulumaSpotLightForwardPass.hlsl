@@ -21,10 +21,14 @@ struct Varyings
     nointerpolation float4 lightToCameraRange : TEXCOORD1;          // xyz: camera position minus light position, w: range
     nointerpolation float4 lightDirectionCosOuter : TEXCOORD2;      // xyz: axis, w: cos(outer half-angle)
     nointerpolation float4 lightRadianceAngleScale : TEXCOORD3;     // xyz: radiance, w: angleScale
+#if defined(_FULUMA_SPOT_PROFILE)
+    nointerpolation float4 lightCosInnerCameraInside : TEXCOORD4;   // xyz as below; w: the profile's chord table slice
+#else
     nointerpolation float3 lightCosInnerCameraInside : TEXCOORD4;   // x: cos(inner half-angle); y, z: the camera is
                                                                     // inside the outer / inner capped cone (1 or 0).
                                                                     // _FULUMA_ONE_SAMPLE: x = dot(camera - light,
                                                                     // axis), z = |camera - light|^2 (no inner cone)
+#endif
 #if defined(_FULUMA_CLIP_BOX_SINGLE) || defined(_FULUMA_CLIP_BOXES)
     nointerpolation uint2 clipBoxReferences : TEXCOORD5;            // the light's packed clip box references
 #endif
@@ -62,6 +66,12 @@ FulumaSpotLight FulumaUnpackSpotLightVaryings(Varyings input)
     light.cosOuter = input.lightDirectionCosOuter.w;
     light.radiance = input.lightRadianceAngleScale.xyz;
     light.angleScale = input.lightRadianceAngleScale.w;
+    light.profile = 0u;
+#if defined(_FULUMA_SPOT_PROFILE)
+    light.slice = input.lightCosInnerCameraInside.w;
+#else
+    light.slice = 0.0;
+#endif
     return light;
 }
 
@@ -131,14 +141,22 @@ Varyings FulumaSpotLightVertex(Attributes input)
     output.lightRadianceAngleScale = float4(light.radiance, light.angleScale);
 #if defined(_FULUMA_ONE_SAMPLE)
     // No inner cone: the camera's terms of a perspective ray instead (FulumaSpotLightGlowOneSample).
-    output.lightCosInnerCameraInside = float3(cameraRay.rayToConeAxialDot,
+    output.lightCosInnerCameraInside.xyz = float3(cameraRay.rayToConeAxialDot,
         FulumaIsInsideCappedCone(cameraRay, light.range, light.cosOuter) ? 1.0 : 0.0,
         cameraRay.rayToConeLengthSquared);
 #else
     float cosInner = FulumaSpotCosInner(light);
-    output.lightCosInnerCameraInside = float3(cosInner,
+    output.lightCosInnerCameraInside.xyz = float3(cosInner,
         FulumaIsInsideCappedCone(cameraRay, light.range, light.cosOuter) ? 1.0 : 0.0,
         FulumaIsInsideCappedCone(cameraRay, light.range, cosInner) ? 1.0 : 0.0);
+#endif
+
+#if defined(_FULUMA_SPOT_PROFILE)
+    // Only profiles some light uses have a slice: the remap gives it (FulumaSpotLightRenderPass.UpdateRemap). A profile
+    // without one yet (-1) puts every vertex outside the clip volume: the light draws nothing this frame.
+    float sliceOrNone = FulumaSpotSliceOfProfile(light.profile);
+    output.positionCS = sliceOrNone < 0.0 ? float4(-2.0, -2.0, 0.0, 1.0) : output.positionCS;
+    output.lightCosInnerCameraInside.w = max(sliceOrNone, 0.0);
 #endif
 
     FulumaSetClipBoxVaryings(output, clipBoxReferences, cameraPosition);
@@ -316,7 +334,7 @@ half4 FulumaSpotLightGlowOneSample(Varyings input)
 #else
     float inverseH;
     FulumaSpotSampleConstants constants = FulumaMakeSpotSampleConstants(ray, light, inverseH);
-    float scattering = FulumaSpotOneSample(ray, constants, inverseH, near, far) * FulumaSpotScale(light, inverseH);
+    float scattering = FulumaSpotPiece(ray, constants, inverseH, near, far, 0.0, 0.0, false) * FulumaSpotScale(light, inverseH);
 #endif
 
     return half4(light.radiance * (scattering * FulumaNearFade(input)), 0.0);

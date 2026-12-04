@@ -3,14 +3,14 @@ using UnityEngine;
 namespace Saesentsessis.Fuluma.Rendering.Lookup
 {
 	/// <summary>
-	/// How a light's haze scatters and fades, for every light type: point lights bake it into their chord lookup table
-	/// (one slice per profile), spot lights will bake the same description into their own curves. Lights pick a profile by
-	/// its position in the render feature's profile list (<c>PointLightData.Profile</c>: 1 for the first entry; 0 is the
-	/// feature's own Scattering settings).
+	/// How a light's haze scatters and fades, for every light type: lights bake it into the chord lookup table (one slice
+	/// per profile). Lights pick a profile by its position in the render feature's profile list of their type
+	/// (<c>PointLightData.Profile</c>, <c>SpotLightData.Profile</c>: 1 for the first entry; 0 is the feature's own
+	/// Scattering settings).
 	/// </summary>
 	/// <remarks>
-	/// Point lights draw through it (their chord lookup table, one slice per profile); spot lights don't use profiles yet.
-	/// Changing a profile rebakes its slice on the next frame.
+	/// Spot lights also take a <see cref="SpotLightProfile"/>, which adds the penumbra's shape. Changing a profile rebakes
+	/// its slice on the next frame.
 	/// </remarks>
 	[CreateAssetMenu(fileName = "New Light Profile", menuName = "Saesentsessis/Fuluma/Light Profile")]
 	public class LightProfile : ScriptableObject
@@ -224,7 +224,10 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			}
 		}
 
-		private void OnValidate()
+		/// <summary>
+		/// Clamps an Inspector edit and changes <see cref="Version"/> (the lookup slices rebake). Subclasses call it first.
+		/// </summary>
+		protected virtual void OnValidate()
 		{
 			anisotropy = PointLightChordTable.ClampAnisotropy(anisotropy);
 			Version++;

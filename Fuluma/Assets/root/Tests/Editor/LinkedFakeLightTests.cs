@@ -174,6 +174,34 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.AreEqual(7f, transform.Range);
 		}
 
+		/// <summary>
+		/// The component's profile index reaches the fake light, spot and point alike: set before registration, changed
+		/// later (pushed at once by the setter), and kept when the Light's type changes.
+		/// </summary>
+		[Test]
+		public void Profile_ReachesTheFakeLight_SpotAndPoint()
+		{
+			var (light, linked) = CreateLinkedSpotLight();
+			linked.Profile = 3;
+			light.gameObject.SetActive(true);
+
+			Assert.AreEqual(3, _store.GetSpotLights(LightTransformMode.Static)[0].Profile);
+			var expected = Expected(light, 1f);
+			expected.Profile = 3;
+			Assert.AreEqual(Packed(expected), _store.GetSpotLights(LightTransformMode.Static)[0]);
+
+			linked.Profile = 1;
+			Assert.AreEqual(1, _store.GetSpotLights(LightTransformMode.Static)[0].Profile, "The setter pushes the change.");
+
+			light.type = LightType.Point;
+			LinkedFakeLightSystem.PollAll();
+			Assert.AreEqual(1, _store.StaticPointLightCount);
+			Assert.AreEqual(1, _store.GetPointLights(LightTransformMode.Static)[0].Profile);
+
+			linked.Profile = 0;
+			Assert.AreEqual(0, _store.GetPointLights(LightTransformMode.Static)[0].Profile);
+		}
+
 		[Test]
 		public void PointLight_PushesChangedValues_AndMovesOnlyOnApplyTransform()
 		{

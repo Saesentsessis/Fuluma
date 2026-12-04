@@ -103,6 +103,21 @@ public static class FulumaProfilingBuild
 	/// </summary>
 	private static bool _fastTableVariants;
 
+	/// <summary>
+	/// The spot light profile build (<see cref="BuildAndroidSpotProfilePlayer"/>).
+	/// </summary>
+	private static bool _spotProfileVariants;
+
+	// What spot_profile_matrix.sh draws: spot lights only (the point shader pinned to one variant), the inner cone table on,
+	// Accurate and Fast, unprofiled and profiled, both phases; the rest as the registry build.
+	private static readonly (string group, int[] keep)[] SpotProfileSpotVariants =
+	{
+		("depthSource", new[] { 0, 1 }), ("nearPlaneFade", new[] { 1 }), ("clipClass", new[] { 0 }),
+		("wideConePrecision", new[] { 0 }), ("scatteringPhase", new[] { 0, 1 }), ("distanceFalloff", new[] { 0 }),
+		("lampGlare", new[] { 0 }), ("gpuBufferType", new[] { 0 }), ("spotLightQuality", new[] { 0, 1 }),
+		("spotLightLookupTable", new[] { 1 }), ("spotLightProfile", new[] { 0, 1 })
+	};
+
 	// What fasttable_matrix.sh draws: spot lights only (the point shader is never drawn: one variant), Fast with and
 	// without the table and Accurate with it (Accurate without the table is excluded), both phases; the rest as the
 	// registry build.
@@ -425,6 +440,26 @@ public static class FulumaProfilingBuild
 	public static void BuildAndroidFastTableFromCommandLine() => RunFromCommandLine(BuildAndroidFastTablePlayer);
 
 	/// <summary>
+	/// The spot light profile measurement (<c>Builds/Profiling/spot_profile_matrix.sh</c>): Vulkan only, the variants it
+	/// draws (<see cref="SpotProfileSpotVariants"/>, the point shader and light buffer pinned to one variant), at
+	/// <c>Builds/Profiling/Fuluma_lut.apk</c>.
+	/// </summary>
+	public static bool BuildAndroidSpotProfilePlayer()
+	{
+		_spotProfileVariants = true;
+		try
+		{
+			return BuildAndroidPlayerWithApi(GraphicsDeviceType.Vulkan, AndroidLutPlayerPath);
+		}
+		finally
+		{
+			_spotProfileVariants = false;
+		}
+	}
+
+	public static void BuildAndroidSpotProfileFromCommandLine() => RunFromCommandLine(BuildAndroidSpotProfilePlayer);
+
+	/// <summary>
 	/// The point light lookup table showcase: Vulkan only, the variants of <see cref="_pointLutVariants"/>, at
 	/// <c>Builds/Profiling/Fuluma_lut.apk</c> (same application id as the other profiling players).
 	/// </summary>
@@ -569,6 +604,14 @@ public static class FulumaProfilingBuild
 			{
 				DenyAllBut(stripping, schema, RegistrySpotVariants, changed);
 				DenyAllBut(stripping, pointSchema, RegistryPointVariants, pointChanged);
+				DenyAllBut(stripping, lightBufferSchema, RegistryLightBufferVariants, lightBufferChanged);
+				AssignPointLightShaders();
+			}
+
+			if (_spotProfileVariants)
+			{
+				DenyAllBut(stripping, schema, SpotProfileSpotVariants, changed);
+				DenyAllBut(stripping, pointSchema, FastTablePointVariants, pointChanged);
 				DenyAllBut(stripping, lightBufferSchema, RegistryLightBufferVariants, lightBufferChanged);
 				AssignPointLightShaders();
 			}

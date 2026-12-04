@@ -476,18 +476,21 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			_culler.Complete(maxLights);
 			Assert.IsTrue(_culler.PartitionedByClipClass);
 
-			var seen = new int[ClipClassJob.ClassCount];
-			void Check(RangeInt range, ClipClassCounts clipClasses, string name)
+			var seen = new int[ClipClasses.Count];
+			void Check(RangeInt range, LightClassCounts counts, string name)
 			{
-				Assert.LessOrEqual(clipClasses.Stored, range.length, name);
+				Assert.AreEqual(range.length, counts.Before(LightClasses.Count), name);
 				var indices = _culler.GetIndices(range);
 				for (var i = 0; i < indices.Length; i++)
 				{
-					// The class whose run holds position i (past every stored run: general).
-					var expected = 0;
-					for (var run = clipClasses[0]; expected < ClipClassJob.General && i >= run; run += clipClasses[expected])
-						expected++;
-					Assert.AreEqual(expected, classes[indices[i]], $"{name}: light {indices[i]} at {i} of {indices.Length} ({clipClasses}).");
+					// The class whose run holds position i; every light is unprofiled.
+					var key = 0;
+					while (counts.Before(key + 1) <= i)
+						key++;
+
+					Assert.AreEqual(0, key % LightClasses.FlagCount, $"{name}: light {indices[i]} counted as profiled.");
+					var expected = key / LightClasses.FlagCount;
+					Assert.AreEqual(expected, classes[indices[i]], $"{name}: light {indices[i]} at {i} of {indices.Length} ({counts}).");
 					seen[expected]++;
 				}
 			}
@@ -507,12 +510,17 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			if (maxLights < MaxLights)
 				Assert.Greater(_culler.Dropped, 0, "The maximum should cut some regions short.");
 
-			// Without the partition: no classes (every light counts as having several boxes).
+			// Without the partition: every light in the default class (without boxes unless told otherwise).
 			_culler.Schedule(_store, camera, _store.StaticSpotLightCount, 0);
 			_culler.Complete(maxLights);
 			Assert.IsFalse(_culler.PartitionedByClipClass);
-			_culler.OutsideDraw(LightTransformMode.Static, 0, out var none);
-			Assert.AreEqual(0, none.Stored);
+			var range = _culler.OutsideDraw(LightTransformMode.Static, 0, out var none);
+			Assert.AreEqual(range.length, none[LightClasses.Key(ClipClasses.NoBoxes, false)]);
+
+			_culler.Schedule(_store, camera, _store.StaticSpotLightCount, 0, defaultClipClass: ClipClasses.General);
+			_culler.Complete(maxLights);
+			range = _culler.OutsideDraw(LightTransformMode.Static, 0, out var general);
+			Assert.AreEqual(range.length, general[LightClasses.Key(ClipClasses.General, false)]);
 		}
 
 		[Test]

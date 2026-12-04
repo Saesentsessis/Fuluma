@@ -13,7 +13,7 @@ namespace Saesentsessis.Fuluma.Data
 	/// <see cref="Intensity"/> * (a / 255).
 	/// </remarks>
 	[StructLayout(LayoutKind.Sequential, Size = Size)]
-	internal struct PackedPointLightData : IEquatable<PackedPointLightData>
+	internal struct PackedPointLightData : IEquatable<PackedPointLightData>, IProfiledLightData
 	{
 		/// <summary>
 		/// Size of the struct in bytes, on the CPU and the GPU.
@@ -47,6 +47,8 @@ namespace Saesentsessis.Fuluma.Data
 		/// Unused, 0, like <see cref="Spare0"/>.
 		/// </summary>
 		public uint Spare1;         //  4 B
+
+		ushort IProfiledLightData.Profile => Profile;
 
 		/// <inheritdoc/>
 		public bool Equals(PackedPointLightData other)

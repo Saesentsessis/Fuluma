@@ -1254,6 +1254,188 @@ about as much. Everything is in `Fuluma/Assets/Archive/SpotLightFastTable/` (a p
 phone script); `LightQuality` is back to `{ Accurate = 0, Fast = 1 }` and the default LODs to all Accurate (user's
 pick).
 
+### Spot light profiles (user, 2026-12-04)
+
+Decisions, in the order they were made:
+- **`1 - cosOuter` as a half** frees 16 bits in `PackedSpotLightData` (`OneMinusCosOuter`, rounded toward zero; `Spare`
+  for the profile index). Plain `cosOuter` as a half rounds a 1 degree half-angle to 0 (the first value below 1 is
+  1.79 degrees) and is 0.16 degrees off at 5; `1 - cos` stays within 0.016 degrees everywhere (relative 0.03% above
+  0.5 degrees). The pack computes it as `2 sin^2(angle / 2)` and builds the angle scale from the decoded value, so the
+  inner cone the shader rebuilds is exact; culling reads the decoded value (`PackedSpotLightData.CosOuter`). Done.
+- **`SpotLightProfile : LightProfile`**: a light profile plus an **angular profile** (the penumbra's shape over
+  x = 0 at the outer cone to 1 at the inner cone, output clamped to 0-1; **flipped by the user the same day**: the curve
+  runs from the inner cone (0) to the outer cone (1), default `(1 - x)^2`, read at 1 - x when its texture row is baked). One asset per spot light; the feature gets a
+  **Spot Light Profiles** list; a spot light holds a 16-bit index (0 = the feature's Scattering settings, as point
+  lights). A plain `LightProfile` in the list draws with today's `saturate(x)^2` penumbra.
+- **Profiled spot lights use the table penumbra** (every profile kind alike: Model, Curve, Raw Table): the inner cone
+  from the profile's chord slice exactly, each penumbra part as table differences times the angular profile's mean per
+  piece (the archived Balanced estimator, continuous, middle in phi; `Archive/SpotLightFastTable/Balanced.patch.txt`).
+  Unprofiled spot lights keep the quadrature. (Asked whether a penumbra can use the tables at all: not exactly, the
+  angular falloff depends on the ray against the cone, five or more dimensions; table differences times an angular
+  estimate per piece is the way, measured ~5% worst / 2.4% mean with two trapezoid halves, 3.5% / 1.1% with Simpson.)
+- **Fast LODs of profiled lights**: measure both, preferably one table difference over the whole segment times the
+  angular profile's mean (a baked mean table M(x)); the other candidate is the table penumbra at every LOD.
+- **Two-color gradients** on spot lights later (a gradient profile draws monochrome on spot lights until then).
+- **`LinkedFakeLight`** gets a profile index (spot and point Lights alike).
+- **Names (user):** `SpotLightProfile` (field `angularProfile`, "Angular Profile"), feature list `spotLightProfiles`
+  ("Spot Light Profiles"), `SpotLightData.Profile`, `LinkedFakeLight.profile`, keyword `_FULUMA_SPOT_PROFILE`.
+- **Profiled spot lights always draw through the table** with their profile, like point lights (which have no table
+  toggle since 2026-12-02); the feature's Spot Light Lookup Table setting keeps choosing only the unprofiled lights'
+  inner cone (table or quadrature).
+
+Implementation (2026-12-04):
+- **Profiled** = the index names a set entry of the list (0, an empty entry or an index past the list: unprofiled).
+  The spot pass holds the chord table while the inner cone table is on **or** some entry is set (`HoldChordTable`), asks
+  for the Scattering settings' slice (role 0, inner table on) and the slice of every set profile some light uses (role =
+  the index; `LightStore.IsSpotLightProfileUsed`), hashes the asked keys (an edited profile can land on a kept slice),
+  and per camera rebuilds the remap (profile index to slice, R16_SFloat, -1: unprofiled or no slice yet, bound keys as
+  the point pass) and the **angular table** (RGHalf, 256 texels per chord slice: R = P(x), G = the Fast mean M at
+  u = x / (1 + x); rows of the slices its profiles use, rebaked when a profile's `AngularVersion` or the layout changes).
+- **Culling**: `PointLightClassJob` became the generic `LightClassJob<TLight>` (`IProfiledLightData`; spot: profiled,
+  point: two-color gradient) with `LightClassCounts` / `LightClasses.Key(clipClass, flagged)` (12 classes);
+  `ClipClassJob`'s sort and `ClipClassCounts` were removed (its constants and `ClipClass` are `ClipClasses` /
+  `ClipClasses.Of`). The spot culler partitions by profile whenever some entry is set; constant-buffer records keep
+  "plain" = both classes without boxes. The culling reuse key's pass version is the profiled flags' version.
+- **Materials**: per pool and resolution quality x 12 classes; profiled copies add `_FULUMA_SPOT_PROFILE` and keep the
+  holder's inner table keyword (unread), so stripping's independent groups keep one profiled variant per feature
+  setting. Profiled classes draw only while the table has a texture (`ProfilesDrawing`).
+- **Shader**: the vertex stage reads the slice from the remap (`TEXCOORD4.w`; -1 moves the light off screen for the
+  frame). Accurate = `FulumaSpotProfiledPiece` (near -> A -> B -> far, A/B the inner cone's ends or the falloff's peak;
+  six table and five angular fetches), Fast = `FulumaSpotProfiledOneSample` (two table fetches, one mean fetch);
+  every clip class goes through `FulumaSpotPiece`. Stripping group `spotLightProfile` (Automatic keeps the profiled
+  variants only when the feature has a set entry).
+- **Fast candidates**: `ProfiledFastAsAccurate` (pass and feature, internal) draws profiled Fast LODs with the table
+  penumbra, for measurements (`Render_SpotProfile_Fast_BothCandidates`).
+
+**Penumbra estimator, measured (2026-12-04, desktop, 48 x 48 against the brute force; `FULUMA_SPOT_PROFILE_SIMPSON`
+switches):** the trapezoid in phi (each half: table difference x the mean of P at its ends) against Simpson in phi (P
+also at the quarter points: two more angular fetches per penumbra part, no table fetch).
+
+| View (worst / mean %) | Unprofiled Accurate + table | Profiled, Simpson | Profiled, trapezoid |
+|---|---|---|---|
+| side g 0 / 0.7 / 0.9 | 2.3/0.4, 1.8/0.4, 2.1/0.6 | 1.5/0.6, 2.6/0.6, 3.4/1.1 | 3.1/1.5, 4.0/2.4, >5 |
+| behind and above g 0.7 | 1.1/0.4 | 1.7/0.7 | >5 |
+| toward the lamp g 0.7 / 0.9 | 0.2/0.2, 0.2/0.2 | 1.5/0.8, 1.4/1.0 | 1.9/1.0, 0.8/0.3 |
+| inside facing the lamp g 0 / 0.8 | 0.3/0.2, 0.3/0.2 | 0.1/0.0, 0.9/0.8 | 2.3/2.3, 0.5/0.2 |
+| angular x^0.5 / x / x^4 (three views) | - | 1.9/1.2, 6.0/1.7, 1.4/0.4 | ~13 (x^0.5), ~5, ~6 |
+| continuity, worst neighbor step | - | 0.17-2.36 | 0.26-3.68 (fails 3%) |
+| DXBC longest path desktop / mobile | 607 / 763 | 522 / 660 | 462 / 570 |
+
+Why profiled is less exact than unprofiled Accurate: Accurate integrates window x phase x angular falloff with 3-point
+Gauss-Legendre per segment (the true integrand at each node); the angular profile can't go into the 2D table (it
+depends on the ray against the cone), so profiled lights take the table's exact window x phase and estimate P per half
+from a few samples weighted by the table difference. Errors grow where P and the 1/d^2 weight both change fast inside one
+half (rays near the apex, steep curves). Fast candidates on the same views: A (one table difference x mean) 5.5-37%
+mean (inside the cone and facing the lamp worst, like unprofiled Fast), B (the table penumbra) as profiled Accurate.
+
+**Phones (2026-12-04, `Builds/Profiling/spot_profile_matrix.sh`, `Fuluma_profile_{simpson,trapezoid}.apk` from
+`BuildAndroidSpotProfilePlayer`):** 1024 static spot lights, 300 occluders, full resolution, inner cone table on, every
+light profiled with a plain profile (default penumbra) or none; GPU Mcycles, 3 rounds, thermal 0 throughout.
+
+| | 11T iso | 11T g 0.8 | 15C iso | 15C g 0.8 |
+|---|---|---|---|---|
+| Accurate, unprofiled (+ inner table) | 10.19 | 10.82 | 36.54 | 39.93 |
+| Accurate, profiled Simpson (= Fast candidate B) | 14.13 (+39%) | 14.11 (+30%) | 43.91 (+20%) | 43.67 (+9%) |
+| Accurate, profiled trapezoid | 12.34 (+21%) | 12.35 (+14%) | 36.96 (+1%) | 37.11 (-7%) |
+| Fast, unprofiled | 5.37 | 5.55 | 17.40 | 17.82 |
+| Fast, profiled candidate A | 5.97 (+11%) | 5.97 (+8%) | 18.41 (+6%) | 18.41 (+3%) |
+
+The DXBC count (660 / 570 against 763) underestimates the profiled path on Mali: its texture fetches per pixel (six
+table and five angular for the trapezoid, nine angular for Simpson, against two for the unprofiled inner cone) cost
+more than the ALU they replace.
+
+**Cutting the texture reads (user's top priority, 2026-12-04; study by a Fable 5.2 agent, Python only:
+`docs/dev/Scripts/SpotProfile/`, `spotprof.py` model + reference, `accuracy.py`, `continuity.py`, `pfit.py`, `fast.py`,
+`fractions.py`).** The model reproduces the Unity numbers (side g 0.9 Simpson 3.49 / 1.29% vs 3.4 / 1.1%; continuity
+trapezoid 3.67% vs 3.68%); the chord table is modeled exact (its ~0.2-0.5% is common to all). Its matrix is harsher than
+the tests (5 views x g 0 / 0.7 / 0.9, full 48 x 48): there, from behind and above at g 0, today's Simpson is 18% worst /
+4.5% mean and the trapezoid 33 / 9.4% (default x^2; not verified in Unity). Worst / mean % over that matrix:
+
+| Option | Fetches (table + angular) | x^2 | x | sqrt(x) | x^4 | Worst step | ALU (estimate, mobile) |
+|---|---|---|---|---|---|---|---|
+| Trapezoid (now) | 6 + 5 | 39.6/9.3 | 9.2/3.8 | 16.5/10.8 | 73.8/13.8 | 3.7-9.1% | 570 |
+| Simpson (now) | 6 + 9 | 21.3/4.5 | 12.1/3.5 | 3.8/1.5 | 38.9/5.0 | 1.2-2.1% | 660 |
+| 1: GL3 per penumbra part, weight in ALU (window x phase proxy) x one table difference, P in ALU | 4 + 0 (3 on misses) | 1.4/0.3 | 0.6/0.2 | 1.0/0.5 | 5.2/0.5 | 0.13-0.48% | ~950 |
+| 2: GL3, linear weight from a middle table fetch (no proxy; any radial source) | 6 + 0 | 3.4/0.3 | 4.6/0.5 | 4.5/0.7 | 7.1/1.2 | 0.5-1.1% | ~900 |
+| 3: Simpson, P in ALU | 6 + 0 (5 on misses) | as Simpson | | | | as Simpson | ~760 |
+| 4: Model profiles only, GL3 of the true integrand, table for the inner cone | 2 + 0 | 1.8/0.3 | 1.2/0.3 | 0.9/0.4 | 5.6/0.5 | 0.05-0.48% | ~900 |
+| 5: GL2 instead of GL3 in 1 | 4 + 0 | 8.2/1.5 | 3.5/0.8 | 3.2/1.4 | 14.5/3.8 | 1.0-5.5% | ~870 |
+| 6: first-moment table channel (RGBA16F, bake change) | 4 + 0 | 3.4/0.4 | 4.6/0.6 | 4.5/0.7 | 7.3/1.0 | 0.4-1.2% | ~900 |
+
+- **P in ALU:** degree 7 in sqrt(x) (8 coefficients, 2 float4 per slice; x^2 = v^4 exact) fits x^2, x, x^4, sqrt(x)
+  exactly and x^0.25 within 4.4; curves with kinks don't fit any small polynomial (~7% max). Coefficients in a per-slice
+  constant array read by the fragment with the slice varying (flat varyings don't fit: the general clip variant uses 13
+  of GLES's 15 rows).
+- **Option 1's weight** needs the window: without it, 89%. Curve profiles need a per-profile radial proxy (degree 3-5
+  polynomial in d / range: 0.3-5% worst, 0-1% mean on four curves; the model window as proxy on a mismatched curve:
+  17-48% worst); Raw Table profiles have none (option 2 for them, or proxy 1). Phase per profile in ALU.
+- **Duplicate fetches:** rays missing the inner cone (A = B) are 38-66% of lit pixels from outside; an empty penumbra
+  part 100% from inside the inner cone, 74-80% from behind and above: reuse qA and branch on empty parts (explicit-LOD
+  fetches can sit in branches).
+- **Gather / packing:** nothing to gain (a gather returns one unfiltered channel; columns differ per fetch).
+- **Fast:** one table difference x a weighted GL3 mean of P over the whole piece (2 + 0, no inner-cone branch):
+  15/9.8 (x^2) vs today's 51/38; GL5 5.2/2.9.
+- **Cost outlook (weak: a fit through the three phone points):** a fetch ~72 ALU units on the 11T, ~23 on the 15C (ALU
+  bound; the trapezoid was only +1% there). Predicted 11T / 15C Mcycles: option 3 ~11.5 / ~40, option 1 ~11.8 / ~46,
+  option 5 ~11.4 / ~42, option 4 ~10.9 / ~42 (measured unprofiled 10.19 / 36.54, Simpson 14.13 / 43.91).
+
+**Options 1 and 3 built and measured (user's pick, 2026-12-04).** P and the radial proxy as degree 7 polynomials
+(`SpotLightProfileFit`, five float4 rows per profile in `_FulumaSpotProfileData`, profile index packed into the slice
+varying: slice + 4096 x profile, at most 31 profiled entries), the angular table removed, miss and empty-part branches;
+temporary switch `FULUMA_SPOT_PROFILE_SIMPSON` (option 3) in `FulumaSpotLightScattering.hlsl`. Fast = one table
+difference x the weighted GL3 mean (both options). Unity tests (worst / mean per pixel):
+- Option 1: <= 0.8 / 0.2% in every view and curve, steps <= 0.49%. Option 3: identical to the texture Simpson (the
+  polynomial fit loses nothing). Fast weighted GL3: 5.3-14.4 / 3.4-9.1% (candidate A was 12-43 / 5.5-37%).
+
+| GPU Mcycles (11T / 15C), DXBC mobile | Accurate | Fast |
+|---|---|---|
+| Unprofiled (+ inner table) | 10.19 / 36.6, 763 | 5.38 / 17.4, 234 |
+| Profiled, texture trapezoid | 12.34 / 36.96, 570 | - |
+| Profiled, texture Simpson | 14.13 / 43.91, 660 | candidate A 5.97 / 18.41, 250 |
+| Profiled option 3 (Simpson, P in ALU, 6 table fetches) | 15.2 / 45.9, 766 | weighted GL3 10.77 / 29.4, 436 |
+| Profiled option 1 (weighted GL3, 4 table fetches) | 16.21 / 56.9, 894 | weighted GL3 10.77 / 29.4, 436 |
+
+Cutting fetches doesn't pay on these phones: the ALU (polynomials, sqrt and the phase per sample) that replaces the
+angular fetches costs more than the fetches did. Option 3 is above the texture Simpson on both phones; option 1 is the
+most accurate and the most expensive (+59% / +56% over unprofiled Accurate).
+
+**Rounds 2 and 3 (Fable 5.2, free to change the table data; `docs/dev/Scripts/SpotProfile/round2/`).** Round 2's option
+A: each penumbra part integrated in a cone-local variable tau = sqrt(x_peak - x) (x along a ray is exactly
+k (C cos(phi - phi0) - cosOuter): no atan / tan, P's argument in two ops), the weight a quadratic pinned by a third table
+channel holding the integrand itself (RGBA16F, 256 KB per slice), no radial proxy (Raw Table profiles work), 4 table
+fetches; tests' cases 1.4-1.9% worst / 0.3-0.4% mean, steps <= 1.6%. B: the weight's tilt from a middle fetch per part
+(6 fetches, no table change); C: both. Round 3 refitted the cost model on the seven phone points: fetches are nearly free
+(~2 units on the 11T, ~0.4 on the 15C), ALU and SFU are the cost, and unprofiled Accurate averages far below its
+longest path (54% / 73% "effective"): rays missing its inner cone take one segment and no table, while every profiled
+design runs two parts plus the table setup. Estimates: A with P from the angular texture ~Simpson's cost (~14.1 / ~42),
+A with P as a polynomial ~15.7 / ~47; it predicted option 3 above Simpson, which the phones confirmed (15.2 / 45.9 vs
+14.13 / 43.91). Tried and rejected: a miss as one part through the peak (15% seams), P's moments baked per profile (no
+gain), a per-part baked mean without a weight (89% worst). **Verdict: nothing found reaches unprofiled Accurate's cycles
+on both phones at Simpson's accuracy;** profiled Accurate costs about +15-40% over unprofiled (or accuracy is relaxed).
+
+**Simpson with branches (user's pick, 2026-12-04):** the texture Simpson (P from a 256 x 32 R16_SFloat angular texture,
+one row per profile index; switch `FULUMA_SPOT_PROFILE_ANGULAR_TEXTURE`) plus the miss branch (B's fetch only when the ray
+hits the inner cone) and the empty-part branch (a penumbra part with no length does nothing). Accuracy as Simpson (all
+34 profile tests pass); DXBC 678 mobile (660 without the branches). Phones, 3 rounds, thermal 0:
+
+| GPU Mcycles | 11T iso / g 0.8 | 15C iso / g 0.8 |
+|---|---|---|
+| Unprofiled Accurate | 10.18 / 10.86 | 36.49 / 39.99 |
+| Profiled Simpson + branches | **12.72 / 12.74 (+25% / +17%)** | **41.91 / 41.83 (+15% / +5%)** |
+| (Profiled Simpson without branches) | 14.13 / 14.11 | 43.91 / 43.67 |
+| Unprofiled Fast | 5.39 / 5.55 | 17.43 / 17.81 |
+| Profiled Fast, weighted GL3 with P from the texture | 10.32 / 10.30 | 27.30 / 27.31 |
+
+**Kept (user, 2026-12-04): profiled Accurate = Simpson with the branches, P from the angular texture** (RG16F, 256
+texels per row: R = P, G = Fast candidate A's mean M). Profile index 0 stays the default (unprofiled, the
+feature's settings). Profiled Fast keeps both candidates behind the temporary switch `FULUMA_SPOT_PROFILE_FAST_WEIGHTED`
+(defined: weighted GL3, needs `_FulumaSpotProfileData`'s radial proxy and phase, three RGBA32F texels per row, loaded;
+else candidate A) until per-device overrides exist (Backlog). **No limit on the profile count (user, 2026-12-04):** both
+textures have a row per chord table slice (a slice belongs to one profile), as many rows as the table has slices; the
+fragment reads them with the slice it already has. (A first version keyed them by profile index in a fixed 32-row
+texture and uniform array, with the index packed into the slice varying: 31 profiled entries at most.) Option 1, option 3 and the polynomial fit of P are archived in
+`Fuluma/Assets/Archive/SpotLightProfileEstimators/`.
+
 ### Not done / open
 
 - Steps 3-4 of section 7 (spot tables, composite LUT).

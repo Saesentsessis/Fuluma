@@ -83,7 +83,7 @@ void FulumaLoadDrawLight(uint instanceID, out FulumaPackedTransformData transfor
     transform.packedDirection = asuint(transformRow.w);
     data.packedColor = dataRow.x;
     data.range = asfloat(dataRow.y);
-    data.cosOuter = asfloat(dataRow.z);
+    data.packedOuter = dataRow.z;
     data.packedHalves = dataRow.w;
 
 #if defined(FULUMA_CLIPPING)

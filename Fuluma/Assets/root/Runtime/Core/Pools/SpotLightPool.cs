@@ -71,6 +71,17 @@ namespace Saesentsessis.Fuluma.Core.Pools
 		/// </summary>
 		public DirtyRange ClipBoxesDirty;
 
+		/// <summary>
+		/// Lights per profile index (<see cref="SpotLightData.Profile"/>): element <c>p</c> counts the lights of profile
+		/// <c>p</c>; the list grows to the largest profile used.
+		/// </summary>
+		public NativeList<int> ProfileUsers;
+
+		/// <summary>
+		/// Bumped whenever a profile gains its first light or loses its last one (the set of used profiles changed).
+		/// </summary>
+		public int ProfileUsageVersion;
+
 		public SpotLightPool(int initialCapacity, AllocatorManager.AllocatorHandle allocator)
 		{
 			Allocator = new UnsafeSlotAllocator(initialCapacity, allocator);
@@ -79,6 +90,8 @@ namespace Saesentsessis.Fuluma.Core.Pools
 			CullingSpheres = new NativeList<float4>(initialCapacity, allocator);
 			CullingData = new NativeList<SpotLightCullingData>(initialCapacity, allocator);
 			ClipBoxes = new NativeList<PackedClipBoxReferences>(initialCapacity, allocator);
+			ProfileUsers = new NativeList<int>(1, allocator);
+			ProfileUsageVersion = 0;
 			TransformsDirty = default;
 			LightsDirty = default;
 			ClipBoxesDirty = default;
@@ -115,6 +128,7 @@ namespace Saesentsessis.Fuluma.Core.Pools
 			CullingData.Add(culling);
 			CullingSpheres.Add(sphere);
 			ClipBoxes.Add(PackedClipBoxReferences.Empty);
+			CountProfile(packed.Profile, 1);
 
 			TransformsDirty.Mark(denseIndex);
 			LightsDirty.Mark(denseIndex);
@@ -147,6 +161,7 @@ namespace Saesentsessis.Fuluma.Core.Pools
 			if (Allocator.IsCreated == false || Allocator.Release(slot.Index, slot.Version, out removedDense, out _) == false)
 				return false;
 
+			CountProfile(Lights[removedDense].Profile, -1);
 			Transforms.RemoveAtSwapBack(removedDense);
 			Lights.RemoveAtSwapBack(removedDense);
 			CullingSpheres.RemoveAtSwapBack(removedDense);
@@ -179,6 +194,12 @@ namespace Saesentsessis.Fuluma.Core.Pools
 		{
 			var culling = CullingData[denseIndex];
 			PackingKernels.ReshapeSpotLight(light, ref culling, out var packed, out var sphere);
+
+			if (packed.Profile != Lights[denseIndex].Profile)
+			{
+				CountProfile(Lights[denseIndex].Profile, -1);
+				CountProfile(packed.Profile, 1);
+			}
 
 			Lights[denseIndex] = packed;
 			LightsDirty.Mark(denseIndex);
@@ -221,6 +242,11 @@ namespace Saesentsessis.Fuluma.Core.Pools
 			CullingSpheres.Clear();
 			CullingData.Clear();
 			ClipBoxes.Clear();
+			if (ProfileUsers.Length > 0)
+			{
+				ProfileUsers.Clear();
+				ProfileUsageVersion++;
+			}
 
 			// Nothing left to upload; the count alone tells the mirror.
 			TransformsDirty.Reset();
@@ -240,7 +266,35 @@ namespace Saesentsessis.Fuluma.Core.Pools
 			CullingSpheres.Dispose();
 			CullingData.Dispose();
 			ClipBoxes.Dispose();
+			ProfileUsers.Dispose();
 			this = default;
+		}
+
+		/// <summary>
+		/// Lights of profile <paramref name="profile"/> in this pool.
+		/// </summary>
+		public readonly int UsersOf(int profile) => profile < ProfileUsers.Length ? ProfileUsers[profile] : 0;
+
+		/// <summary>
+		/// Adds <paramref name="change"/> (+1 or -1) to a profile's light count; a count reaching or leaving 0 bumps
+		/// <see cref="ProfileUsageVersion"/>. Trailing unused entries are trimmed.
+		/// </summary>
+		private void CountProfile(int profile, int change)
+		{
+			if (profile >= ProfileUsers.Length)
+				ProfileUsers.Resize(profile + 1, NativeArrayOptions.ClearMemory);
+
+			var before = ProfileUsers[profile];
+			ProfileUsers[profile] = before + change;
+			if ((before == 0) == (before + change == 0))
+				return;
+
+			ProfileUsageVersion++;
+			var length = ProfileUsers.Length;
+			while (length > 0 && ProfileUsers[length - 1] == 0)
+				length--;
+
+			ProfileUsers.Resize(length, NativeArrayOptions.UninitializedMemory);
 		}
 	}
 }

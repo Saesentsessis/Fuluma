@@ -61,7 +61,12 @@ namespace Saesentsessis.Fuluma.Editor.Tools
 			new[] { "_FULUMA_ONE_SAMPLE", "_FULUMA_CLIP_BOX_SINGLE" },
 			new[] { "_FULUMA_ONE_SAMPLE", "_FULUMA_SPOT_INNER_TABLE" },
 			new[] { "_FULUMA_ONE_SAMPLE", "_FULUMA_SPOT_INNER_TABLE", "_FULUMA_PHASE_HG" },
-			new[] { "_FULUMA_ONE_SAMPLE", "_FULUMA_SPOT_INNER_TABLE", "_FULUMA_CLIP_BOX_SINGLE" }
+			new[] { "_FULUMA_ONE_SAMPLE", "_FULUMA_SPOT_INNER_TABLE", "_FULUMA_CLIP_BOX_SINGLE" },
+			// Profiled lights (the whole ray from the table), Accurate and Fast, with a clip box.
+			new[] { "_FULUMA_SPOT_PROFILE" },
+			new[] { "_FULUMA_SPOT_PROFILE", "_FULUMA_CLIP_BOX_SINGLE" },
+			new[] { "_FULUMA_SPOT_PROFILE", "_FULUMA_ONE_SAMPLE" },
+			new[] { "_FULUMA_SPOT_PROFILE", "_FULUMA_ONE_SAMPLE", "_FULUMA_CLIP_BOX_SINGLE" }
 		};
 
 		// The point light shader's variants (every one reads the chord table): depth sources, near fade, falloff and lamp,

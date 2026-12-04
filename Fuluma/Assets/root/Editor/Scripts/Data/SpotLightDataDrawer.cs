@@ -13,9 +13,10 @@ namespace Saesentsessis.Fuluma.Editor.Data
 	[NoAutoStaticsCleanup]
 #endif
 	/// <summary>
-	/// Draws <see cref="SpotLightData"/>: color with a line explaining what its alpha does, intensity, range, and both cone
+	/// Draws <see cref="SpotLightData"/>: color with a line explaining what its alpha does, intensity, range, both cone
 	/// angles as one min/max slider (inner = min, outer = max) with a number field at each end, limited to the
-	/// largest outer angle the shader supports.
+	/// largest outer angle the shader supports, then the light profile from the render feature's Spot Light Profiles
+	/// (<see cref="LightProfileField"/>).
 	/// </summary>
 	/// <remarks>
 	/// Cheap per repaint: fixed height, cached labels, and the alpha line is formatted again only when the alpha or the
@@ -33,9 +34,9 @@ namespace Saesentsessis.Fuluma.Editor.Data
 		private const float AngleFieldGap = 4f;
 
 		/// <summary>
-		/// Rows: header, color, alpha note, intensity, range, cone angles.
+		/// Rows: header, color, alpha note, intensity, range, cone angles, then the profile's.
 		/// </summary>
-		private const int RowCount = 6;
+		private const int RowCount = 6 + LightProfileField.RowCount;
 
 		private static readonly GUIContent AnglesLabel = new("Cone Angles",
 			"Full cone angles in degrees. Left: inner angle, where the angular falloff starts (full brightness inside it). "
@@ -118,6 +119,7 @@ namespace Saesentsessis.Fuluma.Editor.Data
 		private readonly GUIContent _alphaNote = new();
 		private byte _noteAlpha;
 		private float _noteIntensity = float.NaN;
+		private readonly LightProfileField _profile = new("Spot Light Profiles", feature => feature.SpotLightProfiles);
 
 		public override float GetPropertyHeight(SerializedProperty property, GUIContent label)
 		{
@@ -152,6 +154,9 @@ namespace Saesentsessis.Fuluma.Editor.Data
 				DrawAngles(row,
 					property.FindPropertyRelative(nameof(SpotLightData.InnerAngleDegrees)),
 					property.FindPropertyRelative(nameof(SpotLightData.OuterAngleDegrees)));
+
+				row.y += step;
+				_profile.Draw(row, step, property, property.FindPropertyRelative(nameof(SpotLightData.Profile)));
 			}
 		}
 

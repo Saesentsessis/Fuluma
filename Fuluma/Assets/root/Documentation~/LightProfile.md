@@ -2,18 +2,20 @@
 
 Asset (`ScriptableObject`): `LightProfile`, created from **Assets > Create > Saesentsessis > Fuluma > Light Profile**
 
-How a light's haze scatters and fades. A profile is shared by every light type: point lights bake it into their lookup
-table today; spot lights will bake the same description later.
+How a light's haze scatters and fades. A profile is shared by every light type: point and spot lights bake it into the
+same lookup table. A [Spot Light Profile](#spot-light-profile) adds the shape of a spot light's penumbra.
 
 > [!NOTE]
-> Point lights draw through their lookup table, so every point light uses its profile. Spot lights don't use profiles
-> yet.
+> Point lights draw through their lookup table, so every point light uses its profile. A spot light draws through the
+> table only when it is profiled (a set entry of the feature's Spot Light Profiles); spot lights with profile 0 keep their
+> own integration of the Scattering settings.
 
 ## Using profiles
 
-1. Create profiles and add them to the render feature's **Point Light Profiles** list.
-2. Give each point light the profile's position in that list: `PointLightData.Profile` 1 uses the first entry, 2 the
-   second, and so on. **0** (the default) uses the feature's own **Scattering** settings.
+1. Create profiles and add them to the render feature's **Point Light Profiles** or **Spot Light Profiles** list (one
+   asset can be in both).
+2. Give each light the profile's position in its type's list: `PointLightData.Profile` / `SpotLightData.Profile` 1 uses
+   the first entry, 2 the second, and so on. **0** (the default) uses the feature's own **Scattering** settings.
 3. An index past the list, or an empty list entry, uses the feature's settings.
 
 A profile takes one slice of the lookup table, rows × rows × 8 bytes (128 KB at the default 128 rows), only while some
@@ -42,6 +44,30 @@ the list moves no slice.
 > [!WARNING]
 > Nothing checks a raw table: a table that isn't cumulative, or has the wrong scale, draws whatever it encodes,
 > including negative or exploding glow.
+
+## Spot Light Profile
+
+Asset: `SpotLightProfile`, created from **Assets > Create > Saesentsessis > Fuluma > Spot Light Profile**: a Light Profile
+plus the **Angular Profile**, the penumbra's brightness from the inner cone (0) to the outer cone (1). Values are
+clamped to 0..1; the inner cone is always full brightness, so the curve should start at 1. The default, `(1 − x)²`, is
+the penumbra of spot lights without a profile; a plain Light Profile in the Spot Light Profiles list draws with it.
+
+A profiled spot light draws through the lookup table with its profile's slice, whatever the feature's **Spot Light
+Lookup Table** says: the part of each view ray inside the inner cone exactly, the penumbra from table differences times
+Simpson's mean of the angular profile (within about 3.5% per pixel of the exact integral, 1% on average). Fast LODs take
+one table difference over the whole ray times a mean of the angular profile along it (about 3-9% on average).
+
+- **Cost:** culling draws profiled lights apart from the others, with their own shader variant (keyword
+  `_FULUMA_SPOT_PROFILE`); unprofiled lights draw as without profiles. Per pixel up to six table and nine angular profile
+  fetches (fewer on rays that miss the inner cone). Measured on two Mali phones with every light profiled: 5-25% more GPU
+  time than unprofiled Accurate. Each profiled light's profile takes a lookup table slice, as for point lights.
+- **Color:** Two-Color Gradient draws monochrome on spot lights for now.
+- A curve edited in place (not through `AngularProfile`'s setter) needs `MarkChanged()` to rebake.
+
+> [!NOTE]
+> Player builds with Automatic stripping keep the profiled spot light variants only when one of the render feature's
+> **Spot Light Profiles** is set. Profiles set only at runtime need Custom stripping that keeps the **Spot Light
+> Profile** group.
 
 ## Color
 

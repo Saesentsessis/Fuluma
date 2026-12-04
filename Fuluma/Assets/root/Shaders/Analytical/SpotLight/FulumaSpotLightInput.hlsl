@@ -7,6 +7,12 @@
 #include "../ShaderLibrary/FulumaLightCommon.hlsl"
 #include "../ShaderLibrary/FulumaSceneDepth.hlsl"
 
+// Variants that read the shared chord table: profiled lights (_FULUMA_SPOT_PROFILE, every LOD) and unprofiled lights' inner
+// cone (_FULUMA_SPOT_INNER_TABLE, Accurate).
+#if defined(_FULUMA_SPOT_PROFILE) || defined(_FULUMA_SPOT_INNER_TABLE)
+#define FULUMA_SPOT_CHORD_TABLE
+#endif
+
 // ---------------------------------------------------------------------------------------------------------------------
 // GPU data. Layouts must match Runtime/Data/PackedTransformData.cs and Runtime/Data/PackedSpotLightData.cs (16 B each).
 
@@ -20,7 +26,7 @@ struct FulumaPackedSpotLightData
 {
     uint packedColor;       // RGBA8, R in the lowest byte; A is an intensity multiplier
     float range;
-    float cosOuter;         // cosine of the outer half-angle
+    uint packedOuter;       // low 16 bits: half 1 - cos(outer half-angle), high 16 bits: profile index
     uint packedHalves;      // low 16 bits: half angleScale, high 16 bits: half intensity
 };
 
@@ -42,13 +48,38 @@ CBUFFER_START(UnityPerMaterial)
     float _FulumaClipPieceLimit;    // _FULUMA_CLIP_BOXES: most pieces of a ray integrated (3 to 5), the rest merge
     float _FulumaSpotChordSlice;    // _FULUMA_SPOT_INNER_TABLE: the Scattering settings' slice of the shared table
     float4 _FulumaPhase;            // _FULUMA_PHASE_HG: (a, b, m) of the phase function, see FulumaSpotPhase
-    float4 _FulumaSpotChordScale;   // _FULUMA_SPOT_INNER_TABLE: the chord table's addressing (PointLightChordTable.ShaderScale)
+    float4 _FulumaSpotChordScale;   // FULUMA_SPOT_CHORD_TABLE: the chord table's addressing (PointLightChordTable.ShaderScale)
+    float4 _FulumaSpotProfileParams; // _FULUMA_SPOT_PROFILE: x: entries of the profile-to-slice remap, y: 1 / rows of the
+                                     // per-slice textures
 CBUFFER_END
 
-// _FULUMA_SPOT_INNER_TABLE: the shared chord table array Q(h, phi) (LookupTableRegistry.cs, PointLightChordTable.cs); the
-// slice baked from the Scattering settings is _FulumaSpotChordSlice. Bilinear, clamped.
+// FULUMA_SPOT_CHORD_TABLE: the shared chord table array Q(h, phi) (LookupTableRegistry.cs, PointLightChordTable.cs); the
+// slice baked from the Scattering settings is _FulumaSpotChordSlice, a profiled light's comes from the remap. Bilinear,
+// clamped.
 TEXTURE2D_ARRAY(_FulumaSpotChordTable);
 SAMPLER(sampler_FulumaSpotChordTable);
+
+// _FULUMA_SPOT_PROFILE: profile index to chord table slice (R16_SFloat, -1: no slice yet, the light is skipped for the
+// frame; FulumaSpotLightRenderPass.UpdateRemap), read with a load in the vertex stage.
+Texture2D<float> _FulumaSpotProfileSlices;
+
+// _FULUMA_SPOT_PROFILE: rows per chord table slice (a slice belongs to one profile; FulumaSpotLightRenderPass
+// .UploadProfileData), as many rows as the table has slices. The weighted Fast path's three texels per row (RGBA32F,
+// loaded): the radial proxy's eight coefficients in d / range, the phase constants (a, b, m).
+Texture2D<float4> _FulumaSpotProfileData;
+
+// _FULUMA_SPOT_PROFILE: per slice a row of FULUMA_SPOT_ANGULAR_SAMPLES texels (RG16F, bilinear, clamped): R the angular
+// profile P at x = i / (n - 1), G its mean M along a segment between two points of the outer cone at u = x / (1 + x)
+// (Fast candidate A).
+TEXTURE2D(_FulumaSpotAngularTable);
+SAMPLER(sampler_FulumaSpotAngularTable);
+#define FULUMA_SPOT_ANGULAR_SAMPLES 256.0
+
+// The table slice of a profiled light's profile, or -1 while it has none (first used after this frame's settle).
+float FulumaSpotSliceOfProfile(uint profile)
+{
+    return profile < (uint)_FulumaSpotProfileParams.x ? round(_FulumaSpotProfileSlices.Load(int3(profile, 0, 0))) : -1.0;
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Decoded light
@@ -61,6 +92,8 @@ struct FulumaSpotLight
     float cosOuter;
     float angleScale;   // 1 / (cosInner - cosOuter)
     float3 radiance;    // linear color * intensity * alpha * material intensity
+    uint profile;       // index into the feature's Spot Light Profiles (0: unprofiled)
+    float slice;        // _FULUMA_SPOT_PROFILE: the profile's chord table slice (fragment stage; 0 elsewhere)
 };
 
 // Inverse of QuaternionUtils.PackPolar / ToPolarRotation (Runtime/Utils/QuaternionUtils.cs):
@@ -92,9 +125,11 @@ FulumaSpotLight FulumaDecodeSpotLight(FulumaPackedTransformData transform, Fulum
     light.position = transform.position;
     light.direction = FulumaDecodePolarDirection(transform.packedDirection);
     light.range = data.range;
-    light.cosOuter = data.cosOuter;
+    light.cosOuter = 1.0 - f16tof32(data.packedOuter & 0xFFFF);
     light.angleScale = f16tof32(data.packedHalves & 0xFFFF);
     light.radiance = color.rgb * (intensity * color.a * _Intensity);
+    light.profile = data.packedOuter >> 16;
+    light.slice = 0.0;
     return light;
 }
 

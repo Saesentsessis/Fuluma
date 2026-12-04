@@ -193,10 +193,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Color** by a **Blend** curve over the distance from the lamp (`LightProfileColorMode`, `LightProfile.CoreColor`,
   `EdgeColor`, `ColorBlend`, `RawGradientTable`). Exact along every ray: a second lookup table array holds the
   Blend-weighted integral (one slice per colored profile in use, baked by every baking type; Raw Table profiles provide
-  it as a second texture). Culling orders each region monochrome before colored (`PointLightClassJob`, which also takes
-  over the point lights' clip classes), so colored lights draw with their own variant (`_FULUMA_2COLOR_GRADIENT_PROFILE`,
+  it as a second texture). Culling orders each region monochrome before colored (`LightClassJob`, which also takes
+  over the clip classes), so colored lights draw with their own variant (`_FULUMA_2COLOR_GRADIENT_PROFILE`,
   stripping group Point Light Profile Color: kept only when a feature's profile is colored) and every other light draws
   as before. Within 0.31% of a per-channel brute force on every baking type.
+- **Spot light profiles:** `SpotLightData.Profile` picks one of the render feature's new **Spot Light Profiles** (0: the
+  Scattering settings, as before). A profiled spot light draws through the lookup table with its profile's scattering
+  and falloff (any source: Model, Curve, Raw Table), whatever Spot Light Lookup Table says: the inner cone exactly, the
+  penumbra from table differences times Simpson's mean of the angular profile. New asset **Spot Light Profile** (Create > Saesentsessis >
+  Fuluma > Spot Light Profile, `SpotLightProfile`): a light profile plus an **Angular Profile** curve, the penumbra's
+  brightness from the inner cone (0) to the outer cone (1), default `(1 - x)^2` (the penumbra of spot lights without a
+  profile); a plain Light Profile in the list draws with that default. Fast LODs of profiled lights take one table
+  difference times a weighted mean of the angular profile. Two-color gradients draw monochrome on spot lights for now. Culling
+  orders each region unprofiled before profiled, so unprofiled lights draw as before; shader keyword
+  `_FULUMA_SPOT_PROFILE` (stripping group Spot Light Profile: kept only when a feature has a spot light profile).
+  `LinkedFakeLight` gets a **Profile** index, passed to its spot or point light. The spot light data drawer has the
+  point lights' profile dropdown.
+- `PackedSpotLightData` stores `1 - cos(outer half-angle)` as a half (rounded toward zero, within 0.016 degrees), which
+  frees the 16 bits the profile index uses.
 - **One lookup table registry for every feature** (`LookupTableRegistry`, internal): tables are shared by kind, rows and
   column layout, across passes and render features (like the light stores), with one slice per scattering model or
   light profile some consumer asks for, counted per request: two features with the same Scattering settings bake one

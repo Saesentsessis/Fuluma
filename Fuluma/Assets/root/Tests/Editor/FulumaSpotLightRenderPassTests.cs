@@ -5,6 +5,7 @@ using Saesentsessis.Fuluma.Core;
 using Saesentsessis.Fuluma.Data;
 using Saesentsessis.Fuluma.Rendering.Buffers;
 using Saesentsessis.Fuluma.Rendering.Culling;
+using Saesentsessis.Fuluma.Rendering.Lookup;
 using Saesentsessis.Fuluma.Rendering.Proxy;
 using Saesentsessis.Fuluma.Rendering.URP;
 using Saesentsessis.Fuluma.Tests.Editor.Utils;
@@ -292,7 +293,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			ClipRegion region = default, int clipBoxPieceLimit = FulumaSpotLightRenderPass.MinClipBoxPieces,
 			bool forceGeneralClipVariant = false, float innerAngle = 30f, float outerAngle = 60f, bool wideConePrecision = false,
 			LightModel model = default, float featureIntensity = 1f, float meanTolerance = float.PositiveInfinity,
-			bool innerTable = true, GpuBufferType bufferType = GpuBufferType.Auto)
+			bool innerTable = true, GpuBufferType bufferType = GpuBufferType.Auto, LightProfile[] spotProfiles = null,
+			ushort lightProfile = 0, float angularPower = 2f, LightModel? featureModel = null, bool profiledFastAsAccurate = false)
 		{
 			const int size = 48;
 			using var scene = new RenderScene(size: size);
@@ -301,7 +303,12 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 			scene.UseWideConePrecision(wideConePrecision);
 			scene.UseSpotLightLookupTable(innerTable);
-			scene.UseScattering(model.Phase, model.Anisotropy, model.Falloff, model.Glare);
+			var feature = featureModel ?? model;
+			scene.UseScattering(feature.Phase, feature.Anisotropy, feature.Falloff, feature.Glare);
+			if (spotProfiles != null)
+				scene.UseSpotLightProfiles(spotProfiles);
+
+			scene.Feature.ProfiledFastAsAccurate = profiledFastAsAccurate;
 			scene.Feature.LightIntensity = featureIntensity;
 
 			if (orthographicSize > 0f)
@@ -317,6 +324,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var data = RenderScene.DefaultTestLight();
 			data.InnerAngleDegrees = innerAngle;
 			data.OuterAngleDegrees = outerAngle;
+			data.Profile = lightProfile;
 
 			if (clipBoxes != null)
 			{
@@ -343,7 +351,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			for (var x = 2; x < size; x += 5)
 				rays.Add(scene.PixelRay(x, y));
 
-			var integrals = BruteForceGlow.Spot(rays, new BruteForceGlow.SpotLight(lightPosition, lightDirection, data), model, region);
+			var integrals = BruteForceGlow.Spot(rays, new BruteForceGlow.SpotLight(lightPosition, lightDirection, data, angularPower),
+				model, region);
 
 			var compared = 0;
 			var worst = 0f;
@@ -1133,16 +1142,16 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 					// Per class: the eight lights split 1 none / 2 one box / 2 keep minus subtract / 1 two keeps / 1 two
 					// subtracts / 1 general (three boxes).
-					var classes = new int[ClipClassJob.ClassCount];
+					var classes = new int[ClipClasses.Count];
 					var total = 0;
 					var culler = pass.Culler;
 
-					void Add(RangeInt range, ClipClassCounts counts)
+					void Add(RangeInt range, LightClassCounts counts)
 					{
 						total += range.length;
-						for (var c = 0; c < ClipClassCounts.StoredCount; c++)
-							classes[c] += counts[c];
-						classes[ClipClassJob.General] += range.length - counts.Stored;
+						Assert.AreEqual(range.length, counts.Before(LightClasses.Count));
+						for (var key = 0; key < LightClasses.Count; key++)
+							classes[key / LightClasses.FlagCount] += counts[key];
 					}
 
 					Add(culler.InsideDraw(LightTransformMode.Static, out var inside), inside);
@@ -1734,6 +1743,414 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			}
 		}
 
+		// ---------- Spot light profiles ----------
+
+		/// <summary>
+		/// A light profile of the Model source with Henyey-Greenstein <paramref name="anisotropy"/>; a
+		/// <see cref="SpotLightProfile"/> with the angular profile <c>x^angularPower</c> when that isn't 2 (many keys, so the
+		/// curve follows the power closely), else a plain <see cref="LightProfile"/> (the default penumbra).
+		/// </summary>
+		private static LightProfile SpotProfile(float anisotropy, float angularPower = 2f,
+			LightProfileSource source = LightProfileSource.Model)
+		{
+			LightProfile profile;
+			if (angularPower == 2f)
+			{
+				profile = ScriptableObject.CreateInstance<LightProfile>();
+			}
+			else
+			{
+				var spot = ScriptableObject.CreateInstance<SpotLightProfile>();
+				// The curve runs from the inner cone (0) to the outer cone (1): the falloff argument is 1 - its x.
+				var curve = new AnimationCurve();
+				for (var i = 0; i <= 64; i++)
+				{
+					var x = i / 64f;
+					curve.AddKey(new Keyframe(x, math.pow(1f - x, angularPower)));
+				}
+
+				for (var i = 0; i < curve.length; i++)
+					curve.SmoothTangents(i, 0f);
+
+				spot.AngularProfile = curve;
+				profile = spot;
+			}
+
+			profile.Source = source;
+			profile.Anisotropy = anisotropy;
+
+			// The Curve source reproduces the range-scaled window exactly, so the brute force applies unchanged.
+			var radial = new AnimationCurve();
+			for (var i = 0; i <= 64; i++)
+			{
+				var x = i / 64f;
+				radial.AddKey(new Keyframe(x, (1f - x * x) * (1f - x * x)));
+			}
+
+			for (var i = 0; i < radial.length; i++)
+				radial.SmoothTangents(i, 0f);
+
+			profile.RadialProfile = radial;
+			return profile;
+		}
+
+		/// <summary>
+		/// Checks, after a render, that the light drew with the profiled variant of <paramref name="quality"/>.
+		/// </summary>
+		private static System.Action<FulumaSpotLightRenderPass> AssertDrewProfiled(LightQuality quality = LightQuality.Accurate,
+			int clipClass = ClipClasses.NoBoxes)
+		{
+			return pass =>
+			{
+				Assert.IsTrue(pass.ProfilesDrawing, $"Profiled lights didn't draw: {pass.DescribeChordSlices()}");
+				var material = pass.StaticMaterial(quality, clipClass, profiled: true);
+				Assert.IsNotNull(material, "No profiled material drew.");
+				Assert.IsTrue(material.IsKeywordEnabled("_FULUMA_SPOT_PROFILE"));
+				Assert.AreEqual(quality == LightQuality.Fast && pass.ProfiledFastAsAccurate == false,
+					material.IsKeywordEnabled("_FULUMA_ONE_SAMPLE"));
+			};
+		}
+
+		/// <summary>
+		/// A profiled spot light (Henyey-Greenstein from its profile, the feature isotropic; the default penumbra) draws
+		/// through the chord table: the inner cone exactly, the penumbra from table differences times the angular profile
+		/// (the continuous estimator measured as Balanced quality, 2026-12-03: worst 0.1-3.5% per pixel, mean 0.0-1.1%), in
+		/// the views of <see cref="Render_InnerConeTable_AgainstQuadrature"/>.
+		/// </summary>
+		[TestCase(0f, -3f, 0f, 6f, 1f, 0f, 0f, 4f)]
+		[TestCase(0.7f, -3f, 0f, 6f, 1f, 0f, 0f, 4f)]
+		[TestCase(0.9f, -3f, 0f, 6f, 1f, 0f, 0f, 4f)]
+		[TestCase(0.7f, 0f, 0.8f, 2.9f, 0f, -0.42f, 0.9f, 4f)]
+		[TestCase(0.7f, 0.6f, 0.3f, 7f, -0.15f, -0.05f, -1f, 1f)]
+		[TestCase(0.9f, 0.6f, 0.3f, 7f, -0.15f, -0.05f, -1f, 1f)]
+		[TestCase(0.8f, 0f, 0f, 4f, 0f, 0f, -1f, 1f)]
+		[TestCase(0.9f, 0.3f, 0.2f, 3f, -0.1f, -0.05f, -1f, 1f)]
+		[TestCase(0f, 0f, 0f, 4f, 0f, 0f, -1f, 1f)]
+		public void Render_SpotProfile_MatchesBruteForce(float anisotropy, float lx, float ly, float lz, float dx, float dy,
+			float dz, float featureIntensity)
+		{
+			var profile = SpotProfile(anisotropy);
+			try
+			{
+				var model = new LightModel(ScatteringPhase.HenyeyGreenstein, anisotropy, DistanceFalloff.RangeScaled, LampGlare.None);
+				CompareWithBruteForce(lx, ly, lz, dx, dy, dz, 60f, tolerance: 0.05f, meanTolerance: 0.02f, model: model,
+					featureModel: default(LightModel), featureIntensity: featureIntensity, spotProfiles: new[] { profile },
+					lightProfile: 1, afterLitRender: AssertDrewProfiled());
+			}
+			finally
+			{
+				Object.DestroyImmediate(profile);
+			}
+		}
+
+		/// <summary>
+		/// A <see cref="SpotLightProfile"/>'s angular profile shapes the penumbra: linear, square root and fourth power
+		/// against the brute force with that power.
+		/// </summary>
+		[TestCase(1f, 0f)]
+		[TestCase(0.5f, 0.5f)]
+		[TestCase(4f, 0.5f)]
+		[TestCase(1f, 0.8f)]
+		public void Render_SpotProfile_AngularProfile_MatchesBruteForce(float angularPower, float anisotropy)
+		{
+			var profile = SpotProfile(anisotropy, angularPower);
+			try
+			{
+				var model = new LightModel(ScatteringPhase.HenyeyGreenstein, anisotropy, DistanceFalloff.RangeScaled, LampGlare.None);
+				foreach (var (position, direction) in new[]
+				         {
+					         (new Vector3(-3f, 0f, 6f), new Vector3(1f, 0f, 0f)),
+					         (new Vector3(0.6f, 0.3f, 7f), new Vector3(-0.15f, -0.05f, -1f)),
+					         (new Vector3(0f, 0.8f, 2.9f), new Vector3(0f, -0.42f, 0.9f))
+				         })
+				{
+					// Strong forward scattering leaves too few bright pixels behind the light to compare.
+					if (anisotropy > 0.7f && direction.z > 0f)
+						continue;
+
+					CompareWithBruteForce(position.x, position.y, position.z, direction.x, direction.y, direction.z, 60f,
+						tolerance: 0.06f, meanTolerance: 0.025f, model: model, spotProfiles: new[] { profile }, lightProfile: 1,
+						angularPower: angularPower, afterLitRender: AssertDrewProfiled());
+				}
+			}
+			finally
+			{
+				Object.DestroyImmediate(profile);
+			}
+		}
+
+		/// <summary>
+		/// The profile's own scattering sources: a Curve profile whose curve is the range-scaled window draws what the
+		/// model draws, with the unity falloff and a point lamp from the feature.
+		/// </summary>
+		[TestCase(DistanceFalloff.RangeScaled, LampGlare.None)]
+		[TestCase(DistanceFalloff.Unity, LampGlare.None)]
+		[TestCase(DistanceFalloff.RangeScaled, LampGlare.Point)]
+		public void Render_SpotProfile_Sources_MatchBruteForce(DistanceFalloff falloff, LampGlare glare)
+		{
+			var source = falloff == DistanceFalloff.RangeScaled && glare == LampGlare.None ? LightProfileSource.Curve : LightProfileSource.Model;
+			var profile = SpotProfile(0.6f, source: source);
+			try
+			{
+				var model = new LightModel(ScatteringPhase.HenyeyGreenstein, 0.6f, falloff, glare);
+				CompareWithBruteForce(0.6f, 0.3f, 7f, -0.15f, -0.05f, -1f, 60f, tolerance: 0.05f, meanTolerance: 0.02f,
+					model: model, featureModel: new LightModel(ScatteringPhase.Isotropic, 0f, falloff, glare),
+					spotProfiles: new[] { profile }, lightProfile: 1, afterLitRender: AssertDrewProfiled());
+			}
+			finally
+			{
+				Object.DestroyImmediate(profile);
+			}
+		}
+
+		/// <summary>
+		/// Profiled lights always draw through the table, also with the feature's Spot Light Lookup Table off (unprofiled
+		/// lights then take the quadrature), and through constant buffers (OpenGL ES 3's path).
+		/// </summary>
+		[TestCase(false, GpuBufferType.Auto)]
+		[TestCase(true, GpuBufferType.Constant)]
+		[TestCase(false, GpuBufferType.Constant)]
+		public void Render_SpotProfile_WhateverTheInnerTableAndBuffers_MatchesBruteForce(bool innerTable, GpuBufferType bufferType)
+		{
+			var profile = SpotProfile(0.8f);
+			try
+			{
+				var model = new LightModel(ScatteringPhase.HenyeyGreenstein, 0.8f, DistanceFalloff.RangeScaled, LampGlare.None);
+				CompareWithBruteForce(0f, 0f, 4f, 0f, 0f, -1f, 60f, tolerance: 0.05f, meanTolerance: 0.02f, model: model,
+					innerTable: innerTable, bufferType: bufferType, spotProfiles: new[] { profile }, lightProfile: 1,
+					afterLitRender: AssertDrewProfiled());
+			}
+			finally
+			{
+				Object.DestroyImmediate(profile);
+			}
+		}
+
+		/// <summary>
+		/// Profiled lights limited by clip boxes: each piece of the region from the table penumbra, in the clip classes'
+		/// variants (one box, keep minus subtract, the general walk).
+		/// </summary>
+		[TestCase("KeepLowerPart", ClipClasses.OneBox)]
+		[TestCase("KeepMinusCutOut", ClipClasses.KeepMinusSubtract)]
+		[TestCase("TwoCutOuts", ClipClasses.TwoSubtracts)]
+		[TestCase("RoomTwoPillars", ClipClasses.General)]
+		public void Render_SpotProfile_ClipBoxes_MatchBruteForce(string setup, int clipClass)
+		{
+			var boxes = ClipBoxSetup(setup);
+			var profile = SpotProfile(0.5f, 1f);
+			try
+			{
+				var model = new LightModel(ScatteringPhase.HenyeyGreenstein, 0.5f, DistanceFalloff.RangeScaled, LampGlare.None);
+				CompareWithBruteForce(0f, -2.5f, 6f, 0f, 1f, 0f, 60f, tolerance: 0.08f, model: model,
+					clipBoxes: scene =>
+					{
+						var references = new ClipBoxReference[boxes.Length];
+						for (var i = 0; i < boxes.Length; i++)
+							references[i] = new ClipBoxReference(scene.AddClipBox(boxes[i].placement, boxes[i].box), boxes[i].role);
+						return references;
+					},
+					region: ClipRegion.From(boxes), spotProfiles: new[] { profile }, lightProfile: 1, angularPower: 1f,
+					afterLitRender: AssertDrewProfiled(clipClass: clipClass));
+			}
+			finally
+			{
+				Object.DestroyImmediate(profile);
+			}
+		}
+
+		/// <summary>
+		/// A profile index that names no set profile (0, an empty entry, past the list) draws unprofiled: exactly as the
+		/// light without a profile.
+		/// </summary>
+		[Test]
+		public void Render_SpotProfile_UnsetIndices_DrawUnprofiled()
+		{
+			var profile = SpotProfile(0.9f, 1f);
+			try
+			{
+				double Render(ushort lightProfile)
+				{
+					using var scene = new RenderScene(size: 48);
+					scene.SetCamera(Vector3.zero, Vector3.forward);
+					scene.UseSpotLightProfiles(profile, null);
+					var data = RenderScene.DefaultTestLight();
+					data.Profile = lightProfile;
+					scene.AddLight(new Vector3(-3f, 0f, 6f), Quaternion.LookRotation(Vector3.right), data);
+					var glow = scene.RenderLightContribution(() =>
+					{
+						var pass = scene.Feature.SpotLightRenderPass;
+						Assert.AreEqual(lightProfile == 1, pass.Culler.PartitionedByProfile && pass.SliceOfProfile(lightProfile) >= 0);
+					});
+					Assert.AreEqual(0, glow.BadPixelCount);
+					return Total(glow);
+				}
+
+				var unprofiled = Render(0);
+				Assert.Greater(unprofiled, 0.0);
+				Assert.AreEqual(unprofiled, Render(2), unprofiled * 1e-6, "An empty entry.");
+				Assert.AreEqual(unprofiled, Render(7), unprofiled * 1e-6, "Past the list.");
+				Assert.AreNotEqual(unprofiled, Render(1), "The profile's own glow (linear penumbra, g 0.9).");
+			}
+			finally
+			{
+				Object.DestroyImmediate(profile);
+			}
+		}
+
+		/// <summary>
+		/// The Spot Light Profiles list has no length limit: a profile far down the list (index 40) draws exactly as the same
+		/// profile at index 1 (the shader's per-profile rows are keyed by table slice, not by profile index).
+		/// </summary>
+		[Test]
+		public void Render_SpotProfile_FarDownTheList_DrawsAsAtTheTop()
+		{
+			var profile = SpotProfile(0.7f, 1f);
+			try
+			{
+				double Render(ushort lightProfile)
+				{
+					var profiles = new LightProfile[40];
+					profiles[lightProfile - 1] = profile;
+					using var scene = new RenderScene(size: 48);
+					scene.SetCamera(Vector3.zero, Vector3.forward);
+					scene.UseSpotLightProfiles(profiles);
+					var data = RenderScene.DefaultTestLight();
+					data.Profile = lightProfile;
+					scene.AddLight(new Vector3(-3f, 0f, 6f), Quaternion.LookRotation(Vector3.right), data);
+					var glow = scene.RenderLightContribution(() =>
+					{
+						var pass = scene.Feature.SpotLightRenderPass;
+						AssertDrewProfiled()(pass);
+						Assert.GreaterOrEqual(pass.SliceOfProfile(lightProfile), 0);
+					});
+					Assert.AreEqual(0, glow.BadPixelCount);
+					return Total(glow);
+				}
+
+				var first = Render(1);
+				Assert.Greater(first, 0.0);
+				Assert.AreEqual(first, Render(40), first * 1e-6);
+			}
+			finally
+			{
+				Object.DestroyImmediate(profile);
+			}
+		}
+
+		/// <summary>
+		/// The profiled glow has no seam where view rays start touching the inner cone (the user saw one in the first
+		/// table penumbra, 2026-12-03): its ratio to the brute force, smooth for a smooth estimate, may not jump between
+		/// neighboring pixels. 128 x 128, pixels above 10% of the brightest; side view, along the beam toward the lamp, from
+		/// behind and above, inside the cone off the axis.
+		/// </summary>
+		[TestCase(0.7f, -3f, 0f, 6f, 1f, 0f, 0f, 60f)]
+		[TestCase(0.7f, 0.6f, 0.3f, 7f, -0.15f, -0.05f, -1f, 60f)]
+		[TestCase(0.7f, 0f, 0.8f, 2.9f, 0f, -0.42f, 0.9f, 60f)]
+		[TestCase(0f, 0.3f, 0.2f, 3f, -0.1f, -0.05f, -1f, 60f)]
+		[TestCase(0.9f, -3f, 0f, 6f, 1f, 0f, 0f, 30f)]
+		public void Render_SpotProfile_IsContinuous(float anisotropy, float lx, float ly, float lz, float dx, float dy,
+			float dz, float fieldOfView)
+		{
+			const int size = 128;
+			const float maximumStep = 0.03f;
+			var model = new LightModel(ScatteringPhase.HenyeyGreenstein, anisotropy, DistanceFalloff.RangeScaled, LampGlare.None);
+			var lightPosition = new Vector3(lx, ly, lz);
+			var lightDirection = new Vector3(dx, dy, dz).normalized;
+			var data = RenderScene.DefaultTestLight();
+			data.Profile = 1;
+			var rays = new List<Ray>();
+			var profile = SpotProfile(anisotropy);
+			try
+			{
+				LightContribution glow;
+				using (var scene = new RenderScene(size: size))
+				{
+					scene.SetCamera(Vector3.zero, Vector3.forward, fieldOfView);
+					scene.UseSpotLightProfiles(profile);
+					scene.AddLight(lightPosition, Quaternion.LookRotation(lightDirection), data);
+					for (var y = 0; y < size; y++)
+					for (var x = 0; x < size; x++)
+						rays.Add(scene.PixelRay(x, y));
+
+					glow = scene.RenderLightContribution(() => AssertDrewProfiled()(scene.Feature.SpotLightRenderPass));
+				}
+
+				var reference = BruteForceGlow.Spot(rays, new BruteForceGlow.SpotLight(lightPosition, lightDirection, data), model, default);
+				var threshold = 0.1f * reference.Max();
+				var worst = 0f;
+				var at = Vector2Int.zero;
+				float Ratio(int x, int y)
+				{
+					var expected = reference[y * size + x];
+					return expected > threshold ? glow.Pixel(x, y).g / expected : float.NaN;
+				}
+
+				for (var y = 0; y < size; y++)
+				for (var x = 0; x < size; x++)
+				{
+					var here = Ratio(x, y);
+					if (float.IsNaN(here))
+						continue;
+
+					var step = 0f;
+					if (x + 1 < size && float.IsNaN(Ratio(x + 1, y)) == false)
+						step = math.max(step, math.abs(Ratio(x + 1, y) - here));
+					if (y + 1 < size && float.IsNaN(Ratio(x, y + 1)) == false)
+						step = math.max(step, math.abs(Ratio(x, y + 1) - here));
+					if (step > worst)
+					{
+						worst = step;
+						at = new Vector2Int(x, y);
+					}
+				}
+
+				TestContext.WriteLine($"CONTINUITY worst step of the profiled glow over the brute force: {worst:P2} at {at}");
+				Assert.Less(worst, maximumStep, $"A jump in the profiled glow at {at}: a seam.");
+			}
+			finally
+			{
+				Object.DestroyImmediate(profile);
+			}
+		}
+
+		/// <summary>
+		/// Fast LODs of profiled lights, both candidates against the brute force, every LOD Fast: one table difference times
+		/// the angular profile's mean (the default), and the table penumbra at every LOD
+		/// (<see cref="FulumaSpotLightRenderPass.ProfiledFastAsAccurate"/>). Logs both (ACCURACY lines); the tolerances
+		/// only catch a broken draw (the user's pick of the default rests on these numbers and the phones').
+		/// </summary>
+		[TestCase(0.7f, -3f, 0f, 6f, 1f, 0f, 0f, 4f)]
+		[TestCase(0.7f, 0.6f, 0.3f, 7f, -0.15f, -0.05f, -1f, 1f)]
+		[TestCase(0.7f, 0f, 0.8f, 2.9f, 0f, -0.42f, 0.9f, 4f)]
+		[TestCase(0f, 0.3f, 0.2f, 3f, -0.1f, -0.05f, -1f, 1f)]
+		[TestCase(0.9f, 0f, 0f, 4f, 0f, 0f, -1f, 1f)]
+		public void Render_SpotProfile_Fast_BothCandidates(float anisotropy, float lx, float ly, float lz, float dx, float dy,
+			float dz, float featureIntensity)
+		{
+			var profile = SpotProfile(anisotropy);
+			var descriptor = BuiltInLodsWith(LightQuality.Fast);
+			try
+			{
+				var model = new LightModel(ScatteringPhase.HenyeyGreenstein, anisotropy, DistanceFalloff.RangeScaled, LampGlare.None);
+				foreach (var asAccurate in new[] { false, true })
+				{
+					TestContext.WriteLine(asAccurate ? "FAST AS ACCURATE (table penumbra)" : "FAST (one table difference x mean)");
+					CompareWithBruteForce(lx, ly, lz, dx, dy, dz, 60f, tolerance: 1f, meanTolerance: asAccurate ? 0.03f : 0.6f,
+						model: model, featureIntensity: featureIntensity, descriptor: descriptor, spotProfiles: new[] { profile },
+						lightProfile: 1, profiledFastAsAccurate: asAccurate, afterLitRender: pass =>
+						{
+							Assert.AreEqual(asAccurate, pass.ProfiledFastAsAccurate);
+							AssertDrewProfiled(LightQuality.Fast)(pass);
+						});
+				}
+			}
+			finally
+			{
+				Object.DestroyImmediate(descriptor);
+				Object.DestroyImmediate(profile);
+			}
+		}
+
 		/// <summary>
 		/// The sum of the green channel over a light contribution (a white light's total glow).
 		/// </summary>
@@ -1825,7 +2242,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 					{
 						Assert.AreEqual(LightQuality.Fast, pass.LodQuality(pass.LodCount - 1), "The test descriptor wasn't applied.");
 						var anyFast = false;
-						for (var clipClass = 0; clipClass < ClipClassJob.ClassCount; clipClass++)
+						for (var clipClass = 0; clipClass < ClipClasses.Count; clipClass++)
 						{
 							var material = pass.StaticMaterial(LightQuality.Fast, clipClass);
 							anyFast |= material != null && material.IsKeywordEnabled("_FULUMA_ONE_SAMPLE");

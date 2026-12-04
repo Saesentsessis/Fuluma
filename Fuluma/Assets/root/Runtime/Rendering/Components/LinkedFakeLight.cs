@@ -59,6 +59,9 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 		[Tooltip("The fake light's intensity is the Light's intensity times this: a beam's brightness isn't tied to how brightly the Light lights surfaces.")]
 		[SerializeField, Min(0f)] private float intensityMultiplier = 1f;
 
+		[Tooltip("Light profile: an index into the render feature's Spot Light Profiles (spot Lights) or Point Light Profiles (point Lights), 1 for the first entry; 0 uses the feature's Scattering settings.")]
+		[SerializeField] private ushort profile;
+
 		/// <summary>
 		/// This light's place in <see cref="LinkedFakeLightSystem"/>'s list plus one (0: not in it), kept by the system.
 		/// </summary>
@@ -89,6 +92,21 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 			set
 			{
 				intensityMultiplier = math.max(0f, value);
+				Refresh();
+			}
+		}
+
+		/// <summary>
+		/// The fake light's profile (<see cref="SpotLightData.Profile"/>, <see cref="PointLightData.Profile"/>): an index into
+		/// the feature's Spot or Point Light Profiles, whichever the Light's type uses; 0 for its Scattering settings.
+		/// Setting it pushes the change.
+		/// </summary>
+		public ushort Profile
+		{
+			get => profile;
+			set
+			{
+				profile = value;
 				Refresh();
 			}
 		}
@@ -217,7 +235,7 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 
 		/// <summary>
 		/// The Light's values as fake spot light data. Unity's spot angles are full cone angles, like
-		/// <see cref="SpotLightData"/>'s (the outer one is clamped to 160 degrees when packed).
+		/// <see cref="SpotLightData"/>'s (the outer one is clamped to 179.8 degrees when packed).
 		/// </summary>
 		private SpotLightData ReadSpotLight()
 		{
@@ -229,7 +247,8 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 				Intensity = light.intensity * intensityMultiplier,
 				Range = light.range,
 				InnerAngleDegrees = light.innerSpotAngle,
-				OuterAngleDegrees = light.spotAngle
+				OuterAngleDegrees = light.spotAngle,
+				Profile = profile
 			};
 		}
 
@@ -244,7 +263,8 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 			{
 				Color = LightColor(light),
 				Intensity = light.intensity * intensityMultiplier,
-				Range = light.range
+				Range = light.range,
+				Profile = profile
 			};
 		}
 	}

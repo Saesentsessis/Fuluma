@@ -146,6 +146,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		[Tooltip("Accurate spot lights integrate the part of each ray inside the inner cone from the lookup table (the slice of the Scattering settings, shared with the point lights): two texture fetches, exact with Henyey-Greenstein scattering, cheaper than their quadrature. Off: the quadrature.")]
 		[SerializeField] private bool spotLightLookupTable = true;
 
+		[Tooltip("Light profiles for spot lights: a spot light's Profile 1 uses the first entry, 2 the second, and so on; 0 uses the Scattering settings. A profiled spot light always draws through the lookup table (whatever Spot Light Lookup Table says) with the profile's light model and, for a Spot Light Profile, its angular profile (the penumbra's shape). A profile takes a slice of the table (rows x rows x 8 bytes) only while lights use it.")]
+		[SerializeField] private LightProfile[] spotLightProfiles = System.Array.Empty<LightProfile>();
+
 		[Header("Point Lights")]
 		[Tooltip("Proxy mesh LODs for point lights, picked per light by its size on screen. The built-in set is used when left empty.")]
 		[SerializeField] private PointLightProxyArrayDescriptor pointLightDescriptor;
@@ -247,6 +250,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		[System.NonSerialized] internal bool KeepEmptyShadersForTests;
 
 		private bool _forceGeneralClipVariant;
+		private bool _profiledFastAsAccurate;
 		private bool _forceSmallConstantWindow;
 
 		/// <summary>
@@ -545,6 +549,21 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			set
 			{
 				lookupTableBaking = value;
+				ApplyScattering();
+			}
+		}
+
+		/// <summary>
+		/// Light profiles of the spot lights: <see cref="Data.SpotLightData.Profile"/> n uses entry n - 1 (a profiled light
+		/// draws through the lookup table, with the angular profile of a <see cref="SpotLightProfile"/>); 0 uses the Scattering
+		/// settings. Applies from the next camera. The array is the feature's own: change it through this setter.
+		/// </summary>
+		public LightProfile[] SpotLightProfiles
+		{
+			get => spotLightProfiles;
+			set
+			{
+				spotLightProfiles = value ?? System.Array.Empty<LightProfile>();
 				ApplyScattering();
 			}
 		}
@@ -968,6 +987,21 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
+		/// Profiled spot lights of Fast LODs draw with the table penumbra (<see cref="FulumaSpotLightRenderPass.ProfiledFastAsAccurate"/>),
+		/// for tests and measurements; kept across pass rebuilds.
+		/// </summary>
+		internal bool ProfiledFastAsAccurate
+		{
+			get => _profiledFastAsAccurate;
+			set
+			{
+				_profiledFastAsAccurate = value;
+				if (_spotLightRenderPass != null)
+					_spotLightRenderPass.ProfiledFastAsAccurate = value;
+			}
+		}
+
+		/// <summary>
 		/// The spot light pass (tests and tools), rebuilt first if a setter asked for it.
 		/// </summary>
 		internal FulumaSpotLightRenderPass SpotLightRenderPass
@@ -1223,6 +1257,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		{
 			_spotLightRenderPass?.SetScattering(scatteringPhase, scatteringAnisotropy, distanceFalloff, lampGlare);
 			_spotLightRenderPass?.SetInnerTable(spotLightLookupTable, LookupSettings());
+			_spotLightRenderPass?.SetLightProfiles(spotLightProfiles);
 			_pointLightRenderPass?.SetLookupTable(lookupTableRows, lookupTableBaking, pointLightProfiles, lookupTableAccuracy);
 			_pointLightRenderPass?.SetLightProfileSlots(lookupTableReleaseDelay, lookupTableStrategy);
 			_pointLightRenderPass?.SetScattering(scatteringPhase, scatteringAnisotropy, distanceFalloff, lampGlare);
@@ -1295,6 +1330,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			ApplyScattering();
 			_spotLightRenderPass.SetClipBoxes(IsUsing(FidelityFeatures.ClipBoxes), clipBoxPieceLimit);
 			_spotLightRenderPass.ForceGeneralClipVariant = _forceGeneralClipVariant;
+			_spotLightRenderPass.ProfiledFastAsAccurate = _profiledFastAsAccurate;
 			_spotLightRenderPass.ForceSmallConstantWindow = _forceSmallConstantWindow;
 			_spotLightRenderPass.MaxVisibleLights = maxSpotLights;
 			_rendererDataRetried = false;
@@ -1408,6 +1444,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			pointLightBufferSize = math.max(1, pointLightBufferSize);
 			lookupTableRows = PointLightChordTable.ClampRows(lookupTableRows);
 			pointLightProfiles ??= System.Array.Empty<LightProfile>();
+			spotLightProfiles ??= System.Array.Empty<LightProfile>();
 			clipBoxPieceLimit = math.clamp(clipBoxPieceLimit, FulumaSpotLightRenderPass.MinClipBoxPieces, FulumaSpotLightRenderPass.MaxClipBoxPieces);
 			clipBoxBufferSize = math.max(1, clipBoxBufferSize);
 			lightBufferScale = LightBufferScaling.Clamp(lightBufferScale);

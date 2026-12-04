@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Collections.Generic;
 using NUnit.Framework;
 using Saesentsessis.Fuluma.Core;
@@ -9,6 +10,8 @@ using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
 using UnityEngine;
 using UnityEngine.Rendering;
+// Only the attribute: UnityEngine.TestTools has a TestData of its own.
+using UnityTestAttribute = UnityEngine.TestTools.UnityTestAttribute;
 
 namespace Saesentsessis.Fuluma.Tests.Editor
 {
@@ -164,8 +167,15 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.AreEqual(3f, Read<PackedSpotLightData>(_mirror.SpotLights.DynamicLights, 1)[0].Range, Tolerance);
 		}
 
-		[Test]
-		public void Upload_Dynamic_WithOneRingBuffer_RewritesTheSameBufferEveryFrame()
+		/// <summary>
+		/// With a one-buffer ring the dynamic transforms are rewritten into the same buffer every frame. A real frame passes
+		/// between the two uploads: on D3D12 in the interactive Editor a second locked write to the same buffer within one
+		/// Unity frame doesn't reach that frame's readback (measured 2026-12-04: the guards were reset and the second upload
+		/// ran, yet the first upload's data came back; batch mode applied it at once). The mirror itself writes a ring at
+		/// most once per frame. The guards are still forgotten, for batch runs where the frame count may not advance.
+		/// </summary>
+		[UnityTest]
+		public IEnumerator Upload_Dynamic_WithOneRingBuffer_RewritesTheSameBufferEveryFrame()
 		{
 			var store = Track(ScriptableObject.CreateInstance<LightStore>());
 			var mirror = LightGpuMirror.Acquire(store, 4, 4, ringLength: 1);
@@ -179,13 +189,19 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				mirror.CompleteUploads();
 				var buffer = mirror.SpotLights.DynamicTransforms;
 
+				var firstFrame = mirror.SpotLights.LastTransformFrame;
 				t.position = new Vector3(5f, 0f, 0f);
-				LightGpuMirror.ForgetFrameGuardsForTests(); // the next frame
+				yield return null;
+				LightGpuMirror.ForgetFrameGuardsForTests(); // the next frame, also where the frame count doesn't advance
+				var forgotten = mirror.SpotLights.LastTransformFrame;
 				mirror.Upload();
 				mirror.CompleteUploads();
 
 				Assert.AreSame(buffer, mirror.SpotLights.DynamicTransforms, "One buffer: no rotation.");
-				Assert.AreEqual(5f, Read<PackedTransformData>(mirror.SpotLights.DynamicTransforms, 1)[0].Position.x, Tolerance);
+				Assert.AreEqual(5f, Read<PackedTransformData>(mirror.SpotLights.DynamicTransforms, 1)[0].Position.x, Tolerance,
+					$"Frame {Time.frameCount}: transforms written at frame {firstFrame}, guard after forgetting {forgotten}, " +
+					$"then {mirror.SpotLights.LastTransformFrame}; dynamic count {mirror.SpotLights.DynamicCount}, " +
+					$"store dynamic {store.DynamicSpotLightCount}, graphics {SystemInfo.graphicsDeviceType}.");
 			}
 			finally
 			{

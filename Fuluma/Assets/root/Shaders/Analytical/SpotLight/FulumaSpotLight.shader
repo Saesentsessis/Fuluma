@@ -30,6 +30,11 @@ Shader "Hidden/Fuluma/Analytical/SpotLight"
         [NoScaleOffset] _FulumaSpotChordTable("Chord Table", 2DArray) = "" {}
         _FulumaSpotChordScale("Chord Table Addressing", Vector) = (1, 0, 1, 0)
         _FulumaSpotChordSlice("Chord Table Slice", Float) = 0
+        // _FULUMA_SPOT_PROFILE: the profile-to-slice remap and its length (FulumaSpotLightInput.hlsl).
+        [NoScaleOffset] _FulumaSpotProfileSlices("Profile Slices", 2D) = "black" {}
+        [NoScaleOffset] _FulumaSpotAngularTable("Angular Profiles", 2D) = "white" {}
+        [NoScaleOffset] _FulumaSpotProfileData("Profile Data", 2D) = "black" {}
+        _FulumaSpotProfileParams("Profile Addressing", Vector) = (0, 1, 0, 0)
     }
 
     SubShader
@@ -98,6 +103,10 @@ Shader "Hidden/Fuluma/Analytical/SpotLight"
             // lookup table (two fetches) instead of its quadrature.
             #pragma multi_compile_local_fragment _ _FULUMA_SPOT_INNER_TABLE
 
+            // Profiled lights (SpotLightData.Profile naming one of the feature's Spot Light Profiles): the whole ray from the
+            // chord table slice of the profile, the penumbra shaped by its angular profile. The vertex stage reads the slice.
+            #pragma multi_compile_local _ _FULUMA_SPOT_PROFILE
+
             // The one-sample variant's ray ends differ per pass (back faces here).
             #define FULUMA_INSIDE_PASS
 
@@ -153,6 +162,10 @@ Shader "Hidden/Fuluma/Analytical/SpotLight"
             // Feature setting Spot Light Lookup Table: Accurate integrates the inner cone's segment from the shared chord
             // lookup table (two fetches) instead of its quadrature.
             #pragma multi_compile_local_fragment _ _FULUMA_SPOT_INNER_TABLE
+
+            // Profiled lights (SpotLightData.Profile naming one of the feature's Spot Light Profiles): the whole ray from the
+            // chord table slice of the profile, the penumbra shaped by its angular profile. The vertex stage reads the slice.
+            #pragma multi_compile_local _ _FULUMA_SPOT_PROFILE
 
             #include "FulumaSpotLightInput.hlsl"
             #include "FulumaSpotLightForwardPass.hlsl"

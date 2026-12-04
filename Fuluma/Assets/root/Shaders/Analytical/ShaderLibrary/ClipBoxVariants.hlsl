@@ -1,7 +1,7 @@
 #ifndef FULUMA_CLIP_BOX_VARIANTS_INCLUDED
 #define FULUMA_CLIP_BOX_VARIANTS_INCLUDED
 
-// Clip box variants, one per clip class (the light passes draw each class with its own, ClipClassJob): _FULUMA_CLIP_BOX_SINGLE
+// Clip box variants, one per clip class (the light passes draw each class with its own, ClipClasses): _FULUMA_CLIP_BOX_SINGLE
 // for lights with one box, _FULUMA_CLIP_BOX_PAIR for one keep and one subtract box, _FULUMA_CLIP_BOX_UNION for two keep
 // boxes, _FULUMA_CLIP_BOX_EXCLUDE for two subtract boxes, _FULUMA_CLIP_BOXES for the rest (three or four boxes; or any
 // lights, when culling didn't sort them).

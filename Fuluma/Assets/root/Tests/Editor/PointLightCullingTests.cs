@@ -251,15 +251,15 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			// Per configuration: its references and the class they belong to.
 			var configurations = new (ClipBoxReference[] boxes, int clipClass)[]
 			{
-				(new ClipBoxReference[0], ClipClassJob.NoBoxes),
-				(new[] { ClipBoxReference.Keep(room) }, ClipClassJob.OneBox),
-				(new[] { ClipBoxReference.Subtract(hole) }, ClipClassJob.OneBox),
-				(new[] { ClipBoxReference.Keep(room), ClipBoxReference.Subtract(hole) }, ClipClassJob.KeepMinusSubtract),
-				(new[] { ClipBoxReference.Subtract(hole), ClipBoxReference.Keep(room) }, ClipClassJob.KeepMinusSubtract),
-				(new[] { ClipBoxReference.Keep(room), ClipBoxReference.Keep(hall) }, ClipClassJob.TwoKeeps),
-				(new[] { ClipBoxReference.Subtract(hole), ClipBoxReference.Subtract(hall) }, ClipClassJob.TwoSubtracts),
-				(new[] { ClipBoxReference.Keep(room), ClipBoxReference.Subtract(hole), ClipBoxReference.Subtract(hall) }, ClipClassJob.General),
-				(new[] { ClipBoxReference.Keep(room), ClipBoxReference.Keep(hall), ClipBoxReference.Subtract(hole), ClipBoxReference.Subtract(pillar) }, ClipClassJob.General)
+				(new ClipBoxReference[0], ClipClasses.NoBoxes),
+				(new[] { ClipBoxReference.Keep(room) }, ClipClasses.OneBox),
+				(new[] { ClipBoxReference.Subtract(hole) }, ClipClasses.OneBox),
+				(new[] { ClipBoxReference.Keep(room), ClipBoxReference.Subtract(hole) }, ClipClasses.KeepMinusSubtract),
+				(new[] { ClipBoxReference.Subtract(hole), ClipBoxReference.Keep(room) }, ClipClasses.KeepMinusSubtract),
+				(new[] { ClipBoxReference.Keep(room), ClipBoxReference.Keep(hall) }, ClipClasses.TwoKeeps),
+				(new[] { ClipBoxReference.Subtract(hole), ClipBoxReference.Subtract(hall) }, ClipClasses.TwoSubtracts),
+				(new[] { ClipBoxReference.Keep(room), ClipBoxReference.Subtract(hole), ClipBoxReference.Subtract(hall) }, ClipClasses.General),
+				(new[] { ClipBoxReference.Keep(room), ClipBoxReference.Keep(hall), ClipBoxReference.Subtract(hole), ClipBoxReference.Subtract(pillar) }, ClipClasses.General)
 			};
 
 			// Lights from right at the camera (inside pass) to far away (coarse LODs), classes interleaved; every third
@@ -300,13 +300,13 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				Assert.IsTrue(_culler.PartitionedByClipClass);
 				Assert.IsTrue(_culler.SplitsLargeLights);
 
-				var seen = new int[ClipClassJob.ClassCount];
+				var seen = new int[ClipClasses.Count];
 				var seenPerPool = new int[2];
 
-				void Check(LightTransformMode pool, RangeInt range, PointLightClassCounts counts, string name)
+				void Check(LightTransformMode pool, RangeInt range, LightClassCounts counts, string name)
 				{
 					var classes = pool == LightTransformMode.Static ? staticClasses : dynamicClasses;
-					Assert.AreEqual(range.length, counts.Before(PointLightClassJob.ClassCount), name);
+					Assert.AreEqual(range.length, counts.Before(LightClasses.Count), name);
 
 					var indices = _culler.GetIndices(range);
 					for (var i = 0; i < indices.Length; i++)
@@ -316,9 +316,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 						while (i >= counts.Before(key + 1))
 							key++;
 
-						Assert.AreEqual(PointLightClassJob.Key(classes[(int)indices[i]], false), key,
+						Assert.AreEqual(LightClasses.Key(classes[(int)indices[i]], false), key,
 							$"{pool} {name}: light {indices[i]} at {i} of {indices.Length} ({counts}).");
-						seen[key / PointLightClassJob.ColorCount]++;
+						seen[key / LightClasses.FlagCount]++;
 						seenPerPool[(int)pool]++;
 					}
 				}
@@ -342,7 +342,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 					// A cut keeps each region's beginning (the first classes) and the static pool before the dynamic one.
 					Assert.Greater(_culler.Dropped, 0, "The maximum should cut some regions short.");
 					Assert.AreEqual(maxLights, _culler.Visible);
-					Assert.Greater(seen[ClipClassJob.NoBoxes], 0, "class 0");
+					Assert.Greater(seen[ClipClasses.NoBoxes], 0, "class 0");
 				}
 				else
 				{

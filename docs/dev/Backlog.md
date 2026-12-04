@@ -4,6 +4,22 @@ Known issues and ideas not scheduled for a release yet. Newest first.
 
 ## Issues
 
+### Per-device overrides of the render feature's enum settings (design idea, user, 2026-12-04)
+
+- **Why:** phones differ in what they are bound by, so the best setting differs per device. Measured with profiled spot
+  lights (`LookupTextures.md`, "Cutting the texture reads"): the trapezoid estimator costs +1% over unprofiled Accurate
+  on the Xiaomi 15C (Mali-G52, ALU bound) but +21% on the 11T (Mali-G77); a texture fetch is worth ~2 ALU units on the
+  11T, ~0.4 on the 15C. (Both phones still preferred texture reads over the ALU that replaced them.)
+- **Vision (user):** every enum setting of the feature gets an **Auto** value; Auto resolves at runtime from a
+  **device override list**, a ScriptableObject asset with entries (device filter -> values), falling back to the
+  feature's default. Relates to ShaderWorks' per-platform stripping design and device filter list
+  (`unity-shaderworks/docs/dev/PerPlatformStripping.md`: the list refines Auto only, custom wildcard matcher).
+- **Stripping:** a build keeps the union of the feature's values and every override whose device filter can match the
+  build's platform (not every variant): Automatic stripping stays possible, per platform.
+- **Not decided:** which settings get Auto first (candidates: spot light quality / profiled estimator, light buffer
+  scale and upsample, GPU buffer type already has Auto), where the list lives (feature field or project settings),
+  how runtime switching rebuilds passes.
+
 ### Measure what each optional module costs when unused (before any compile-time opt-out defines)
 
 - **Idea (user, 2026-12-04):** scripting defines that compile whole modules out for projects that never use them, e.g.

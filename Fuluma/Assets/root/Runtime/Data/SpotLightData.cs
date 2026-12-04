@@ -63,13 +63,23 @@ namespace Saesentsessis.Fuluma.Data
 		         + "(a full angle of 179.8).")]
 		public float OuterAngleDegrees;
 
+		/// <summary>
+		/// The light's profile: an index into the render feature's Spot Light Profiles, 1 for its first entry; 0 (the
+		/// default) uses the feature's own Scattering settings. A profiled light draws through the lookup table with the
+		/// profile's light model and, for a <c>SpotLightProfile</c>, its angular profile; an index past the list, or an empty
+		/// entry, draws with the Scattering settings.
+		/// </summary>
+		[Tooltip("Light profile: an index into the render feature's Spot Light Profiles, 1 for its first entry; 0 uses the feature's Scattering settings.")]
+		public ushort Profile;
+
 		public bool Equals(SpotLightData other)
 		{
 			return Color.Equals(other.Color)
 			       && Intensity.Equals(other.Intensity)
 			       && Range.Equals(other.Range)
 			       && InnerAngleDegrees.Equals(other.InnerAngleDegrees)
-			       && OuterAngleDegrees.Equals(other.OuterAngleDegrees);
+			       && OuterAngleDegrees.Equals(other.OuterAngleDegrees)
+			       && Profile == other.Profile;
 		}
 
 		public override bool Equals(object obj)
@@ -79,7 +89,7 @@ namespace Saesentsessis.Fuluma.Data
 
 		public override int GetHashCode()
 		{
-			return HashCode.Combine(Color, Intensity, Range, InnerAngleDegrees, OuterAngleDegrees);
+			return HashCode.Combine(Color, Intensity, Range, InnerAngleDegrees, OuterAngleDegrees, Profile);
 		}
 
 		public static bool operator ==(SpotLightData left, SpotLightData right)

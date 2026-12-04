@@ -3,25 +3,25 @@ using Unity.Mathematics;
 namespace Saesentsessis.Fuluma.Rendering.Culling
 {
 	/// <summary>
-	/// How many lights of one culling region fall in each point light class (<see cref="PointLightClassJob"/>), in the order
-	/// the region holds them: by <see cref="PointLightClassJob.Key"/> (clip class, then monochrome before colored).
+	/// How many lights of one culling region fall in each light class (<see cref="LightClassJob{TLight}"/>), in the order
+	/// the region holds them: by <see cref="LightClasses.Key"/> (clip class, then unflagged before flagged).
 	/// </summary>
-	internal unsafe struct PointLightClassCounts
+	internal unsafe struct LightClassCounts
 	{
-		private fixed int _counts[PointLightClassJob.ClassCount];
+		private fixed int _counts[LightClasses.Count];
 
 		public int this[int key]
 		{
 			readonly get
 			{
 				fixed (int* counts = _counts)
-					return (uint)key < PointLightClassJob.ClassCount ? counts[key] : 0;
+					return (uint)key < LightClasses.Count ? counts[key] : 0;
 			}
 			set
 			{
 				fixed (int* counts = _counts)
 				{
-					if ((uint)key < PointLightClassJob.ClassCount)
+					if ((uint)key < LightClasses.Count)
 						counts[key] = value;
 				}
 			}
@@ -30,9 +30,9 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		/// <summary>
 		/// Every light in class <paramref name="key"/>: a region nothing ordered.
 		/// </summary>
-		public static PointLightClassCounts AllIn(int key, int count)
+		public static LightClassCounts AllIn(int key, int count)
 		{
-			var result = default(PointLightClassCounts);
+			var result = default(LightClassCounts);
 			result[key] = count;
 			return result;
 		}
@@ -40,10 +40,10 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		/// <summary>
 		/// The counts within the region's first <paramref name="kept"/> lights (what culling kept), class by class.
 		/// </summary>
-		public readonly PointLightClassCounts Trimmed(int kept)
+		public readonly LightClassCounts Trimmed(int kept)
 		{
-			var result = default(PointLightClassCounts);
-			for (var key = 0; key < PointLightClassJob.ClassCount; key++)
+			var result = default(LightClassCounts);
+			for (var key = 0; key < LightClasses.Count; key++)
 			{
 				var count = math.min(this[key], kept);
 				result[key] = count;
@@ -68,7 +68,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		public override readonly string ToString()
 		{
 			var text = new System.Text.StringBuilder("(");
-			for (var key = 0; key < PointLightClassJob.ClassCount; key++)
+			for (var key = 0; key < LightClasses.Count; key++)
 				text.Append(key == 0 ? "" : ", ").Append(this[key]);
 
 			return text.Append(')').ToString();

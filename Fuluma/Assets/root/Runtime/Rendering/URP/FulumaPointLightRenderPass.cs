@@ -41,7 +41,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 	/// <c>Execute</c> (Unity 2022.3, and Compatibility Mode on 6.0-6.3). With constant buffers (OpenGL ES 3 and the like,
 	/// <see cref="GpuBufferType"/>) the culler gathers the visible lights' records and each draw binds a window of them, as
 	/// for spot lights. Clip boxes work as for spot lights: culling orders each draw range by clip class
-	/// (<see cref="ClipClassJob"/>) and each class draws with its own variant.
+	/// (<see cref="ClipClasses"/>) and each class draws with its own variant.
 	/// </para>
 	/// </remarks>
 #if UNITY_6000_5_OR_NEWER
@@ -93,16 +93,16 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private const string LargeConstantBuffersKeywordName = "_FULUMA_CONSTANT_BUFFERS_LARGE";
 
 		/// <summary>
-		/// Clip classes drawn with their own material (<see cref="ClipClassJob"/>): no boxes, one box, keep minus subtract,
+		/// Clip classes drawn with their own material (<see cref="ClipClasses"/>): no boxes, one box, keep minus subtract,
 		/// two keeps, two subtracts, general.
 		/// </summary>
-		private const int ClipClassCount = ClipClassJob.ClassCount;
+		private const int ClipClassCount = ClipClasses.Count;
 
 		/// <summary>
-		/// Materials per pool and resolution: one per point light class (<see cref="PointLightClassJob.Key"/>: clip class,
+		/// Materials per pool and resolution: one per point light class (<see cref="LightClasses.Key"/>: clip class,
 		/// then monochrome or colored).
 		/// </summary>
-		private const int MaterialSetSize = PointLightClassJob.ClassCount;
+		private const int MaterialSetSize = LightClasses.Count;
 
 		private static readonly int OutsideZTestId = Shader.PropertyToID("_FulumaOutsideZTest");
 		private static readonly int TransformsId = Shader.PropertyToID("_FulumaPointTransforms");
@@ -178,7 +178,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			for (var clipClass = 0; clipClass < data.ClipClassCount; clipClass++)
 			for (var color = 0; color < data.ColorCount; color++)
 			{
-				var key = PointLightClassJob.Key(clipClass, color == 1);
+				var key = LightClasses.Key(clipClass, color == 1);
 				var material = materials[key];
 
 				if (large)
@@ -199,7 +199,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// One class's lights of one region. A region lists its classes in order (<paramref name="classes"/>).
 		/// </summary>
 		private static void Draw<TCommands>(TCommands cmd, DrawPassData data, Material material, int key, int shaderPass,
-			int lod, RangeInt lights, PointLightClassCounts classes) where TCommands : struct, IDrawCommands
+			int lod, RangeInt lights, LightClassCounts classes) where TCommands : struct, IDrawCommands
 		{
 			if (lights.length == 0 || material == null)
 				return;
@@ -313,7 +313,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private LocalKeyword _accurateChordColumnsKeyword;
 
 		/// <summary>
-		/// The materials each pool draws with, by clip class (<see cref="ClipClassJob"/>). Each pool needs its own because
+		/// The materials each pool draws with, by clip class (<see cref="ClipClasses"/>). Each pool needs its own because
 		/// the pool's buffers are bound on the materials. The static entry without boxes is the holder itself
 		/// (<see cref="_material"/> / <see cref="_lowResolutionMaterial"/>); every other one is a copy, created on first use
 		/// and synced from its holder when that changed (<see cref="_holderVersion"/>).
@@ -1246,7 +1246,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				camera.nearClipPlane, _lodScreenSizes, _lodInflations, largeLightScreenSize, _nearFadeCullingDistance);
 
 			_culler.Schedule(_mirror.Store, cullingCamera, _mirror.PointLights.StaticCount, _mirror.PointLights.DynamicCount,
-				partitionByClipClass, _coloredProfiles.AsArray(), clipBoxes ? ClipClassJob.General : ClipClassJob.NoBoxes);
+				partitionByClipClass, _coloredProfiles.AsArray(), clipBoxes ? ClipClasses.General : ClipClasses.NoBoxes);
 			_culledKey = key;
 			_culledKeyValid = true;
 			_cullingFinished = false;
@@ -1349,7 +1349,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			for (var clipClass = 0; clipClass < classCount; clipClass++)
 			for (var color = 0; color < colorCount; color++)
 			{
-				var clipClassKey = PointLightClassJob.Key(clipClass, color == 1);
+				var clipClassKey = LightClasses.Key(clipClass, color == 1);
 				var material = MaterialFor(holder, materials, syncedVersions, clipClassKey, dynamic);
 				material.SetInteger(MsaaSampleCountId, msaaSamples);
 
@@ -1370,7 +1370,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// A pool's material for a class (<see cref="PointLightClassJob.Key"/>), created on first use and synced from the
+		/// A pool's material for a class (<see cref="LightClasses.Key"/>), created on first use and synced from the
 		/// holder when the holder changed since: the static set's monochrome material without boxes is the holder itself;
 		/// every other one copies the holder's properties and keywords and adds its clip class and color keywords.
 		/// </summary>
@@ -1379,7 +1379,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			if (key == 0 && dynamic == false)
 				return materials[0] = holder;
 
-			var clipClass = key / PointLightClassJob.ColorCount;
+			var clipClass = key / LightClasses.FlagCount;
 			var index = key;
 			var material = materials[index];
 			if (material != null && syncedVersions[index] == _holderVersion)
@@ -1389,12 +1389,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			syncedVersions[index] = _holderVersion;
 			material.CopyPropertiesFromMaterial(holder);
 			ApplyLookupTable(material);
-			material.SetKeyword(_clipBoxSingleKeyword, clipClass == ClipClassJob.OneBox);
-			material.SetKeyword(_clipBoxPairKeyword, clipClass == ClipClassJob.KeepMinusSubtract);
-			material.SetKeyword(_clipBoxUnionKeyword, clipClass == ClipClassJob.TwoKeeps);
-			material.SetKeyword(_clipBoxExcludeKeyword, clipClass == ClipClassJob.TwoSubtracts);
-			material.SetKeyword(_clipBoxesKeyword, clipClass == ClipClassJob.General);
-			material.SetKeyword(_twoColorGradientKeyword, key % PointLightClassJob.ColorCount == 1);
+			material.SetKeyword(_clipBoxSingleKeyword, clipClass == ClipClasses.OneBox);
+			material.SetKeyword(_clipBoxPairKeyword, clipClass == ClipClasses.KeepMinusSubtract);
+			material.SetKeyword(_clipBoxUnionKeyword, clipClass == ClipClasses.TwoKeeps);
+			material.SetKeyword(_clipBoxExcludeKeyword, clipClass == ClipClasses.TwoSubtracts);
+			material.SetKeyword(_clipBoxesKeyword, clipClass == ClipClasses.General);
+			material.SetKeyword(_twoColorGradientKeyword, key % LightClasses.FlagCount == 1);
 			return material;
 		}
 
@@ -1722,7 +1722,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// Colored draws while some profile of this pass draws with its two-color gradient (2: monochrome and colored), else
 		/// 1 (the gradient table is shared: other features' colored profiles don't count).
 		/// </summary>
-		private int ColorCount => _drawsGradients ? PointLightClassJob.ColorCount : 1;
+		private int ColorCount => _drawsGradients ? LightClasses.FlagCount : 1;
 
 		/// <summary>
 		/// The per-profile colors and gradient slices (<see cref="_profileColors"/>), written when they changed: as many
@@ -1859,7 +1859,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			public int LodCount;
 
 			/// <summary>
-			/// Each pool's materials by class (<see cref="PointLightClassJob.Key"/>; bound per camera,
+			/// Each pool's materials by class (<see cref="LightClasses.Key"/>; bound per camera,
 			/// <see cref="BindMaterials"/>), and the clip classes (1: without boxes) and colors (1: monochrome only) drawn.
 			/// </summary>
 			public Material[] StaticMaterials;

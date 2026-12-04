@@ -21,7 +21,7 @@ namespace Saesentsessis.Fuluma.Editor.Lookup
 	/// for a two-color gradient the core and edge colors and the Blend curve (a Raw Table profile also takes its gradient
 	/// table, with the same warnings, and draws uncolored without one).
 	/// </summary>
-	[CustomEditor(typeof(LightProfile)), CanEditMultipleObjects]
+	[CustomEditor(typeof(LightProfile), editorForChildClasses: true), CanEditMultipleObjects]
 	internal sealed class LightProfileEditor : UnityEditor.Editor
 	{
 		private const string MissingTableMessage =
@@ -46,6 +46,11 @@ namespace Saesentsessis.Fuluma.Editor.Lookup
 		private const string SrgbMessage =
 			"sRGB texture: its values are converted from sRGB when read, which distorts the table. Turn sRGB (Color Texture) off in its import settings.";
 
+		private const string SpotGradientMessage =
+			"Spot lights draw this profile's colors as a single color for now (two-color gradients are point lights only).";
+
+		private static readonly GUIContent AngularHeader = new("Spot Lights");
+
 		private SerializedProperty _source;
 		private SerializedProperty _anisotropy;
 		private SerializedProperty _radialProfile;
@@ -55,6 +60,11 @@ namespace Saesentsessis.Fuluma.Editor.Lookup
 		private SerializedProperty _edgeColor;
 		private SerializedProperty _colorBlend;
 		private SerializedProperty _rawGradientTable;
+
+		/// <summary>
+		/// A <see cref="SpotLightProfile"/>'s angular profile; null for a plain light profile.
+		/// </summary>
+		private SerializedProperty _angularProfile;
 
 		private void OnEnable()
 		{
@@ -67,6 +77,7 @@ namespace Saesentsessis.Fuluma.Editor.Lookup
 			_edgeColor = serializedObject.FindProperty("edgeColor");
 			_colorBlend = serializedObject.FindProperty("colorBlend");
 			_rawGradientTable = serializedObject.FindProperty("rawGradientTable");
+			_angularProfile = serializedObject.FindProperty("angularProfile");
 		}
 
 		public override void OnInspectorGUI()
@@ -100,7 +111,24 @@ namespace Saesentsessis.Fuluma.Editor.Lookup
 			}
 
 			DrawColor();
+			DrawAngular();
 			serializedObject.ApplyModifiedProperties();
+		}
+
+		/// <summary>
+		/// A <see cref="SpotLightProfile"/>'s section: the angular profile (and a note on gradients, which spot lights don't
+		/// draw yet).
+		/// </summary>
+		private void DrawAngular()
+		{
+			if (_angularProfile == null)
+				return;
+
+			EditorGUILayout.Space();
+			EditorGUILayout.LabelField(AngularHeader, EditorStyles.boldLabel);
+			EditorGUILayout.PropertyField(_angularProfile);
+			if (_colorMode.hasMultipleDifferentValues == false && (LightProfileColorMode)_colorMode.enumValueIndex == LightProfileColorMode.TwoColorGradient)
+				EditorGUILayout.HelpBox(SpotGradientMessage, MessageType.Info);
 		}
 
 		/// <summary>

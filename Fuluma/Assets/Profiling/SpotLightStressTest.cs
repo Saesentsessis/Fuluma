@@ -320,6 +320,15 @@ namespace Saesentsessis.Fuluma.Tests
 		/// </summary>
 		public const string PointLutAccuracyArgument = "-fulumaPointLutAccuracy";
 
+		/// <summary>
+		/// Player command-line switch followed by a mode: the spot lights' profiles (Model source at the feature's
+		/// anisotropy). none: unprofiled (profile 0); default: every light profiled with a plain light profile (the default
+		/// penumbra); curve: every light profiled with a Spot Light Profile whose angular profile is linear. Profiled lights
+		/// draw through the lookup table at every LOD: Accurate LODs with the table penumbra, Fast LODs with one table
+		/// difference times the profile's mean (<see cref="FastFromLodArgument"/> picks which).
+		/// </summary>
+		public const string SpotProfilesArgument = "-fulumaSpotProfiles";
+
 		private SpotLightProxyArrayDescriptor _qualityDescriptor;
 		private SpotLightProxyArrayDescriptor _descriptorBeforeQuality;
 		private PointLightProxyArrayDescriptor _pointQualityDescriptor;
@@ -333,6 +342,13 @@ namespace Saesentsessis.Fuluma.Tests
 		private LightProfile[] _stressProfiles;
 		private LightProfile[] _profilesBeforeStress;
 		private string _pointProfileMode = "none";
+
+		/// <summary>
+		/// <see cref="SpotProfilesArgument"/>: the profile created for it, the list it replaced, and the index lights take.
+		/// </summary>
+		private LightProfile _spotStressProfile;
+		private LightProfile[] _spotProfilesBeforeStress;
+		private ushort _spotProfile;
 
 		private void Start()
 		{
@@ -492,6 +508,40 @@ namespace Saesentsessis.Fuluma.Tests
 				UseFastFromLod(fastFromLod);
 
 			ApplyPointLightArguments(arguments);
+
+			if (TryGetArgumentValue(arguments, SpotProfilesArgument, out var spotProfilesText))
+				UseSpotProfiles(spotProfilesText.ToLowerInvariant());
+		}
+
+		/// <summary>
+		/// <see cref="SpotProfilesArgument"/>: one profile in the feature's Spot Light Profiles, taken by every spawned
+		/// spot light.
+		/// </summary>
+		private void UseSpotProfiles(string mode)
+		{
+			if (mode != "default" && mode != "curve")
+				return;
+
+			LightProfile profile;
+			if (mode == "curve")
+			{
+				var spot = ScriptableObject.CreateInstance<SpotLightProfile>();
+				spot.AngularProfile = AnimationCurve.Linear(0f, 1f, 1f, 0f);
+				profile = spot;
+			}
+			else
+			{
+				profile = ScriptableObject.CreateInstance<LightProfile>();
+			}
+
+			profile.hideFlags = HideFlags.DontSave;
+			profile.Source = LightProfileSource.Model;
+			profile.Anisotropy = _feature.ScatteringPhase == ScatteringPhase.HenyeyGreenstein ? _feature.ScatteringAnisotropy : 0f;
+			_spotStressProfile = profile;
+			_spotProfilesBeforeStress = _feature.SpotLightProfiles;
+			_feature.SpotLightProfiles = new[] { profile };
+			_spotProfile = 1;
+			UnityEngine.Debug.Log($"[FulumaStats] spot light profiles: {mode}");
 		}
 
 		private void ApplyPointLightArguments(string[] arguments)
@@ -639,6 +689,15 @@ namespace Saesentsessis.Fuluma.Tests
 					_feature.PointLightDescriptor = _pointDescriptorBeforeQuality;
 
 				Destroy(_pointQualityDescriptor);
+			}
+
+			if (_spotStressProfile != null)
+			{
+				if (_feature != null)
+					_feature.SpotLightProfiles = _spotProfilesBeforeStress;
+
+				Destroy(_spotStressProfile);
+				_spotStressProfile = null;
 			}
 
 			if (_stressProfiles != null)
@@ -854,6 +913,7 @@ namespace Saesentsessis.Fuluma.Tests
 			light.Range = random.NextFloat(radiusRange.x, radiusRange.y);
 			light.OuterAngleDegrees = random.NextFloat(outerAngleRange.x, outerAngleRange.y);
 			light.InnerAngleDegrees = light.OuterAngleDegrees * 0.6f;
+			light.Profile = _spotProfile;
 			return light;
 		}
 

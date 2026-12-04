@@ -20,11 +20,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 	internal partial class FulumaSpotLightRenderPass
 	{
 		/// <summary>
-		/// The shared chord table imported into the camera's graph while the inner cone draws from it with a GPU bake
-		/// (<see cref="LookupTableRegistry.Import"/>), else null: the draws declare it read, so the graph orders them after
-		/// its bake.
+		/// The shared chord table imported into the camera's graph while lights draw from it (the inner cone, profiled
+		/// lights) with a GPU bake (<see cref="LookupTableRegistry.Import"/>), else null: the draws declare it read, so the
+		/// graph orders them after its bake.
 		/// </summary>
-		private TextureHandle _innerTableTexture;
+		private TextureHandle _chordTableTexture;
 
 		private static void ExecutePass(RasterPassData data, RasterGraphContext context)
 		{
@@ -107,8 +107,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			}
 
 			builder.AllowGlobalStateModification(false);
-			if (_innerTableTexture.IsValid())
-				builder.UseTexture(_innerTableTexture);
+			if (_chordTableTexture.IsValid())
+				builder.UseTexture(_chordTableTexture);
 
 			FillPassData(data, lowResolution: true, frameData.Get<UniversalCameraData>().camera,
 				SplitsLargeLights ? DrawSet.Large : DrawSet.All);
@@ -119,7 +119,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private bool TryPrepareCamera(RenderGraph renderGraph, ContextContainer frameData, UniversalResourceData resources,
 			UniversalCameraData cameraData)
 		{
-			_innerTableTexture = TextureHandle.nullHandle;
+			_chordTableTexture = TextureHandle.nullHandle;
 			if (TryBeginPreparingCamera(out var culledCamera) == false)
 				return false;
 
@@ -139,8 +139,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				cameraData.GetProjectionMatrix(), cameraData.worldSpaceCameraPos);
 
 			// Once per table and camera, whichever consumer asks first (the point pass may too).
-			if (_innerTableDrawing)
-				_innerTableTexture = LookupTableRegistry.Import(renderGraph, frameData, _innerTable);
+			if (_innerTableDrawing || _profilesDrawing)
+				_chordTableTexture = LookupTableRegistry.Import(renderGraph, frameData, _chordTable);
 
 			return true;
 		}
@@ -154,8 +154,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			builder.SetRenderAttachment(resources.activeColorTexture, 0);
 			BindSceneDepth(builder, resources);
 			builder.AllowGlobalStateModification(false);
-			if (_innerTableTexture.IsValid())
-				builder.UseTexture(_innerTableTexture);
+			if (_chordTableTexture.IsValid())
+				builder.UseTexture(_chordTableTexture);
 
 			FillPassData(data, lowResolution: false, camera, drawSet);
 			data.LowResDepth = TextureHandle.nullHandle;

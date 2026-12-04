@@ -269,14 +269,50 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.Greater(scale, 0f, "The angle scale isn't positive.");
 			Assert.LessOrEqual(scale, 10000f, "The angle scale is above its cap.");
 
-			// The plain formula, with the clamps the summary names; a 16-bit float keeps 11 significant bits.
+			// The plain formula, with the clamps the summary names; 1 - cos is a half (11 significant bits, rounded toward
+			// zero), the scale too.
 			var outer = math.clamp(outerDegrees * 0.5f, 0f, SpotLightData.MaxOuterHalfAngleDegrees);
 			var inner = math.clamp(innerDegrees * 0.5f, 0f, outer);
-			var expectedCos = math.cos(math.radians(outer));
-			var expectedScale = 1f / math.max(1e-4f, math.cos(math.radians(inner)) - expectedCos);
+			var expectedOneMinusCos = 1.0 - math.cos(math.radians((double)outer));
+			var oneMinusCos = (double)(float)packed.OneMinusCosOuter;
 
-			Assert.AreEqual(expectedCos, packed.CosOuter, 1e-6f, "The outer cosine.");
-			Assert.AreEqual(expectedScale, scale, expectedScale * 1e-3f, "The angle scale.");
+			// Built from the decoded outer value, so the inner cone the shader rebuilds is the data's.
+			var expectedScale = 1f / math.max(1e-4f, (float)(oneMinusCos - (1.0 - math.cos(math.radians((double)inner)))));
+
+			Assert.LessOrEqual(oneMinusCos, expectedOneMinusCos + 1e-9, "1 - cos(outer) rounds toward zero: never a wider cone.");
+			Assert.AreEqual(expectedOneMinusCos, oneMinusCos, expectedOneMinusCos * 1e-3 + 1e-7, "1 - cos(outer).");
+			Assert.AreEqual(expectedScale, scale, expectedScale * 2e-3f, "The angle scale.");
+		}
+
+		/// <summary>
+		/// 1 - cos(outer) in a half keeps every cone's angles: the outer half-angle decodes within 0.02 degrees (and never
+		/// wider), narrow cones within 0.001 degrees (a half cosine would turn a 1 degree half-angle into 0), and the inner
+		/// cone the shader rebuilds from the angle scale lands on the data's within the scale's own half precision.
+		/// </summary>
+		[TestCase(1f, 2f)]
+		[TestCase(3f, 4f)]
+		[TestCase(6f, 10f)]
+		[TestCase(20f, 30f)]
+		[TestCase(60f, 90f)]
+		[TestCase(100f, 120f)]
+		[TestCase(150f, 170f)]
+		[TestCase(176f, 179.8f)]
+		public void Pack_SpotLight_KeepsTheConeAngles(float innerDegrees, float outerDegrees)
+		{
+			var data = SpotLightData.Default;
+			data.InnerAngleDegrees = innerDegrees;
+			data.OuterAngleDegrees = outerDegrees;
+			PackingKernels.PackSpotLight(data, out var packed);
+
+			var outer = outerDegrees * 0.5;
+			var decodedOuter = math.degrees(math.acos((double)packed.CosOuter));
+			Assert.LessOrEqual(decodedOuter, outer + 1e-6, "Never wider.");
+			Assert.AreEqual(outer, decodedOuter, outer < 5.0 ? 1e-3 : 0.02, "The outer half-angle.");
+
+			var cosInner = packed.CosOuter + 1.0 / (float)packed.AngleScale;
+			var decodedInner = math.degrees(math.acos(math.min(cosInner, 1.0)));
+			var inner = innerDegrees * 0.5;
+			Assert.AreEqual(inner, decodedInner, math.max(0.01, (outer - inner) * 2e-3), "The inner half-angle.");
 		}
 
 		/// <summary>
@@ -435,7 +471,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			}
 
 			Layout<PackedTransformData>(16, ("Position", 0), ("PackedDirection", 12));
-			Layout<PackedSpotLightData>(16, ("PackedColor", 0), ("Range", 4), ("CosOuter", 8), ("AngleScale", 12), ("Intensity", 14));
+			Layout<PackedSpotLightData>(16, ("PackedColor", 0), ("Range", 4), ("OneMinusCosOuter", 8), ("Profile", 10), ("AngleScale", 12), ("Intensity", 14));
 			Layout<PackedPointTransformData>(16, ("Position", 0), ("Range", 12));
 			Layout<PackedPointLightData>(16, ("PackedColor", 0), ("Intensity", 4), ("Profile", 6), ("Spare0", 8), ("Spare1", 12));
 			Layout<PackedClipBoxData>(48, ("Row0", 0), ("Row1", 16), ("Row2", 32));
