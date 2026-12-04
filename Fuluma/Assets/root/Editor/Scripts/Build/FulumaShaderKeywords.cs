@@ -49,8 +49,6 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			KeywordValue.Of("_FULUMA_CONSTANT_BUFFERS_LARGE", "Constant buffers (64 KB windows)")
 		});
 
-		public static readonly KeywordGroup NearPlaneFade = OnOff("nearPlaneFade", "Near Plane Fade", "_FULUMA_NEAR_FADE");
-
 		public static readonly KeywordGroup ClipClass = new("clipClass", "Clip Boxes", new[]
 		{
 			KeywordValue.None("No clip boxes"),
@@ -120,14 +118,19 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			KeywordValue.Of("_FULUMA_SPOT_INNER_TABLE", "Inner Cone")
 		});
 
+		public const int SpotProfileNone = 0;
+		public const int SpotProfileMonochrome = 1;
+		public const int SpotProfileTwoColor = 2;
+
 		/// <summary>
 		/// Profiled spot lights (<c>SpotLightData.Profile</c> naming one of <c>FulumaRenderFeature.SpotLightProfiles</c>),
-		/// drawn through the lookup table.
+		/// drawn through the lookup table, and those whose profile has a two-color gradient.
 		/// </summary>
 		public static readonly KeywordGroup SpotLightProfile = new("spotLightProfile", "Spot Light Profile", new[]
 		{
 			KeywordValue.None("Unprofiled"),
-			KeywordValue.Of("_FULUMA_SPOT_PROFILE", "Profiled")
+			KeywordValue.Of("_FULUMA_SPOT_PROFILE", "Profiled"),
+			KeywordValue.Of("_FULUMA_SPOT_PROFILE_2COLOR", "Profiled Two-Color")
 		});
 
 		public static readonly KeywordGroup Upsample = new("upsample", "Light Buffer Upsample", new[]
@@ -147,14 +150,14 @@ namespace Saesentsessis.Fuluma.Editor.Build
 
 		public static readonly ShaderKeywordSchema SpotLight = new("spotLight", SpotLightShaderName, "Spot Light Shader", new[]
 		{
-			DepthSource, NearPlaneFade, ClipClass, WideConePrecision, ScatteringPhase, DistanceFalloff, LampGlare, GpuBufferType,
+			DepthSource, ClipClass, WideConePrecision, ScatteringPhase, DistanceFalloff, LampGlare, GpuBufferType,
 			SpotLightQuality, SpotLightLookupTable, SpotLightProfile
 		});
 
 		public static readonly ShaderKeywordSchema PointLight = new("pointLight", PointLightShaderName, "Point Light Shader", new[]
 		{
 			// No phase or quality: every point light draws through the chord table, which holds the phase.
-			DepthSource, NearPlaneFade, ClipClass, DistanceFalloff, LampGlare, GpuBufferType, PointLightProfileColor,
+			DepthSource, ClipClass, DistanceFalloff, LampGlare, GpuBufferType, PointLightProfileColor,
 			PointLightLookupAccuracy
 		});
 

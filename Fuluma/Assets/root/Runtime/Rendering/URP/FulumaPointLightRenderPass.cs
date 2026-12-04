@@ -78,8 +78,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private const string DepthInputMsaaKeywordName = "_FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA";
 		private const string DepthLowResKeywordName = "_DEPTH_LOW_RES";
 		private const string DepthNoneKeywordName = "_DEPTH_NONE";
-		private const string NearFadeKeywordName = "_FULUMA_NEAR_FADE";
 		private const string FalloffUnityKeywordName = "_FULUMA_FALLOFF_UNITY";
+
 		private const string PointLampKeywordName = "_FULUMA_POINT_LAMP";
 		private const string ClipBoxesKeywordName = "_FULUMA_CLIP_BOXES";
 		private const string ClipBoxSingleKeywordName = "_FULUMA_CLIP_BOX_SINGLE";
@@ -104,12 +104,17 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		private const int MaterialSetSize = LightClasses.Count;
 
+		/// <summary>
+		/// <c>_FulumaNearFadeScale</c> with the near-plane fade off: any eye depth past the near plane gives full glow.
+		/// </summary>
+		private const float NoNearFadeScale = 1e30f;
+
 		private static readonly int OutsideZTestId = Shader.PropertyToID("_FulumaOutsideZTest");
 		private static readonly int TransformsId = Shader.PropertyToID("_FulumaPointTransforms");
 		private static readonly int LightsId = Shader.PropertyToID("_FulumaPointLights");
 		private static readonly int MsaaSampleCountId = Shader.PropertyToID("_FulumaMsaaSampleCount");
 		private static readonly int IntensityId = Shader.PropertyToID("_Intensity");
-		private static readonly int NearFadeDistanceId = Shader.PropertyToID("_FulumaNearFadeDistance");
+		private static readonly int NearFadeScaleId = Shader.PropertyToID("_FulumaNearFadeScale");
 		private static readonly int ChordTableId = Shader.PropertyToID("_FulumaPointChordTable");
 		private static readonly int ChordScaleId = Shader.PropertyToID("_FulumaPointChordScale");
 		private static readonly int ProfileSlicesId = Shader.PropertyToID("_FulumaPointProfileSlices");
@@ -301,7 +306,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private LocalKeyword _depthInputMsaaKeyword;
 		private LocalKeyword _depthLowResKeyword;
 		private LocalKeyword _depthNoneKeyword;
-		private LocalKeyword _nearFadeKeyword;
 		private LocalKeyword _falloffUnityKeyword;
 		private LocalKeyword _pointLampKeyword;
 		private LocalKeyword _clipBoxesKeyword;
@@ -1183,7 +1187,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_depthInputMsaaKeyword = new LocalKeyword(shader, DepthInputMsaaKeywordName);
 			_depthLowResKeyword = new LocalKeyword(shader, DepthLowResKeywordName);
 			_depthNoneKeyword = new LocalKeyword(shader, DepthNoneKeywordName);
-			_nearFadeKeyword = new LocalKeyword(shader, NearFadeKeywordName);
 			_falloffUnityKeyword = new LocalKeyword(shader, FalloffUnityKeywordName);
 			_pointLampKeyword = new LocalKeyword(shader, PointLampKeywordName);
 			_clipBoxesKeyword = new LocalKeyword(shader, ClipBoxesKeywordName);
@@ -1490,8 +1493,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			if (material == null)
 				return;
 
-			material.SetKeyword(_nearFadeKeyword, enabled);
-			material.SetFloat(NearFadeDistanceId, distance);
+			material.SetFloat(NearFadeScaleId, enabled ? 1f / distance : NoNearFadeScale);
 		}
 
 		/// <summary>
@@ -1722,7 +1724,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// Colored draws while some profile of this pass draws with its two-color gradient (2: monochrome and colored), else
 		/// 1 (the gradient table is shared: other features' colored profiles don't count).
 		/// </summary>
-		private int ColorCount => _drawsGradients ? LightClasses.FlagCount : 1;
+		private int ColorCount => _drawsGradients ? 2 : 1;
 
 		/// <summary>
 		/// The per-profile colors and gradient slices (<see cref="_profileColors"/>), written when they changed: as many

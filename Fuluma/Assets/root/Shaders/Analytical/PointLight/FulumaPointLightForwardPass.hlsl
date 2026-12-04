@@ -176,13 +176,13 @@ void FulumaGetPointViewRay(Varyings input, float inverseViewLength, out float3 r
     }
 }
 
-// The near-plane fade (_FULUMA_NEAR_FADE, inside pass only), as for spot lights: 0 where the near plane cuts the proxy,
-// 1 from the fade distance on.
+// The near-plane fade (inside pass only), as for spot lights (FulumaNearFade): 0 where the near plane cuts the proxy, 1
+// from the fade distance on; no keyword, scale 1e30 with the fade off.
 float FulumaPointNearFade(Varyings input)
 {
-#if defined(_FULUMA_NEAR_FADE)
+#if defined(FULUMA_INSIDE_PASS)
     float proxyDepth = dot(input.viewVectorWS, GetViewForwardDir());
-    return saturate((proxyDepth - _ProjectionParams.y) / _FulumaNearFadeDistance);
+    return saturate(max(proxyDepth - _ProjectionParams.y, 1.0e-6) * _FulumaNearFadeScale);
 #else
     return 1.0;
 #endif

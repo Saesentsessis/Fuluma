@@ -34,7 +34,7 @@ struct FulumaPackedPointLightData
 // The scalars share the first 16 B register, then the float4: 32 B (a scalar after it would take a register of its own).
 CBUFFER_START(UnityPerMaterial)
     float _Intensity;
-    float _FulumaNearFadeDistance;  // _FULUMA_NEAR_FADE: eye-depth distance past the near plane over which the glow fades in
+    float _FulumaNearFadeScale;     // inside pass: 1 / the eye-depth distance past the near plane over which the glow fades in (1e30: no fade)
     float _FulumaClipPieceLimit;    // _FULUMA_CLIP_BOXES: most pieces of a ray integrated (3 to 5), the rest merge
     float _FulumaPointProfileCount; // entries of the profile-to-slice remap (profile indices a light may hold)
     float4 _FulumaPointChordScale;  // the chord table's addressing, see PointLightChordTable.ShaderScale

@@ -44,6 +44,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			// For the table this camera draws.
 			SwitchToSettledChordTable();
 			_chordTable?.BakeOnGpu(cmd);
+			_gradientTable?.BakeOnGpu(cmd);
 		}
 
 		/// <summary>

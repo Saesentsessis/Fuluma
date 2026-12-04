@@ -45,7 +45,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				foreach (var bufferType in new[] { "_FULUMA_STRUCTURED_BUFFERS", "_FULUMA_CONSTANT_BUFFERS", "_FULUMA_CONSTANT_BUFFERS_LARGE" })
 				{
 					keywordSets.Add(new[] { bufferType });
-					keywordSets.Add(new[] { bufferType, "_FULUMA_NEAR_FADE", "_FULUMA_FALLOFF_UNITY", "_FULUMA_POINT_LAMP" });
+					keywordSets.Add(new[] { bufferType, "_FULUMA_FALLOFF_UNITY", "_FULUMA_POINT_LAMP" });
 				}
 
 				// Every clip class with every light model.
@@ -53,7 +53,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				foreach (var unityFalloff in new[] { false, true })
 				foreach (var pointLamp in new[] { false, true })
 				{
-					var keywords = new List<string> { "_FULUMA_NEAR_FADE" };
+					var keywords = new List<string>();
 					if (clip != null) keywords.Add(clip);
 					if (unityFalloff) keywords.Add("_FULUMA_FALLOFF_UNITY");
 					if (pointLamp) keywords.Add("_FULUMA_POINT_LAMP");

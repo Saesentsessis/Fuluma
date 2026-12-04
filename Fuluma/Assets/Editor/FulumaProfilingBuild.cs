@@ -115,7 +115,7 @@ public static class FulumaProfilingBuild
 		("depthSource", new[] { 0, 1 }), ("nearPlaneFade", new[] { 1 }), ("clipClass", new[] { 0 }),
 		("wideConePrecision", new[] { 0 }), ("scatteringPhase", new[] { 0, 1 }), ("distanceFalloff", new[] { 0 }),
 		("lampGlare", new[] { 0 }), ("gpuBufferType", new[] { 0 }), ("spotLightQuality", new[] { 0, 1 }),
-		("spotLightLookupTable", new[] { 1 }), ("spotLightProfile", new[] { 0, 1 })
+		("spotLightLookupTable", new[] { 1 }), ("spotLightProfile", new[] { 0, 1, 2 })
 	};
 
 	// What fasttable_matrix.sh draws: spot lights only (the point shader is never drawn: one variant), Fast with and

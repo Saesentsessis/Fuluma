@@ -61,7 +61,9 @@ one table difference over the whole ray times a mean of the angular profile alon
   `_FULUMA_SPOT_PROFILE`); unprofiled lights draw as without profiles. Per pixel up to six table and nine angular profile
   fetches (fewer on rays that miss the inner cone). Measured on two Mali phones with every light profiled: 5-25% more GPU
   time than unprofiled Accurate. Each profiled light's profile takes a lookup table slice, as for point lights.
-- **Color:** Two-Color Gradient draws monochrome on spot lights for now.
+- **Color:** a Two-Color Gradient colors profiled spot lights as it does point lights: their own variant (keyword
+  `_FULUMA_SPOT_PROFILE_2COLOR`), the gradient table read at every chord table read (twice the table reads), the same
+  accuracy per channel.
 - A curve edited in place (not through `AngularProfile`'s setter) needs `MarkChanged()` to rebake.
 
 > [!NOTE]
@@ -91,8 +93,9 @@ one table difference over the whole ray times a mean of the angular profile alon
 
 > [!NOTE]
 > Player builds with Automatic stripping keep the colored variants only when one of the render feature's **Point Light
-> Profiles** is set to Two-Color Gradient. Profiles colored only at runtime need Custom stripping that keeps the
-> **Point Light Profile Color** group.
+> Profiles** (or **Spot Light Profiles**) is set to Two-Color Gradient. Profiles colored only at runtime need Custom
+> stripping that keeps the **Point Light Profile Color** group (for spot lights: the **Spot Light Profile** group's
+> Profiled Two-Color value).
 
 ## Raw table format
 

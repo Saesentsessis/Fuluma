@@ -9,7 +9,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 	/// </summary>
 	/// <remarks>
 	/// A plain <see cref="LightProfile"/> in the Spot Light Profiles draws with the default penumbra (the angular profile
-	/// <c>(1 - x)^2</c>). Two-color gradients draw monochrome on spot lights for now.
+	/// <c>(1 - x)^2</c>). A two-color gradient colors spot lights as it does point lights.
 	/// </remarks>
 	[CreateAssetMenu(fileName = "New Spot Light Profile", menuName = "Saesentsessis/Fuluma/Spot Light Profile")]
 	public class SpotLightProfile : LightProfile

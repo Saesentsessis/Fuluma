@@ -115,14 +115,15 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private const string ClipBoxPairKeywordName = "_FULUMA_CLIP_BOX_PAIR";
 		private const string ClipBoxUnionKeywordName = "_FULUMA_CLIP_BOX_UNION";
 		private const string ClipBoxExcludeKeywordName = "_FULUMA_CLIP_BOX_EXCLUDE";
-		private const string NearFadeKeywordName = "_FULUMA_NEAR_FADE";
 		private const string WideConesKeywordName = "_FULUMA_WIDE_CONES";
+
 		private const string PhaseHenyeyGreensteinKeywordName = "_FULUMA_PHASE_HG";
 		private const string FalloffUnityKeywordName = "_FULUMA_FALLOFF_UNITY";
 		private const string PointLampKeywordName = "_FULUMA_POINT_LAMP";
 		private const string OneSampleKeywordName = "_FULUMA_ONE_SAMPLE";
 		private const string InnerTableKeywordName = "_FULUMA_SPOT_INNER_TABLE";
 		private const string ProfileKeywordName = "_FULUMA_SPOT_PROFILE";
+		private const string ProfileTwoColorKeywordName = "_FULUMA_SPOT_PROFILE_2COLOR";
 
 		/// <summary>
 		/// Clip classes drawn with their own material (<see cref="ClipClasses"/>): no boxes, one box, keep minus
@@ -141,6 +142,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		private const int MaterialSetSize = QualityCount * LightClasses.Count;
 
+		/// <summary>
+		/// <c>_FulumaNearFadeScale</c> with the near-plane fade off: any eye depth past the near plane gives full glow.
+		/// </summary>
+		private const float NoNearFadeScale = 1e30f;
+
 		private static readonly int ClipBoxesId = Shader.PropertyToID("_FulumaClipBoxes");
 		private static readonly int ClipBoxReferencesId = Shader.PropertyToID("_FulumaSpotClipBoxReferences");
 		private static readonly int ClipPieceLimitId = Shader.PropertyToID("_FulumaClipPieceLimit");
@@ -150,7 +156,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private static readonly int LightsId = Shader.PropertyToID("_FulumaSpotLights");
 		private static readonly int MsaaSampleCountId = Shader.PropertyToID("_FulumaMsaaSampleCount");
 		private static readonly int IntensityId = Shader.PropertyToID("_Intensity");
-		private static readonly int NearFadeDistanceId = Shader.PropertyToID("_FulumaNearFadeDistance");
+		private static readonly int NearFadeScaleId = Shader.PropertyToID("_FulumaNearFadeScale");
 		private static readonly int PhaseId = Shader.PropertyToID("_FulumaPhase");
 		private static readonly int ChordTableId = Shader.PropertyToID("_FulumaSpotChordTable");
 		private static readonly int ChordScaleId = Shader.PropertyToID("_FulumaSpotChordScale");
@@ -158,6 +164,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private static readonly int ProfileSlicesId = Shader.PropertyToID("_FulumaSpotProfileSlices");
 		private static readonly int ProfileDataId = Shader.PropertyToID("_FulumaSpotProfileData");
 		private static readonly int AngularTableId = Shader.PropertyToID("_FulumaSpotAngularTable");
+		private static readonly int GradientTableId = Shader.PropertyToID("_FulumaSpotGradientTable");
 		private static readonly int ProfileParamsId = Shader.PropertyToID("_FulumaSpotProfileParams");
 		private static readonly int ProxyShapeId = Shader.PropertyToID("_FulumaSpotProxyShape");
 		private static readonly int VisibleLightsId = Shader.PropertyToID("_FulumaVisibleSpotLights");
@@ -299,7 +306,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			// they are skipped, culling having put them in classes of their own).
 			var materials = pool == LightTransformMode.Static ? data.StaticMaterials : data.DynamicMaterials;
 			var classCount = data.ClipClasses ? ClipClassCount : 1;
-			var flagCount = data.ProfilesDrawing && culler.PartitionedByProfile ? LightClasses.FlagCount : 1;
+			var flagCount = data.ProfilesDrawing && culler.PartitionedByProfile ? data.ProfileFlagCount : 1;
 			for (var quality = 0; quality < QualityCount; quality++)
 			{
 				if ((data.QualityMask & (1 << quality)) == 0)
@@ -308,7 +315,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				for (var clipClass = 0; clipClass < classCount; clipClass++)
 				for (var flag = 0; flag < flagCount; flag++)
 				{
-					var key = LightClasses.Key(clipClass, flag == 1);
+					var key = LightClasses.Key(clipClass, flag);
 					var material = materials[MaterialIndex((LightQuality)quality, key)];
 
 					if (large && (int)lodQualities[0] == quality)
@@ -484,7 +491,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// Whether the clip box variant and buffers are used for the camera being recorded.
 		/// </summary>
 		private bool _clipBoxesActive;
-		private LocalKeyword _nearFadeKeyword;
 
 		/// <summary>
 		/// The near-plane fade distance while the fade is on, else 0: culling moves lights to the inside pass (the one that
@@ -498,6 +504,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private LocalKeyword _oneSampleKeyword;
 		private LocalKeyword _innerTableKeyword;
 		private LocalKeyword _profileKeyword;
+		private LocalKeyword _profileTwoColorKeyword;
 
 		/// <summary>
 		/// The shared chord table (<see cref="LookupTableRegistry"/>), held for the feature's Lookup Table settings while
@@ -588,6 +595,22 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// P, G its mean for Fast candidate A; written with <see cref="_profileData"/>.
 		/// </summary>
 		private Texture2D _angularTable;
+
+		/// <summary>
+		/// The shared gradient table (<see cref="LookupTableKind.PointGradient"/>: the chord integral with a two-color
+		/// profile's Blend weight inside it), held with <see cref="_chordTable"/> (same rows and columns, so its slices are
+		/// the point lights' too); slices only for colored profiles some light uses. <see cref="_nextGradientTable"/> follows
+		/// <see cref="_nextChordTable"/>.
+		/// </summary>
+		private LookupTable _gradientTable;
+		private LookupTable _nextGradientTable;
+
+		/// <summary>
+		/// Whether some set profile draws with a two-color gradient (the third material class is bound and drawn), and the
+		/// gradient table layout the profile rows were written for.
+		/// </summary>
+		private bool _drawsGradients;
+		private int _gradientLayout = -1;
 
 		/// <summary>
 		/// Whether profiled lights draw (some profile is set and the table has a texture), as of the prepared camera.
@@ -846,6 +869,18 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_staticMaterials[MaterialIndex(quality, LightClasses.Key(clipClass, profiled))];
 
 		/// <summary>
+		/// <see cref="StaticMaterial(LightQuality, int, bool)"/> by flag (<see cref="LightClasses.ProfiledTwoColor"/>: colored).
+		/// </summary>
+		internal Material StaticMaterial(LightQuality quality, int clipClass, int flag) =>
+			_staticMaterials[MaterialIndex(quality, LightClasses.Key(clipClass, flag))];
+
+		/// <summary>
+		/// The gradient slice profile index <paramref name="profile"/> draws with, as of the last prepared camera (-1: none;
+		/// tests).
+		/// </summary>
+		internal int GradientSliceOfProfile(int profile) => TryGetGradientSlice(profile, out var slice) ? slice : -1;
+
+		/// <summary>
 		/// Profiled lights of Fast LODs draw with the profiled Accurate shading (the table penumbra) instead of Fast's one
 		/// table difference times the angular profile's mean (measurements compare both).
 		/// </summary>
@@ -940,8 +975,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 		/// <summary>
 		/// Fades the inside pass's glow to 0 where its proxy meets the near plane, over <paramref name="distance"/> (eye
-		/// depth past the near plane), hiding the hard edge the near plane cuts when the camera is near a light. Off: the
-		/// shader variant without the extra instructions.
+		/// depth past the near plane), hiding the hard edge the near plane cuts when the camera is near a light. A material
+		/// value, not a shader variant: off, the inside pass's fade is 1 everywhere.
 		/// </summary>
 		public void SetNearPlaneFade(bool enabled, float distance)
 		{
@@ -1031,6 +1066,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			var enabled = _innerTableEnabled || _hasProfiles;
 			var key = new LookupTableKey(LookupTableKind.PointChord, _tableSettings.Rows, PointLightLookupAccuracy.SqrtChordColumns);
+			var gradientKey = new LookupTableKey(LookupTableKind.PointGradient, _tableSettings.Rows,
+				PointLightLookupAccuracy.SqrtChordColumns);
 
 			// Called on every scattering change: a pending table for the same rows stays pending (and settled).
 			if (enabled && _nextChordTable != null && _nextChordTable.Key.Equals(key))
@@ -1040,18 +1077,22 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			if (enabled == false)
 			{
 				LookupTableRegistry.Release(_chordTable);
+				LookupTableRegistry.Release(_gradientTable);
 				_chordTable = null;
+				_gradientTable = null;
 				_innerKeyBound = false;
 				_remapStale = true;
 			}
 			else if (_chordTable == null)
 			{
 				_chordTable = LookupTableRegistry.Acquire(key);
+				_gradientTable = LookupTableRegistry.Acquire(gradientKey);
 				_remapStale = true;
 			}
 			else if (_chordTable.Key.Equals(key) == false)
 			{
 				_nextChordTable = LookupTableRegistry.Acquire(key);
+				_nextGradientTable = LookupTableRegistry.Acquire(gradientKey);
 				return;
 			}
 			else
@@ -1066,7 +1107,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private void ReleaseNextChordTable()
 		{
 			LookupTableRegistry.Release(_nextChordTable);
+			LookupTableRegistry.Release(_nextGradientTable);
 			_nextChordTable = null;
+			_nextGradientTable = null;
 			_nextChordTableSettled = false;
 		}
 
@@ -1080,8 +1123,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				return;
 
 			LookupTableRegistry.Release(_chordTable);
+			LookupTableRegistry.Release(_gradientTable);
 			_chordTable = _nextChordTable;
+			_gradientTable = _nextGradientTable;
 			_nextChordTable = null;
+			_nextGradientTable = null;
 			_nextChordTableSettled = false;
 			_innerTableLayout = -1;
 			_remapStale = true;
@@ -1133,19 +1179,22 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			// meanwhile, maybe for longer if the settings change again before it).
 			_nextChordTableSettled = _nextChordTable != null;
 			if (_nextChordTable != null)
-				RequestSlices(requests, _nextChordTable, false);
+				RequestSlices(requests, _nextChordTable, _nextGradientTable, false);
 
-			RequestSlices(requests, _chordTable, true);
+			RequestSlices(requests, _chordTable, _gradientTable, true);
 		}
 
 		/// <summary>
-		/// The slices this pass draws with in <paramref name="table"/>; with <paramref name="hashKeys"/>, marks the remap
-		/// stale when the profile keys asked for changed.
+		/// The slices this pass draws with in <paramref name="table"/> and, for colored profiles,
+		/// <paramref name="gradientTable"/>; with <paramref name="hashKeys"/>, marks the remap stale when the profile keys
+		/// asked for changed.
 		/// </summary>
-		private void RequestSlices(LookupRequestList requests, LookupTable table, bool hashKeys)
+		private void RequestSlices(LookupRequestList requests, LookupTable table, LookupTable gradientTable, bool hashKeys)
 		{
 			var settings = _tableSettings;
 			requests.Configure(table, settings.Baking, settings.Compute, settings.RasterShader, settings.Strategy);
+			if (gradientTable != null)
+				requests.Configure(gradientTable, settings.Baking, settings.Compute, settings.RasterShader, settings.Strategy);
 			if (_innerTableEnabled)
 				requests.Add(table, 0, _innerTableKey, null, settings.ReleaseDelay);
 
@@ -1159,9 +1208,13 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					continue;
 
 				var key = SliceKeyOf(entry);
+				var gradient = gradientTable != null && entry.HasTwoColorGradient;
 				requests.Add(table, profile, key, entry, settings.ReleaseDelay);
+				if (gradient)
+					requests.Add(gradientTable, profile, key, entry, settings.ReleaseDelay);
+
 				keysHash = keysHash * 31 + profile;
-				keysHash = keysHash * 31 + key.GetHashCode();
+				keysHash = keysHash * 31 + key.GetHashCode() + (gradient ? 1 : 0);
 			}
 
 			// A key can change without the table's layout changing (an edited profile finds the slice its old anisotropy
@@ -1202,23 +1255,54 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			=> math.max(math.max(1, _mirror?.Store != null ? _mirror.Store.SpotLightProfileRange : 0), _lookupProfiles.Length + 1);
 
 		/// <summary>
-		/// Per profile index, whether its lights are profiled (a set entry), for culling's partition; bumps
-		/// <see cref="_profiledVersion"/> when that changes (an entry set, cleared or its asset destroyed).
+		/// Per profile index its culling class flag: 0 unprofiled, <see cref="LightClasses.Profiled"/>, or
+		/// <see cref="LightClasses.ProfiledTwoColor"/> for a profile with a two-color gradient; bumps
+		/// <see cref="_profiledVersion"/> when that changes (an entry set, cleared, recolored or its asset destroyed).
 		/// </summary>
 		private void UpdateProfiledFlags()
 		{
 			var length = _lookupProfiles.Length + 1;
 			var changed = length != _profiledFlags.Length;
 			_profiledFlags.Resize(length, Unity.Collections.NativeArrayOptions.UninitializedMemory);
+			var gradients = false;
 			for (var profile = 0; profile < length; profile++)
 			{
-				var flag = ProfileEntry(profile) != null ? (byte)1 : (byte)0;
+				var entry = ProfileEntry(profile);
+				var flag = (byte)(entry == null ? 0
+					: entry.HasTwoColorGradient ? LightClasses.ProfiledTwoColor : LightClasses.Profiled);
+				gradients |= flag == LightClasses.ProfiledTwoColor;
 				changed |= changed == false && _profiledFlags[profile] != flag;
 				_profiledFlags[profile] = flag;
 			}
 
 			if (changed)
 				_profiledVersion++;
+
+			_drawsGradients = gradients;
+		}
+
+		/// <summary>
+		/// Profiled classes per clip class: unprofiled and profiled, and colored while some profile has a two-color gradient.
+		/// </summary>
+		private int ProfileFlagCount => _drawsGradients ? LightClasses.FlagCount : LightClasses.FlagCount - 1;
+
+		/// <summary>
+		/// The gradient slice profile index <paramref name="profile"/> draws with, if its profile has a two-color gradient
+		/// and the slice exists (or the slice of the key it last drew with, as for the chord table).
+		/// </summary>
+		private bool TryGetGradientSlice(int profile, out int slice)
+		{
+			slice = -1;
+			var entry = ProfileEntry(profile);
+			if (_gradientTable == null || entry == null || entry.HasTwoColorGradient == false)
+				return false;
+
+			var key = SliceKeyOf(entry);
+			slice = _gradientTable.SliceOf(key);
+			if (slice < 0 && profile < _boundKeys.Length && _boundKeys[profile].Valid && CanDrawInstead(_boundKeys[profile].Key, key))
+				slice = _gradientTable.SliceOf(_boundKeys[profile].Key);
+
+			return slice >= 0;
 		}
 
 		/// <summary>
@@ -1310,7 +1394,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			LookupTableRegistry.Unregister(this);
 			LookupTableRegistry.Release(_chordTable);
+			LookupTableRegistry.Release(_gradientTable);
 			_chordTable = null;
+			_gradientTable = null;
 			ReleaseNextChordTable();
 
 			if (_profiledFlags.IsCreated)
@@ -1446,6 +1532,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			data.DynamicMaterials = lowResolution ? _dynamicLowResolutionMaterials : _dynamicMaterials;
 			data.ClipClasses = _clipBoxesActive;
 			data.ProfilesDrawing = _profilesDrawing;
+			data.ProfileFlagCount = ProfileFlagCount;
 			data.Properties = lowResolution ? _lowResolutionDrawProperties : _drawProperties;
 			data.Pass = this;
 			data.Camera = camera;
@@ -1508,7 +1595,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_clipBoxExcludeKeyword = new LocalKeyword(shader, ClipBoxExcludeKeywordName);
 			_material.SetKeyword(_depthNoneKeyword, _useSceneDepth == false);
 			_material.SetFloat(OutsideZTestId, (float)(_useSceneDepth ? CompareFunction.LessEqual : CompareFunction.Always));
-			_nearFadeKeyword = new LocalKeyword(shader, NearFadeKeywordName);
 			_wideConesKeyword = new LocalKeyword(shader, WideConesKeywordName);
 			_phaseHenyeyGreensteinKeyword = new LocalKeyword(shader, PhaseHenyeyGreensteinKeywordName);
 			_falloffUnityKeyword = new LocalKeyword(shader, FalloffUnityKeywordName);
@@ -1516,6 +1602,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_oneSampleKeyword = new LocalKeyword(shader, OneSampleKeywordName);
 			_innerTableKeyword = new LocalKeyword(shader, InnerTableKeywordName);
 			_profileKeyword = new LocalKeyword(shader, ProfileKeywordName);
+			_profileTwoColorKeyword = new LocalKeyword(shader, ProfileTwoColorKeywordName);
 			SetBufferTypeKeyword(_material);
 		}
 
@@ -1648,7 +1735,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			var classCount = _clipBoxesActive ? ClipClassCount : 1;
 
 			// Culling was scheduled (or reused) for this camera before: whether it put profiled lights in classes of their own.
-			var flagCount = _profilesDrawing && _culler.PartitionedByProfile ? LightClasses.FlagCount : 1;
+			var flagCount = _profilesDrawing && _culler.PartitionedByProfile ? ProfileFlagCount : 1;
 			if (_mirror.SpotLights.StaticCount > 0)
 			{
 				BindPool(_material, _staticMaterials, _staticSyncedVersions, classCount, flagCount, LightTransformMode.Static,
@@ -1683,7 +1770,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				for (var clipClass = 0; clipClass < classCount; clipClass++)
 				for (var flag = 0; flag < flagCount; flag++)
 				{
-					var key = LightClasses.Key(clipClass, flag == 1);
+					var key = LightClasses.Key(clipClass, flag);
 					var material = MaterialFor(holder, materials, syncedVersions, (LightQuality)quality, key, dynamic);
 					if (_mirror.ConstantBuffers)
 					{
@@ -1725,13 +1812,16 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				return material;
 
 			var clipClass = key / LightClasses.FlagCount;
-			var profiled = key % LightClasses.FlagCount == 1;
+			var flag = key % LightClasses.FlagCount;
+			var profiled = flag != 0;
 			material = materials[index] ??= new Material(holder.shader) { hideFlags = HideFlags.HideAndDontSave };
 			syncedVersions[index] = _holderVersion;
 			material.CopyPropertiesFromMaterial(holder);
 			material.SetKeyword(_oneSampleKeyword,
 				quality == LightQuality.Fast && (profiled == false || _profiledFastAsAccurate == false));
-			material.SetKeyword(_profileKeyword, profiled);
+			// One keyword group: unprofiled, profiled, profiled with a two-color gradient.
+			material.SetKeyword(_profileKeyword, flag == LightClasses.Profiled);
+			material.SetKeyword(_profileTwoColorKeyword, flag == LightClasses.ProfiledTwoColor);
 
 			material.SetKeyword(_clipBoxSingleKeyword, clipClass == ClipClasses.OneBox);
 			material.SetKeyword(_clipBoxPairKeyword, clipClass == ClipClasses.KeepMinusSubtract);
@@ -1840,6 +1930,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private void RefreshInnerTableBinding()
 		{
 			_chordTable?.BeforeCamera();
+			_gradientTable?.BeforeCamera();
 			var slice = -1;
 			if (_innerTableEnabled && _chordTable != null)
 			{
@@ -1887,14 +1978,17 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		{
 			var drawing = _hasProfiles && _chordTable != null && _chordTable.Texture != null;
 			var layout = drawing ? _chordTable.LayoutVersion : -1;
+			var gradientLayout = drawing && _gradientTable != null ? _gradientTable.LayoutVersion : -1;
 			var dataHash = drawing ? ProfileDataHash() : 0;
-			if (drawing == _profilesDrawing && _remapStale == false && layout == _remapLayout && dataHash == _profileDataHash &&
+			if (drawing == _profilesDrawing && _remapStale == false && layout == _remapLayout &&
+			    gradientLayout == _gradientLayout && dataHash == _profileDataHash &&
 			    (drawing == false || _remap.Length == RemapLength))
 				return;
 
 			_profilesDrawing = drawing;
 			_remapStale = false;
 			_remapLayout = layout;
+			_gradientLayout = gradientLayout;
 			_profileDataHash = dataHash;
 			if (drawing == false)
 				return;
@@ -1908,12 +2002,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// The set profiles' identities and versions (their own fields and the angular curve) and the falloff, hashed: their
-		/// rows are refitted when it changes.
+		/// The set profiles' identities and versions (their own fields and the angular curve), the falloff and the color
+		/// space, hashed: their rows are refitted when it changes.
 		/// </summary>
 		private int ProfileDataHash()
 		{
-			var hash = 17 + (int)_innerTableKey.Falloff;
+			var hash = 17 + (int)_innerTableKey.Falloff + 4 * (int)QualitySettings.activeColorSpace;
 			foreach (var profile in _lookupProfiles)
 			{
 				hash = hash * 31 + UnityObjectId.Of(profile).GetHashCode();
@@ -1985,7 +2079,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private void UploadProfileData()
 		{
 			const int samples = SpotLightProfileFit.AngularSamples;
-			const int dataTexels = SpotLightProfileFit.RowsPerProfile;
+			const int dataTexels = SpotLightProfileFit.RowsPerProfile + ColorTexels;
 			var rows = math.ceilpow2(math.max(_chordTable.Capacity, 1));
 			if (_angularTable == null || _angularTable.height < rows)
 			{
@@ -2003,6 +2097,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			System.Span<float> means = stackalloc float[samples];
 			System.Span<Vector4> dataRow = stackalloc Vector4[dataTexels];
 			var falloff = _innerTableKey.Falloff;
+			var linear = QualitySettings.activeColorSpace == ColorSpace.Linear;
 			for (var profile = 1; profile < _remap.Length; profile++)
 			{
 				var slice = _remap[profile];
@@ -2011,6 +2106,21 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					continue;
 
 				SpotLightProfileFit.WriteRows(entry, falloff, dataRow);
+
+				// The colors (the vertex stage folds them into the radiance): white for monochrome profiles, so a light drawn
+				// with the colored variant a frame early still looks right; the gradient slice (-1: none) in the core's w.
+				var core = new Vector4(1f, 1f, 1f, -1f);
+				var edge = new Vector4(1f, 1f, 1f, 0f);
+				if (TryGetGradientSlice(profile, out var gradientSlice))
+				{
+					var coreColor = linear ? entry.CoreColor.linear : entry.CoreColor;
+					var edgeColor = linear ? entry.EdgeColor.linear : entry.EdgeColor;
+					core = new Vector4(coreColor.r, coreColor.g, coreColor.b, gradientSlice);
+					edge = new Vector4(edgeColor.r, edgeColor.g, edgeColor.b, 0f);
+				}
+
+				dataRow[SpotLightProfileFit.RowsPerProfile] = core;
+				dataRow[SpotLightProfileFit.RowsPerProfile + 1] = edge;
 				for (var i = 0; i < dataTexels; i++)
 					data[slice * dataTexels + i] = dataRow[i];
 
@@ -2023,6 +2133,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_angularTable.Apply(false, false);
 			_profileData.Apply(false, false);
 		}
+
+		/// <summary>
+		/// Texels after <see cref="SpotLightProfileFit.RowsPerProfile"/> in a profile data row: the core color with the
+		/// gradient slice, the edge color.
+		/// </summary>
+		private const int ColorTexels = 2;
 
 		private static Texture2D CreateProfileTexture(string name, int width, int height,
 			UnityEngine.Experimental.Rendering.GraphicsFormat format, FilterMode filter)
@@ -2050,6 +2166,10 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			material.SetTexture(ProfileDataId, _profileData);
 			material.SetTexture(AngularTableId, _angularTable);
 			material.SetVector(ProfileParamsId, new Vector4(_remap.Length, 1f / _angularTable.height, 0f, 0f));
+
+			// Colored variants only.
+			if (_gradientTable != null && _gradientTable.Texture != null)
+				material.SetTexture(GradientTableId, _gradientTable.Texture);
 		}
 
 		private void ApplyNearPlaneFade(Material material, bool enabled, float distance)
@@ -2057,8 +2177,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			if (material == null)
 				return;
 
-			material.SetKeyword(_nearFadeKeyword, enabled);
-			material.SetFloat(NearFadeDistanceId, distance);
+			material.SetFloat(NearFadeScaleId, enabled ? 1f / distance : NoNearFadeScale);
 		}
 
 		private void ApplyScattering(Material material, ScatteringPhase phase, Vector4 phaseConstants, DistanceFalloff falloff,
@@ -2132,9 +2251,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			public bool ClipClasses;
 
 			/// <summary>
-			/// Whether profiled lights draw (their classes' materials are bound); else they are skipped.
+			/// Whether profiled lights draw (their classes' materials are bound); else they are skipped. Profile flags drawn
+			/// per clip class (2: unprofiled and profiled; 3: also two-color).
 			/// </summary>
 			public bool ProfilesDrawing;
+			public int ProfileFlagCount;
 
 			/// <summary>
 			/// Constant-buffer path: the windows the draws bind.

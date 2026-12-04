@@ -14,8 +14,8 @@ Modes. Settings live in `ProjectSettings/FulumaSettings.asset` (Editor only, ver
 - **Custom**: one checkbox per value of every keyword group; a variant is kept if all its values are ticked. **Import
   from Automatic** ticks what Automatic would keep for the active build target.
 - **Excluded combinations** (both modes, applied last): each entry picks a value or *Any* per group; every variant with
-  all picked values is stripped. An entry only applies to passes and stages that declare every group it picks (so
-  "near fade off + Henyey-Greenstein" doesn't strip the outside pass, which has no near fade group). An entry naming a
+  all picked values is stripped. An entry only applies to passes and stages that declare every group it picks (so an
+  entry picking a vertex-only group doesn't strip fragment programs). An entry naming a
   value that no longer exists, or picking nothing, strips nothing.
 - **Preview**: per shader, "keeps N of M variants" for the active build target, without building.
 - **Log Summary** (one line per shader per build) and **Write Report** (`Logs/ShaderStripping/<source id>.json`, sorted,
@@ -29,7 +29,6 @@ Stripping only affects player builds (and asset bundle builds, see Limits); the 
 | Group | Kept |
 |---|---|
 | Depth source | Scene Depth off: `_DEPTH_NONE`. On: the depth texture and `_DEPTH_LOW_RES` (both paths, so Light Buffer Scale can change at runtime; user's choice), plus both input attachment variants on 6000.6+ (device support and the camera target's MSAA are only known at runtime). |
-| Near fade (inside pass only) | the feature's flag |
 | Clip class | Clip Boxes on: all six; off: none |
 | Wide cones, phase, falloff, point lamp | the feature's settings |
 | GPU buffer type | Per compiler platform (since 2026-11-29): what `GpuBufferTypes.Reachable` gives for the feature's setting on each of the platform's graphics APIs (union; D3D11 and D3D12 share `D3D` before 6000.7), from the spec-only table `GpuBufferApiSupport` (design: ShaderWorks' `docs/dev/PerPlatformStripping.md`, section 4). No platform or no mapped API: everything the setting can pick anywhere. |

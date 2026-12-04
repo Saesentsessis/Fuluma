@@ -77,6 +77,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   profile moved next to its intensity, so the clip box references fit in the light data row. A 16 KB window holds 512
   point lights (was 341), 64 KB 2048 (was 1365), and each visible light uploads a third less.
 - The spot and point shaders' per-material constants pack into 48 and 32 B (were 64 and 48).
+- **Near Plane Fade is a material value, no longer a shader keyword:** `_FULUMA_NEAR_FADE` is gone; off, the inside pass's
+  fade scale is huge, so the glow stays whole. The inside passes keep half the variants they had (spot shader 34,560 in
+  all, was 51,840; point 2,880, was 4,320), and the stripping group Near Plane Fade is gone.
 - `LightStore.SetClipBoxes(light, boxes)` returns false, and changes nothing, for a list that names the same box twice
   (with either role). A component's clip box slots still count a repeated box once (the first slot's role).
 - Shader keywords `_DEPTH_AS_INPUT_ATTACHMENT` and `_DEPTH_AS_INPUT_ATTACHMENT_MSAA` are renamed
@@ -204,9 +207,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Fuluma > Spot Light Profile, `SpotLightProfile`): a light profile plus an **Angular Profile** curve, the penumbra's
   brightness from the inner cone (0) to the outer cone (1), default `(1 - x)^2` (the penumbra of spot lights without a
   profile); a plain Light Profile in the list draws with that default. Fast LODs of profiled lights take one table
-  difference times a weighted mean of the angular profile. Two-color gradients draw monochrome on spot lights for now. Culling
-  orders each region unprofiled before profiled, so unprofiled lights draw as before; shader keyword
-  `_FULUMA_SPOT_PROFILE` (stripping group Spot Light Profile: kept only when a feature has a spot light profile).
+  difference times a weighted mean of the angular profile. A profile's two-color gradient colors spot lights as it does
+  point lights (the gradient table's integral alongside the chord table's at every read, same estimate per channel).
+  Culling orders each region unprofiled, profiled, then profiled two-color, so unprofiled lights draw as before; shader
+  keywords `_FULUMA_SPOT_PROFILE`, `_FULUMA_SPOT_PROFILE_2COLOR` (stripping group Spot Light Profile: profiled kept only
+  when a feature has a spot light profile, two-color only when one is set to a two-color gradient).
   `LinkedFakeLight` gets a **Profile** index, passed to its spot or point light. The spot light data drawer has the
   point lights' profile dropdown.
 - `PackedSpotLightData` stores `1 - cos(outer half-angle)` as a half (rounded toward zero, within 0.016 degrees), which

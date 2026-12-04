@@ -19,7 +19,8 @@ Shader "Hidden/Fuluma/Analytical/SpotLight"
     Properties
     {
         _Intensity("Intensity", Float) = 1.0
-        _FulumaNearFadeDistance("Near Fade Distance", Float) = 0.5
+        // 1 / the near-plane fade distance, or 1e30 with the fade off (FulumaNearFade).
+        _FulumaNearFadeScale("Near Fade Scale", Float) = 2.0
         // Depth test of the outside pass: LessEqual, or Always when the feature doesn't use scene depth (RenderGraph can
         // merge the pass into URP's opaque render pass, whose depth then stays bound).
         [Enum(UnityEngine.Rendering.CompareFunction)] _FulumaOutsideZTest("Outside Pass Depth Test", Float) = 4
@@ -34,6 +35,7 @@ Shader "Hidden/Fuluma/Analytical/SpotLight"
         [NoScaleOffset] _FulumaSpotProfileSlices("Profile Slices", 2D) = "black" {}
         [NoScaleOffset] _FulumaSpotAngularTable("Angular Profiles", 2D) = "white" {}
         [NoScaleOffset] _FulumaSpotProfileData("Profile Data", 2D) = "black" {}
+        [NoScaleOffset] _FulumaSpotGradientTable("Gradient Table", 2DArray) = "" {}
         _FulumaSpotProfileParams("Profile Addressing", Vector) = (0, 1, 0, 0)
     }
 
@@ -79,11 +81,6 @@ Shader "Hidden/Fuluma/Analytical/SpotLight"
             // Local on purpose: URP's global keywords of the same name don't leak in.
             #pragma multi_compile_local_fragment _ _FULUMA_DEPTH_INPUT_ATTACHMENT _FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA _DEPTH_LOW_RES _DEPTH_NONE
 
-            // Fades the glow where this pass's proxy fragments approach the near plane, which cuts them off with a hard
-            // edge when the camera is near the light (feature toggle; only this pass, since only its lights can be
-            // clipped by the near plane).
-            #pragma multi_compile_local_fragment _ _FULUMA_NEAR_FADE
-
             // Lights limited by clip boxes (feature setting; only while the store uses boxes). Local, like the others.
             #pragma multi_compile_local _ _FULUMA_CLIP_BOX_SINGLE _FULUMA_CLIP_BOX_PAIR _FULUMA_CLIP_BOX_UNION _FULUMA_CLIP_BOX_EXCLUDE _FULUMA_CLIP_BOXES
 
@@ -104,10 +101,11 @@ Shader "Hidden/Fuluma/Analytical/SpotLight"
             #pragma multi_compile_local_fragment _ _FULUMA_SPOT_INNER_TABLE
 
             // Profiled lights (SpotLightData.Profile naming one of the feature's Spot Light Profiles): the whole ray from the
-            // chord table slice of the profile, the penumbra shaped by its angular profile. The vertex stage reads the slice.
-            #pragma multi_compile_local _ _FULUMA_SPOT_PROFILE
+            // chord table slice of the profile, the penumbra shaped by its angular profile; 2COLOR: a profile with a two-color
+            // gradient (a second table, paired integrals). The vertex stage reads the slice (and the colors).
+            #pragma multi_compile_local _ _FULUMA_SPOT_PROFILE _FULUMA_SPOT_PROFILE_2COLOR
 
-            // The one-sample variant's ray ends differ per pass (back faces here).
+            // The one-sample variant's ray ends and the near-plane fade (FulumaNearFade) differ per pass (back faces here).
             #define FULUMA_INSIDE_PASS
 
             #include "FulumaSpotLightInput.hlsl"
@@ -164,8 +162,9 @@ Shader "Hidden/Fuluma/Analytical/SpotLight"
             #pragma multi_compile_local_fragment _ _FULUMA_SPOT_INNER_TABLE
 
             // Profiled lights (SpotLightData.Profile naming one of the feature's Spot Light Profiles): the whole ray from the
-            // chord table slice of the profile, the penumbra shaped by its angular profile. The vertex stage reads the slice.
-            #pragma multi_compile_local _ _FULUMA_SPOT_PROFILE
+            // chord table slice of the profile, the penumbra shaped by its angular profile; 2COLOR: a profile with a two-color
+            // gradient (a second table, paired integrals). The vertex stage reads the slice (and the colors).
+            #pragma multi_compile_local _ _FULUMA_SPOT_PROFILE _FULUMA_SPOT_PROFILE_2COLOR
 
             #include "FulumaSpotLightInput.hlsl"
             #include "FulumaSpotLightForwardPass.hlsl"

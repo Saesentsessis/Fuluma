@@ -323,7 +323,8 @@ namespace Saesentsessis.Fuluma.Tests
 		/// <summary>
 		/// Player command-line switch followed by a mode: the spot lights' profiles (Model source at the feature's
 		/// anisotropy). none: unprofiled (profile 0); default: every light profiled with a plain light profile (the default
-		/// penumbra); curve: every light profiled with a Spot Light Profile whose angular profile is linear. Profiled lights
+		/// penumbra); curve: every light profiled with a Spot Light Profile whose angular profile is linear; colored: the
+		/// default penumbra with a two-color gradient (warm core, cool edge, linear blend). Profiled lights
 		/// draw through the lookup table at every LOD: Accurate LODs with the table penumbra, Fast LODs with one table
 		/// difference times the profile's mean (<see cref="FastFromLodArgument"/> picks which).
 		/// </summary>
@@ -519,7 +520,7 @@ namespace Saesentsessis.Fuluma.Tests
 		/// </summary>
 		private void UseSpotProfiles(string mode)
 		{
-			if (mode != "default" && mode != "curve")
+			if (mode != "default" && mode != "curve" && mode != "colored")
 				return;
 
 			LightProfile profile;
@@ -537,6 +538,13 @@ namespace Saesentsessis.Fuluma.Tests
 			profile.hideFlags = HideFlags.DontSave;
 			profile.Source = LightProfileSource.Model;
 			profile.Anisotropy = _feature.ScatteringPhase == ScatteringPhase.HenyeyGreenstein ? _feature.ScatteringAnisotropy : 0f;
+			if (mode == "colored")
+			{
+				profile.ColorMode = LightProfileColorMode.TwoColorGradient;
+				profile.CoreColor = new Color(1f, 0.55f, 0.2f);
+				profile.EdgeColor = new Color(0.2f, 0.45f, 1f);
+			}
+
 			_spotStressProfile = profile;
 			_spotProfilesBeforeStress = _feature.SpotLightProfiles;
 			_feature.SpotLightProfiles = new[] { profile };

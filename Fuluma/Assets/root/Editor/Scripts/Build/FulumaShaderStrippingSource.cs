@@ -43,7 +43,6 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			var pattern = schema.AllValues;
 
 			pattern = schema.WithValues(pattern, FulumaShaderKeywords.DepthSource, DepthSources(feature));
-			pattern = schema.WithValue(pattern, FulumaShaderKeywords.NearPlaneFade, feature.UseNearPlaneFade ? 1 : 0);
 			if (feature.UseClipBoxes == false)
 				pattern = schema.WithValue(pattern, FulumaShaderKeywords.ClipClass, 0);
 
@@ -57,10 +56,9 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			pattern = schema.WithValues(pattern, FulumaShaderKeywords.SpotLightQuality, Qualities(feature));
 			pattern = schema.WithValue(pattern, FulumaShaderKeywords.SpotLightLookupTable, feature.UseSpotLightLookupTable ? 1 : 0);
 
-			// The profiled variants only when one of the feature's spot light profiles is set (a profile set only at runtime
-			// needs Custom stripping).
-			if (HasSpotLightProfiles(feature) == false)
-				pattern = schema.WithValue(pattern, FulumaShaderKeywords.SpotLightProfile, 0);
+			// The profiled variants only when one of the feature's spot light profiles is set, the two-color ones only when one
+			// is set to a two-color gradient (a profile set or colored only at runtime needs Custom stripping).
+			pattern = schema.WithValues(pattern, FulumaShaderKeywords.SpotLightProfile, SpotProfileValues(feature));
 
 			return pattern;
 		}
@@ -75,7 +73,6 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			var pattern = schema.AllValues;
 
 			pattern = schema.WithValues(pattern, FulumaShaderKeywords.DepthSource, DepthSources(feature));
-			pattern = schema.WithValue(pattern, FulumaShaderKeywords.NearPlaneFade, feature.UseNearPlaneFade ? 1 : 0);
 			if (feature.UseClipBoxes == false)
 				pattern = schema.WithValue(pattern, FulumaShaderKeywords.ClipClass, 0);
 
@@ -98,17 +95,23 @@ namespace Saesentsessis.Fuluma.Editor.Build
 		}
 
 		/// <summary>
-		/// Whether one of <paramref name="feature"/>'s spot light profiles is set.
+		/// The <see cref="FulumaShaderKeywords.SpotLightProfile"/> values <paramref name="feature"/> can draw with: unprofiled
+		/// always, profiled when some spot light profile is set, two-color when one is set to a two-color gradient.
 		/// </summary>
-		internal static bool HasSpotLightProfiles(FulumaRenderFeature feature)
+		internal static ulong SpotProfileValues(FulumaRenderFeature feature)
 		{
+			var values = 1UL << FulumaShaderKeywords.SpotProfileNone;
 			foreach (var profile in feature.SpotLightProfiles)
 			{
-				if (profile != null)
-					return true;
+				if (profile == null)
+					continue;
+
+				values |= profile.ColorMode == LightProfileColorMode.TwoColorGradient
+					? 1UL << FulumaShaderKeywords.SpotProfileTwoColor
+					: 1UL << FulumaShaderKeywords.SpotProfileMonochrome;
 			}
 
-			return false;
+			return values;
 		}
 
 		/// <summary>

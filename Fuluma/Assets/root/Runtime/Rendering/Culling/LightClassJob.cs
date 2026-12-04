@@ -3,6 +3,7 @@ using Unity.Burst;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
 using Unity.Jobs;
+using Unity.Mathematics;
 
 // Scheduled from non-generic code with each concrete type; registered anyway, so Burst compiles them ahead of time
 // whatever schedules them.
@@ -38,7 +39,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		[ReadOnly] public NativeArray<TLight> Lights;
 
 		/// <summary>
-		/// Per profile index, 1 when it is flagged; indices past it aren't.
+		/// Per profile index its flag (0 to <see cref="LightClasses.FlagCount"/> - 1); indices past it are 0.
 		/// </summary>
 		[ReadOnly] public NativeArray<byte> ProfileFlags;
 
@@ -118,14 +119,14 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		private int KeyOf(uint light)
 		{
 			var clipClass = ByClipClass ? ClipClasses.Of(References[(int)light]) : DefaultClipClass;
-			var flagged = false;
+			var flag = 0;
 			if (ByProfile)
 			{
 				var profile = Lights[(int)light].Profile;
-				flagged = profile < ProfileFlags.Length && ProfileFlags[profile] != 0;
+				flag = profile < ProfileFlags.Length ? math.min(ProfileFlags[profile], LightClasses.FlagCount - 1) : 0;
 			}
 
-			return LightClasses.Key(clipClass, flagged);
+			return LightClasses.Key(clipClass, flag);
 		}
 	}
 }

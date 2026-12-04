@@ -29,6 +29,11 @@ struct Varyings
                                                                     // _FULUMA_ONE_SAMPLE: x = dot(camera - light,
                                                                     // axis), z = |camera - light|^2 (no inner cone)
 #endif
+#if defined(_FULUMA_SPOT_PROFILE_2COLOR)
+    // Two-color gradient: xyz the edge minus the core color times the radiance (the core color is in
+    // lightRadianceAngleScale), w the gradient slice (negative: none). One row more: 14 of GLES's 15 at most.
+    nointerpolation float4 gradientRadianceSlice : TEXCOORD12;
+#endif
 #if defined(_FULUMA_CLIP_BOX_SINGLE) || defined(_FULUMA_CLIP_BOXES)
     nointerpolation uint2 clipBoxReferences : TEXCOORD5;            // the light's packed clip box references
 #endif
@@ -71,6 +76,13 @@ FulumaSpotLight FulumaUnpackSpotLightVaryings(Varyings input)
     light.slice = input.lightCosInnerCameraInside.w;
 #else
     light.slice = 0.0;
+#endif
+#if defined(_FULUMA_SPOT_PROFILE_2COLOR)
+    light.gradientRadiance = input.gradientRadianceSlice.xyz;
+    light.gradientSlice = input.gradientRadianceSlice.w;
+#else
+    light.gradientRadiance = 0.0;
+    light.gradientSlice = -1.0;
 #endif
     return light;
 }
@@ -158,6 +170,15 @@ Varyings FulumaSpotLightVertex(Attributes input)
     output.positionCS = sliceOrNone < 0.0 ? float4(-2.0, -2.0, 0.0, 1.0) : output.positionCS;
     output.lightCosInnerCameraInside.w = max(sliceOrNone, 0.0);
 #endif
+#if defined(_FULUMA_SPOT_PROFILE_2COLOR)
+    // glow = core * Q + (edge - core) * Q_blend: both colors scaled here, once per vertex (the slice's row of the profile
+    // data holds them).
+    int dataRow = (int)max(sliceOrNone, 0.0);
+    float4 coreSlice = _FulumaSpotProfileData.Load(int3(FULUMA_SPOT_PROFILE_CORE_TEXEL, dataRow, 0));
+    float3 edge = _FulumaSpotProfileData.Load(int3(FULUMA_SPOT_PROFILE_CORE_TEXEL + 1, dataRow, 0)).rgb;
+    output.gradientRadianceSlice = float4(light.radiance * (edge - coreSlice.rgb), coreSlice.w);
+    output.lightRadianceAngleScale.xyz = light.radiance * coreSlice.rgb;
+#endif
 
     FulumaSetClipBoxVaryings(output, clipBoxReferences, cameraPosition);
 
@@ -195,7 +216,7 @@ void FulumaGetViewRay(Varyings input, FulumaSpotLight light, float cosInner, flo
 #if defined(FULUMA_CLIPPING)
 
 // Glow of the light along the region's pieces of [near, far] (FulumaClipToRegion), each integrated by FulumaSpotPiece.
-float FulumaSpotLightScatteringInRegion(FulumaSpotRay ray, FulumaSpotLight light, FulumaClipRegion region, float near,
+FULUMA_SPOT_VALUE FulumaSpotLightScatteringInRegion(FulumaSpotRay ray, FulumaSpotLight light, FulumaClipRegion region, float near,
     float far, float innerNear, float innerFar, bool innerHit)
 {
 #if defined(_FULUMA_CLIP_BOX_EXCLUDE)
@@ -211,14 +232,26 @@ float FulumaSpotLightScatteringInRegion(FulumaSpotRay ray, FulumaSpotLight light
 }
 #endif
 
-// The near-plane fade (_FULUMA_NEAR_FADE): the proxy fragment's eye depth (the view vector along the camera's forward
-// axis, perspective and orthographic alike) gives 0 where the near plane cuts the proxy, 1 from the fade distance on,
-// so the cut leaves no hard edge.
+// The glow's color from its integral: the radiance times it, or with a two-color gradient
+// core * x + (edge - core) * y (both colors times the radiance, from the vertex stage).
+float3 FulumaSpotGlowColor(FulumaSpotLight light, FULUMA_SPOT_VALUE scattering)
+{
+#if defined(_FULUMA_SPOT_PROFILE_2COLOR)
+    return light.radiance * scattering.x + light.gradientRadiance * scattering.y;
+#else
+    return light.radiance * scattering;
+#endif
+}
+
+// The near-plane fade (inside pass): the proxy fragment's eye depth (the view vector along the camera's forward axis,
+// perspective and orthographic alike) gives 0 where the near plane cuts the proxy, 1 from the fade distance on, so the cut
+// leaves no hard edge; the outside pass never fades (culling keeps its lights clear of the fade zone). No keyword: with the
+// fade off the scale is 1e30, which gives 1 past the near plane (the max keeps a fragment exactly on it from fading).
 float FulumaNearFade(Varyings input)
 {
-#if defined(_FULUMA_NEAR_FADE)
+#if defined(FULUMA_INSIDE_PASS)
     float proxyDepth = dot(input.viewVectorWS, GetViewForwardDir());
-    return saturate((proxyDepth - _ProjectionParams.y) / _FulumaNearFadeDistance);
+    return saturate(max(proxyDepth - _ProjectionParams.y, 1.0e-6) * _FulumaNearFadeScale);
 #else
     return 1.0;
 #endif
@@ -330,14 +363,14 @@ half4 FulumaSpotLightGlowOneSample(Varyings input)
     FulumaSpotRay ray = FulumaMakeSpotRay(rayToLight, rayDirection, coneRay);
 
 #if defined(FULUMA_CLIPPING)
-    float scattering = FulumaSpotLightScatteringInRegion(ray, light, region, near, far, 0.0, 0.0, false);
+    FULUMA_SPOT_VALUE scattering = FulumaSpotLightScatteringInRegion(ray, light, region, near, far, 0.0, 0.0, false);
 #else
     float inverseH;
     FulumaSpotSampleConstants constants = FulumaMakeSpotSampleConstants(ray, light, inverseH);
-    float scattering = FulumaSpotPiece(ray, constants, inverseH, near, far, 0.0, 0.0, false) * FulumaSpotScale(light, inverseH);
+    FULUMA_SPOT_VALUE scattering = FulumaSpotPiece(ray, constants, inverseH, near, far, 0.0, 0.0, false) * FulumaSpotScale(light, inverseH);
 #endif
 
-    return half4(light.radiance * (scattering * FulumaNearFade(input)), 0.0);
+    return half4(FulumaSpotGlowColor(light, scattering) * FulumaNearFade(input), 0.0);
 }
 #endif
 
@@ -383,14 +416,14 @@ half4 FulumaSpotLightGlow(Varyings input)
 
 #if defined(FULUMA_CLIPPING)
     FulumaSpotRay ray = FulumaMakeSpotRay(rayToLight, rayDirection, coneRay);
-    float scattering = FulumaSpotLightScatteringInRegion(ray, light, region, outerNear, clippedFar, innerNear, innerFar,
+    FULUMA_SPOT_VALUE scattering = FulumaSpotLightScatteringInRegion(ray, light, region, outerNear, clippedFar, innerNear, innerFar,
         innerHit);
 #else
-    float scattering = FulumaSpotLightScattering(rayToLight, rayDirection, coneRay, tScene, light,
+    FULUMA_SPOT_VALUE scattering = FulumaSpotLightScattering(rayToLight, rayDirection, coneRay, tScene, light,
         outerNear, outerFar, innerNear, innerFar, innerHit);
 #endif
 
-    return half4(light.radiance * (scattering * FulumaNearFade(input)), 0.0);
+    return half4(FulumaSpotGlowColor(light, scattering) * FulumaNearFade(input), 0.0);
 #endif
 }
 

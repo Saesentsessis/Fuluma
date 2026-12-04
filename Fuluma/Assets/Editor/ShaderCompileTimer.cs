@@ -29,7 +29,7 @@ namespace Saesentsessis.Fuluma.Editor.Tools
 		private static readonly string[] Common =
 		{
 			"_FULUMA_CONSTANT_BUFFERS", "_FULUMA_CONSTANT_BUFFERS_LARGE", "_FULUMA_DEPTH_INPUT_ATTACHMENT", "_DEPTH_LOW_RES",
-			"_DEPTH_NONE", "_FULUMA_NEAR_FADE", "_FULUMA_FALLOFF_UNITY", "_FULUMA_POINT_LAMP"
+			"_DEPTH_NONE", "_FULUMA_FALLOFF_UNITY", "_FULUMA_POINT_LAMP"
 		};
 
 		private static readonly string[] PointOnly = { "_FULUMA_2COLOR_GRADIENT_PROFILE", "_FULUMA_ACCURATE_CHORD_COLUMNS" };
@@ -80,7 +80,6 @@ namespace Saesentsessis.Fuluma.Editor.Tools
 						if (phase != null) keywords.Add(phase);
 						if (fast) keywords.Add("_FULUMA_ONE_SAMPLE");
 						if (table) keywords.Add("_FULUMA_SPOT_INNER_TABLE");
-						if (passIndex == 0) keywords.Add("_FULUMA_NEAR_FADE");
 						total += Compile(pass, ShaderType.Vertex, keywords.ToArray(), out _, out _);
 						count++;
 					}
@@ -119,7 +118,6 @@ namespace Saesentsessis.Fuluma.Editor.Tools
 						{
 							keywords.AddRange(new[] { "_FULUMA_PHASE_HG", "_FULUMA_FALLOFF_UNITY", "_FULUMA_POINT_LAMP", "_FULUMA_WIDE_CONES",
 								"_FULUMA_SPOT_INNER_TABLE", "_FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA" });
-							if (passIndex == 0) keywords.Add("_FULUMA_NEAR_FADE");
 						}
 
 						var seconds = Compile(pass, ShaderType.Vertex, keywords.ToArray(), out var bytes, out var success);

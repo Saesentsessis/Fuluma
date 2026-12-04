@@ -3,6 +3,17 @@
 
 #include "../ShaderLibrary/Intersections.hlsl"
 
+// A ray's glow integral: one value, or with a two-color gradient (_FULUMA_SPOT_PROFILE_2COLOR) a pair (x: the chord table's,
+// y: the gradient table's, the same integral with the profile's Blend weight inside it); the glow is then
+// core * x + (edge - core) * y (FulumaSpotGlowColor). A table read is the chord table's two sides, or both tables'.
+#if defined(_FULUMA_SPOT_PROFILE_2COLOR)
+#define FULUMA_SPOT_VALUE float2
+#define FULUMA_SPOT_TABLE_SAMPLE float4
+#else
+#define FULUMA_SPOT_VALUE float
+#define FULUMA_SPOT_TABLE_SAMPLE float2
+#endif
+
 // In-scattering of a fake spot light along a view ray: the integral of distanceFalloff(d) * angularFalloff along the part
 // of the ray inside the light's volume, clipped at the scene depth.
 //
@@ -115,6 +126,7 @@ struct FulumaSpotSampleConstants
     float4 profilePhase;
     float inverseRange;
     float angularRow;       // the slice's row of the angular texture (v coordinate)
+    float gradientSlice;    // _FULUMA_SPOT_PROFILE_2COLOR: the profile's gradient table slice (-1: none)
 #endif
 };
 
@@ -227,6 +239,7 @@ FulumaSpotSampleConstants FulumaMakeSpotSampleConstants(FulumaSpotRay ray, Fulum
     constants.profilePhase = _FulumaSpotProfileData.Load(int3(2, row, 0));
     constants.inverseRange = rcp(light.range);
     constants.angularRow = (light.slice + 0.5) * _FulumaSpotProfileParams.y;
+    constants.gradientSlice = light.gradientSlice;
 #endif
     return constants;
 }
@@ -267,18 +280,24 @@ FulumaSpotTableRow FulumaMakeSpotTableRow(FulumaSpotRay ray, FulumaSpotSampleCon
     return tableRow;
 }
 
-// Q at t along the ray in slice slice (both sides of the two-sided table).
-float2 FulumaSpotTableAt(FulumaSpotRay ray, FulumaSpotTableRow tableRow, float t, float slice)
+// The table coordinates of t along the ray (every table of the chord layout: chord, gradient).
+float2 FulumaSpotTableUV(FulumaSpotRay ray, FulumaSpotTableRow tableRow, float t)
 {
     float s = t - ray.tClosest;
     float w = sqrt(abs(s));
+    return float2((s < 0.0 ? -w : w) * tableRow.columnScale + tableRow.center, tableRow.row);
+}
+
+// Q at t along the ray in slice slice (both sides of the two-sided table).
+float2 FulumaSpotChordAt(FulumaSpotRay ray, FulumaSpotTableRow tableRow, float t, float slice)
+{
     return SAMPLE_TEXTURE2D_ARRAY_LOD(_FulumaSpotChordTable, sampler_FulumaSpotChordTable,
-        float2((s < 0.0 ? -w : w) * tableRow.columnScale + tableRow.center, tableRow.row), slice, 0.0).rg;
+        FulumaSpotTableUV(ray, tableRow, t), slice, 0.0).rg;
 }
 
 // The integral between two fetches q0 (nearer) and q1: the difference in the channel whose values are smaller
 // (FulumaPointChordDifference), never negative.
-float FulumaSpotTableDifference(float2 q0, float2 q1)
+float FulumaSpotChordDifference(float2 q0, float2 q1)
 {
     return max(q1.x < q0.y ? q1.x - q0.x : q0.y - q1.y, 0.0);
 }
@@ -290,8 +309,8 @@ float FulumaSpotTableDifference(float2 q0, float2 q1)
 float FulumaSpotInnerTableSegment(FulumaSpotRay ray, FulumaSpotSampleConstants constants, float t0, float t1)
 {
     FulumaSpotTableRow tableRow = FulumaMakeSpotTableRow(ray, constants);
-    float value = FulumaSpotTableDifference(FulumaSpotTableAt(ray, tableRow, t0, _FulumaSpotChordSlice),
-        FulumaSpotTableAt(ray, tableRow, t1, _FulumaSpotChordSlice));
+    float value = FulumaSpotChordDifference(FulumaSpotChordAt(ray, tableRow, t0, _FulumaSpotChordSlice),
+        FulumaSpotChordAt(ray, tableRow, t1, _FulumaSpotChordSlice));
     return t1 > t0 ? value : 0.0;
 }
 #endif
@@ -301,11 +320,41 @@ float FulumaSpotInnerTableSegment(FulumaSpotRay ray, FulumaSpotSampleConstants c
 // the weighted Gauss-Legendre mean of P (defined) or times the profile's mean M(x) along the segment (candidate A).
 #define FULUMA_SPOT_PROFILE_FAST_WEIGHTED
 
+// Measurement switch (temporary): two-color Accurate reads the gradient table only at the penumbra parts' ends (defined) or
+// at every chord table read.
+#define FULUMA_SPOT_GRADIENT_AT_PART_ENDS
+
 // Profiled spot lights (_FULUMA_SPOT_PROFILE; docs/dev/LookupTextures.md, "Spot light profiles"): the chord table slice of
 // the light's profile gives the integral of the table weight (window(d)^2 * phase, or the profile's radial curve * phase)
 // between any two points of the ray exactly (two fetches); only the angular profile P(x) is estimated, read from the
 // profile's row of the angular texture. Estimators that evaluate P in ALU cost more on phones than the fetches they save
 // (archived: Assets/Archive/SpotLightProfileEstimators).
+
+// A profiled light's table read at t: the chord table in its slice and, with a two-color gradient, the gradient table at the
+// same coordinates in its gradient slice (0 without one).
+FULUMA_SPOT_TABLE_SAMPLE FulumaSpotTableAt(FulumaSpotRay ray, FulumaSpotTableRow tableRow, float t,
+    FulumaSpotSampleConstants constants)
+{
+    float2 uv = FulumaSpotTableUV(ray, tableRow, t);
+    float2 chord = SAMPLE_TEXTURE2D_ARRAY_LOD(_FulumaSpotChordTable, sampler_FulumaSpotChordTable, uv, constants.slice, 0.0).rg;
+#if defined(_FULUMA_SPOT_PROFILE_2COLOR)
+    float2 gradient = SAMPLE_TEXTURE2D_ARRAY_LOD(_FulumaSpotGradientTable, sampler_FulumaSpotChordTable, uv,
+        max(constants.gradientSlice, 0.0), 0.0).rg;
+    return float4(chord, constants.gradientSlice < 0.0 ? 0.0 : gradient);
+#else
+    return chord;
+#endif
+}
+
+// The integral between two reads q0 (nearer) and q1, per table.
+FULUMA_SPOT_VALUE FulumaSpotTableDifference(FULUMA_SPOT_TABLE_SAMPLE q0, FULUMA_SPOT_TABLE_SAMPLE q1)
+{
+#if defined(_FULUMA_SPOT_PROFILE_2COLOR)
+    return float2(FulumaSpotChordDifference(q0.xy, q1.xy), FulumaSpotChordDifference(q0.zw, q1.zw));
+#else
+    return FulumaSpotChordDifference(q0, q1);
+#endif
+}
 
 // The angular falloff's argument x = (cos - cosOuter) * angleScale at offset s from the ray's closest point.
 float FulumaSpotFalloffArgument(FulumaSpotRay ray, FulumaSpotSampleConstants constants, float s)
@@ -333,10 +382,10 @@ float FulumaSpotAngularProfile(float x, FulumaSpotSampleConstants constants)
 // A penumbra part [t0, t1] (q0, q1: the table there; f0, f1: the angular profile there) in two halves split at its middle
 // in phi, each its table integral times Simpson's mean of P (ends, quarter point in phi, middle). Empty parts cost nothing
 // past the branch.
-float FulumaSpotPenumbra(FulumaSpotRay ray, FulumaSpotSampleConstants constants, FulumaSpotTableRow tableRow, float t0,
-    float t1, float2 q0, float2 q1, float f0, float f1)
+FULUMA_SPOT_VALUE FulumaSpotPenumbra(FulumaSpotRay ray, FulumaSpotSampleConstants constants, FulumaSpotTableRow tableRow,
+    float t0, float t1, FULUMA_SPOT_TABLE_SAMPLE q0, FULUMA_SPOT_TABLE_SAMPLE q1, float f0, float f1)
 {
-    float result = 0.0;
+    FULUMA_SPOT_VALUE result = 0.0;
 
     UNITY_BRANCH
     if (t1 > t0)
@@ -350,12 +399,23 @@ float FulumaSpotPenumbra(FulumaSpotRay ray, FulumaSpotSampleConstants constants,
         float cosMiddle = rsqrt(1.0 + uMiddle * uMiddle);
         float2 sQuarter = constants.h * (u * cosPhi + uMiddle * cosMiddle) / (cosPhi + cosMiddle);
 
-        float2 qMiddle = FulumaSpotTableAt(ray, tableRow, ray.tClosest + sMiddle, constants.slice);
         float fMiddle = FulumaSpotAngularProfile(FulumaSpotFalloffArgument(ray, constants, sMiddle), constants);
         float fQuarter0 = FulumaSpotAngularProfile(FulumaSpotFalloffArgument(ray, constants, sQuarter.x), constants);
         float fQuarter1 = FulumaSpotAngularProfile(FulumaSpotFalloffArgument(ray, constants, sQuarter.y), constants);
+#if defined(_FULUMA_SPOT_PROFILE_2COLOR) && defined(FULUMA_SPOT_GRADIENT_AT_PART_ENDS)
+        // The gradient table only at the part's ends: both halves take the part's gradient-to-chord ratio (the mean blend
+        // over the part), so the middle reads the chord table alone.
+        float2 chordMiddle = FulumaSpotChordAt(ray, tableRow, ray.tClosest + sMiddle, constants.slice);
+        float x = (FulumaSpotChordDifference(q0.xy, chordMiddle) * (f0 + 4.0 * fQuarter0 + fMiddle)
+                 + FulumaSpotChordDifference(chordMiddle, q1.xy) * (fMiddle + 4.0 * fQuarter1 + f1)) * (1.0 / 6.0);
+        float chordPart = FulumaSpotChordDifference(q0.xy, q1.xy);
+        float gradientPart = FulumaSpotChordDifference(q0.zw, q1.zw);
+        result = float2(x, x * (chordPart > 0.0 ? saturate(gradientPart / chordPart) : 0.0));
+#else
+        FULUMA_SPOT_TABLE_SAMPLE qMiddle = FulumaSpotTableAt(ray, tableRow, ray.tClosest + sMiddle, constants);
         result = (FulumaSpotTableDifference(q0, qMiddle) * (f0 + 4.0 * fQuarter0 + fMiddle)
                 + FulumaSpotTableDifference(qMiddle, q1) * (fMiddle + 4.0 * fQuarter1 + f1)) * (1.0 / 6.0);
+#endif
     }
 
     return result;
@@ -367,7 +427,7 @@ float FulumaSpotPenumbra(FulumaSpotRay ray, FulumaSpotSampleConstants constants,
 // point where it comes closest to the light's axis (A = B: the falloff's peak, where a ray grazing the inner cone touches
 // it; B's fetch is A's). Each penumbra part in Simpson halves (FulumaSpotPenumbra). Up to six table and nine angular
 // fetches; a miss saves a table fetch, an empty part (camera inside the inner cone, behind the light) its whole work.
-float FulumaSpotProfiledPiece(FulumaSpotRay ray, FulumaSpotSampleConstants constants, float near, float far,
+FULUMA_SPOT_VALUE FulumaSpotProfiledPiece(FulumaSpotRay ray, FulumaSpotSampleConstants constants, float near, float far,
     float innerNear, float innerFar, bool innerHit)
 {
     float pieceInnerNear = clamp(innerNear, near, far);
@@ -385,16 +445,16 @@ float FulumaSpotProfiledPiece(FulumaSpotRay ray, FulumaSpotSampleConstants const
     float b = innerHit ? pieceInnerFar : tPeak;
 
     FulumaSpotTableRow tableRow = FulumaMakeSpotTableRow(ray, constants);
-    float2 qNear = FulumaSpotTableAt(ray, tableRow, near, constants.slice);
-    float2 qA = FulumaSpotTableAt(ray, tableRow, a, constants.slice);
-    float2 qFar = FulumaSpotTableAt(ray, tableRow, far, constants.slice);
-    float2 qB = qA;
-    float inner = 0.0;
+    FULUMA_SPOT_TABLE_SAMPLE qNear = FulumaSpotTableAt(ray, tableRow, near, constants);
+    FULUMA_SPOT_TABLE_SAMPLE qA = FulumaSpotTableAt(ray, tableRow, a, constants);
+    FULUMA_SPOT_TABLE_SAMPLE qFar = FulumaSpotTableAt(ray, tableRow, far, constants);
+    FULUMA_SPOT_TABLE_SAMPLE qB = qA;
+    FULUMA_SPOT_VALUE inner = 0.0;
 
     UNITY_BRANCH
     if (innerHit)
     {
-        qB = FulumaSpotTableAt(ray, tableRow, b, constants.slice);
+        qB = FulumaSpotTableAt(ray, tableRow, b, constants);
         inner = FulumaSpotTableDifference(qA, qB);
     }
 
@@ -427,16 +487,16 @@ float FulumaSpotTableWeight(FulumaSpotRay ray, FulumaSpotSampleConstants constan
 // Fast LODs of profiled lights: the piece [near, far]'s table integral (two fetches) times the mean of P weighted by the
 // table's own weight at the three Gauss-Legendre nodes in phi (as FulumaSpotQuadratureSegment places them), over the whole
 // piece: no inner-cone split, so nothing to be discontinuous at.
-float FulumaSpotProfiledOneSample(FulumaSpotRay ray, FulumaSpotSampleConstants constants, float near, float far)
+FULUMA_SPOT_VALUE FulumaSpotProfiledOneSample(FulumaSpotRay ray, FulumaSpotSampleConstants constants, float near, float far)
 {
-    float result = 0.0;
+    FULUMA_SPOT_VALUE result = 0.0;
 
     UNITY_BRANCH
     if (far > near)
     {
         FulumaSpotTableRow tableRow = FulumaMakeSpotTableRow(ray, constants);
-        float difference = FulumaSpotTableDifference(FulumaSpotTableAt(ray, tableRow, near, constants.slice),
-            FulumaSpotTableAt(ray, tableRow, far, constants.slice));
+        FULUMA_SPOT_VALUE difference = FulumaSpotTableDifference(FulumaSpotTableAt(ray, tableRow, near, constants),
+            FulumaSpotTableAt(ray, tableRow, far, constants));
 
         float inverseH = rcp(constants.h);
         float u0 = (near - ray.tClosest) * inverseH;
@@ -472,7 +532,7 @@ float FulumaSpotProfiledOneSample(FulumaSpotRay ray, FulumaSpotSampleConstants c
 // Fast LODs of profiled lights (candidate A): the piece [near, far]'s table integral (two fetches) times the angular
 // profile's mean M(x) along it, x being the falloff's argument at its middle in phi (as FulumaSpotOneSample's sample; the
 // mean assumes both ends on the outer cone). M is stored at u = x / (1 + x).
-float FulumaSpotProfiledOneSample(FulumaSpotRay ray, FulumaSpotSampleConstants constants, float near, float far)
+FULUMA_SPOT_VALUE FulumaSpotProfiledOneSample(FulumaSpotRay ray, FulumaSpotSampleConstants constants, float near, float far)
 {
     float2 u = float2(near - ray.tClosest, far - ray.tClosest) * rcp(constants.h);
     float2 cosPhi = rsqrt(1.0 + u * u);
@@ -481,8 +541,8 @@ float FulumaSpotProfiledOneSample(FulumaSpotRay ray, FulumaSpotSampleConstants c
     float mean = FulumaSpotAngularTable(x / (1.0 + x), constants).g;
 
     FulumaSpotTableRow tableRow = FulumaMakeSpotTableRow(ray, constants);
-    float2 qNear = FulumaSpotTableAt(ray, tableRow, near, constants.slice);
-    float2 qFar = FulumaSpotTableAt(ray, tableRow, far, constants.slice);
+    FULUMA_SPOT_TABLE_SAMPLE qNear = FulumaSpotTableAt(ray, tableRow, near, constants);
+    FULUMA_SPOT_TABLE_SAMPLE qFar = FulumaSpotTableAt(ray, tableRow, far, constants);
     return FulumaSpotTableDifference(qNear, qFar) * mean;
 }
 #endif
@@ -499,7 +559,7 @@ float FulumaSpotInnerSegment(FulumaSpotRay ray, FulumaSpotSegmentEnd start, Fulu
 #endif
 }
 
-float FulumaSpotQuadrature(FulumaSpotRay ray, float tScene, FulumaSpotLight light,
+FULUMA_SPOT_VALUE FulumaSpotQuadrature(FulumaSpotRay ray, float tScene, FulumaSpotLight light,
     float outerNear, float outerFar, float innerNear, float innerFar, bool innerHit)
 {
     float inverseH;
@@ -509,7 +569,7 @@ float FulumaSpotQuadrature(FulumaSpotRay ray, float tScene, FulumaSpotLight ligh
     FulumaSpotSegmentEnd first = FulumaMakeSpotSegmentEnd(ray, outerNear, inverseH);
     FulumaSpotSegmentEnd last = FulumaMakeSpotSegmentEnd(ray, min(outerFar, tScene), inverseH);
 
-    float value;
+    FULUMA_SPOT_VALUE value;
 
     // A penumbra-only ray is one segment: its angular falloff peaks smoothly inside, no kink to split at.
 #if defined(_FULUMA_SPOT_PROFILE)
@@ -541,7 +601,7 @@ float FulumaSpotQuadrature(FulumaSpotRay ray, float tScene, FulumaSpotLight ligh
 
 // Whole-ray glow of one light. rayToLight: ray origin minus light origin; coneRay: the ray's dot products against the
 // light (FulumaMakeConeRayRelative); tScene: distance along the ray to the first opaque surface.
-float FulumaSpotLightScattering(float3 rayToLight, float3 rayDirection, FulumaConeRay coneRay, float tScene,
+FULUMA_SPOT_VALUE FulumaSpotLightScattering(float3 rayToLight, float3 rayDirection, FulumaConeRay coneRay, float tScene,
     FulumaSpotLight light, float outerNear, float outerFar, float innerNear, float innerFar, bool innerHit)
 {
     FulumaSpotRay ray = FulumaMakeSpotRay(rayToLight, rayDirection, coneRay);
@@ -634,7 +694,7 @@ float FulumaSpotOneSample(FulumaSpotRay ray, FulumaSpotSampleConstants constants
 // One piece of the ray inside the light's region, with the variant's integrator: profiled (the table penumbra, or Fast's
 // one table difference), one sample (_FULUMA_ONE_SAMPLE, the inner cone's arguments unused) or the quadrature split at the
 // inner cone.
-float FulumaSpotPiece(FulumaSpotRay ray, FulumaSpotSampleConstants constants, float inverseH, float near, float far,
+FULUMA_SPOT_VALUE FulumaSpotPiece(FulumaSpotRay ray, FulumaSpotSampleConstants constants, float inverseH, float near, float far,
     float innerNear, float innerFar, bool innerHit)
 {
 #if defined(_FULUMA_SPOT_PROFILE) && defined(_FULUMA_ONE_SAMPLE)
@@ -654,13 +714,13 @@ float FulumaSpotPiece(FulumaSpotRay ray, FulumaSpotSampleConstants constants, fl
 // Glow of one light along a ray limited to its clip boxes: walks the ray's [near, far] breakpoint by breakpoint and
 // integrates each piece of the region as it closes. At most pieceLimit pieces: once pieceLimit - 1 are closed, the last
 // one stays open to the last inside point, merging the remaining pieces (their gaps glow). ray: FulumaMakeSpotRay.
-float FulumaSpotLightScatteringClipped(FulumaSpotRay ray, FulumaSpotLight light, FulumaClipIntervals clip, float near,
+FULUMA_SPOT_VALUE FulumaSpotLightScatteringClipped(FulumaSpotRay ray, FulumaSpotLight light, FulumaClipIntervals clip, float near,
     float far, float innerNear, float innerFar, bool innerHit, uint pieceLimit)
 {
     float inverseH;
     FulumaSpotSampleConstants constants = FulumaMakeSpotSampleConstants(ray, light, inverseH);
 
-    float value = 0.0;
+    FULUMA_SPOT_VALUE value = 0.0;
     float t = near;
     bool open = false;
     float pieceStart = near;
@@ -700,13 +760,13 @@ float FulumaSpotLightScatteringClipped(FulumaSpotRay ray, FulumaSpotLight light,
 
 // Glow of one light along at most two pieces of the ray (the one- and two-box variants; an empty piece has
 // end <= start). One copy of the quadrature, run once per non-empty piece. ray: FulumaMakeSpotRay.
-float FulumaSpotLightScatteringTwoPieces(FulumaSpotRay ray, FulumaSpotLight light, float2 firstPiece, float2 secondPiece,
+FULUMA_SPOT_VALUE FulumaSpotLightScatteringTwoPieces(FulumaSpotRay ray, FulumaSpotLight light, float2 firstPiece, float2 secondPiece,
     float innerNear, float innerFar, bool innerHit)
 {
     float inverseH;
     FulumaSpotSampleConstants constants = FulumaMakeSpotSampleConstants(ray, light, inverseH);
 
-    float value = 0.0;
+    FULUMA_SPOT_VALUE value = 0.0;
     float2 piece = firstPiece;
 
     UNITY_LOOP
@@ -723,13 +783,13 @@ float FulumaSpotLightScatteringTwoPieces(FulumaSpotRay ray, FulumaSpotLight ligh
 
 // Glow of one light along at most three pieces of the ray (the two-subtract variant). One copy of the quadrature, run
 // once per non-empty piece. ray: FulumaMakeSpotRay.
-float FulumaSpotLightScatteringThreePieces(FulumaSpotRay ray, FulumaSpotLight light, float2 firstPiece,
+FULUMA_SPOT_VALUE FulumaSpotLightScatteringThreePieces(FulumaSpotRay ray, FulumaSpotLight light, float2 firstPiece,
     float2 secondPiece, float2 thirdPiece, float innerNear, float innerFar, bool innerHit)
 {
     float inverseH;
     FulumaSpotSampleConstants constants = FulumaMakeSpotSampleConstants(ray, light, inverseH);
 
-    float value = 0.0;
+    FULUMA_SPOT_VALUE value = 0.0;
     float2 piece = firstPiece;
 
     UNITY_LOOP

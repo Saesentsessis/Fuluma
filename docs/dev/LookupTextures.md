@@ -1276,6 +1276,7 @@ Decisions, in the order they were made:
 - **Fast LODs of profiled lights**: measure both, preferably one table difference over the whole segment times the
   angular profile's mean (a baked mean table M(x)); the other candidate is the table penumbra at every LOD.
 - **Two-color gradients** on spot lights later (a gradient profile draws monochrome on spot lights until then).
+  **Done the same day (user):** see "Two-color spot lights" below.
 - **`LinkedFakeLight`** gets a profile index (spot and point Lights alike).
 - **Names (user):** `SpotLightProfile` (field `angularProfile`, "Angular Profile"), feature list `spotLightProfiles`
   ("Spot Light Profiles"), `SpotLightData.Profile`, `LinkedFakeLight.profile`, keyword `_FULUMA_SPOT_PROFILE`.
@@ -1435,6 +1436,49 @@ textures have a row per chord table slice (a slice belongs to one profile), as m
 fragment reads them with the slice it already has. (A first version keyed them by profile index in a fixed 32-row
 texture and uniform array, with the index packed into the slice varying: 31 profiled entries at most.) Option 1, option 3 and the polynomial fit of P are archived in
 `Fuluma/Assets/Archive/SpotLightProfileEstimators/`.
+
+### Two-color spot lights (user, 2026-12-04)
+
+Profiled spot lights whose profile has a two-color gradient draw like point lights: the culling flag per profile index
+becomes three-valued (`LightClasses`: 0 unprofiled, `Profiled`, `ProfiledTwoColor`; point lights keep 0 / 1, the shared
+`LightClassJob` reads the byte), spot materials per pool quality x 6 clip classes x 3, one keyword group
+`_ _FULUMA_SPOT_PROFILE _FULUMA_SPOT_PROFILE_2COLOR` (2COLOR defines `_FULUMA_SPOT_PROFILE` too). The spot pass holds the
+shared gradient table with the chord table (same rows and sqrt columns as the point lights', so slices are shared) and
+asks for a gradient slice per colored profile some light uses; the profile data row (per chord slice, RGBA32F) gains the
+core color with the gradient slice and the edge color (white for monochrome). The vertex stage folds both colors into the
+radiance (one more flat row, `TEXCOORD12`: 14 of GLES's 15 at most); every profiled table read also reads the gradient
+table at the same coordinates, every difference is a pair (`FULUMA_SPOT_VALUE`), and the glow is
+core * x + (edge - core) * y, so each channel gets the monochrome estimate of its own integral (Accurate, both Fast
+candidates, every clip piece path).
+
+Tests (`SpotLightColorProfileTests`): per channel against a brute force (g 0 / 0.7 default penumbra, g 0.5 linear):
+worst 1.5-2.2%, mean 0.22-0.36%; Blend 1 equals the edge-tinted monochrome light within 0.15% (Accurate and Fast); a keep
+box and a mixed scene (unprofiled + monochrome + colored) identical. Phones (`spot_profile_matrix.sh`, `ONLY=colored`,
+1024 lights, 3 rounds, thermal 0), GPU Mcycles 11T / 15C:
+
+| | Accurate iso | Accurate g 0.8 | Fast iso |
+|---|---|---|---|
+| Profiled monochrome | 12.66 / 41.60 | 12.66 / 41.70 | 10.25 / 28.14 |
+| Profiled two-color | 14.82 / 46.22 (+17% / +11%) | 14.81 / 46.52 | 10.89 / 29.09 (+6% / +3%) |
+
+(Unprofiled Accurate: 10.18 / 36.49.) Above the round-3 cost model's +5-10%: the doubled table reads cost more than its
+per-fetch estimate.
+
+**Gradient at the part ends only (user, 2026-12-04; temporary switch `FULUMA_SPOT_GRADIENT_AT_PART_ENDS`, defined):**
+Accurate reads the gradient table only at the penumbra parts' ends; each part's two Simpson halves take the part's
+gradient-to-chord ratio (its mean blend), so the middle reads the chord table alone (12 -> 10 table reads). Phones
+(`color_ab.sh`, 3 interleaved rounds, A = every read, B = part ends; GPU Mcycles):
+
+| | 11T A -> B | 15C A -> B |
+|---|---|---|
+| Two-color iso | 14.87 -> 14.05 (-5.5%) | 46.54 -> 44.66 (-4.0%) |
+| Two-color g 0.8 | 14.79 -> 14.04 (-5.1%) | 46.55 -> 44.72 (-3.9%) |
+| Mono profiled (same shader in both) | 12.69 -> 12.57 | 41.54 -> 40.79 |
+
+Against mono in the same APK (B always ran second): -4.6% (11T), -2.2% (15C); the colored overhead +17% -> +12% (11T),
++12% -> +9.5% (15C). Only the core/edge mix loses accuracy (brute force per channel, worst / mean): g 0 x^2 1.6 / 0.35%
+-> 2.3 / 0.53%, g 0.7 x^2 2.2 / 0.36% -> 4.4 / 0.64%, g 0.5 x 1.5 / 0.22% -> 2.7 / 0.41%. Next candidate: one RGBA16F
+table for colored profiles (one fetch per read, no accuracy loss).
 
 ### Not done / open
 

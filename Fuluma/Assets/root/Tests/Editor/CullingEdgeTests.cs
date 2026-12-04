@@ -761,7 +761,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		public void LightClassCounts_Trimmed_KeepsClassOrder()
 		{
 			var counts = default(LightClassCounts);
-			var runs = new[] { 3, 0, 2, 1, 4, 0, 1, 0, 5, 0, 0, 2 };
+			var runs = new int[LightClasses.Count];
+			new[] { 3, 0, 2, 1, 4, 0, 1, 0, 5, 0, 0, 2 }.CopyTo(runs, 0);
 			for (var key = 0; key < LightClasses.Count; key++)
 				counts[key] = runs[key];
 

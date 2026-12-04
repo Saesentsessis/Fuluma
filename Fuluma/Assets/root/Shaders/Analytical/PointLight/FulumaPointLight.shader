@@ -21,7 +21,8 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
     Properties
     {
         _Intensity("Intensity", Float) = 1.0
-        _FulumaNearFadeDistance("Near Fade Distance", Float) = 0.5
+        // 1 / the near-plane fade distance, or 1e30 with the fade off (FulumaPointNearFade).
+        _FulumaNearFadeScale("Near Fade Scale", Float) = 2.0
         // Depth test of the outside pass: LessEqual, or Always when the feature doesn't use scene depth.
         [Enum(UnityEngine.Rendering.CompareFunction)] _FulumaOutsideZTest("Outside Pass Depth Test", Float) = 4
         _FulumaClipPieceLimit("Clip Box Piece Limit", Float) = 3
@@ -71,9 +72,6 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
             // Scene depth source, set per camera by the pass (see FulumaSpotLight.shader).
             #pragma multi_compile_local_fragment _ _FULUMA_DEPTH_INPUT_ATTACHMENT _FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA _DEPTH_LOW_RES _DEPTH_NONE
 
-            // Fades the glow where the near plane cuts the proxy (only this pass's lights can be cut).
-            #pragma multi_compile_local_fragment _ _FULUMA_NEAR_FADE
-
             // Light model (feature settings "Scattering", shared with spot lights): the phase and the falloff's window are
             // in the chord table; these two pick the light's scale (distance falloff) and the ray's padding (lamp glare),
             // which the table's rows are baked with.
@@ -90,6 +88,9 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
             // The lookup table's column layout (feature setting Point Light Lookup Accuracy): each row along its own chord,
             // spread in sqrt (default) or asinh.
             #pragma multi_compile_local_fragment _ _FULUMA_ACCURATE_CHORD_COLUMNS
+
+            // The near-plane fade applies in this pass only (FulumaPointNearFade).
+            #define FULUMA_INSIDE_PASS
 
             #include "FulumaPointLightInput.hlsl"
             #include "FulumaPointLightForwardPass.hlsl"

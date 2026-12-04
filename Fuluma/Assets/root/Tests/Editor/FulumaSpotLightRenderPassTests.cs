@@ -2597,21 +2597,19 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		// ---------- Near-plane fade ----------
 
 		[Test]
-		public void NearPlaneFade_TogglesTheKeywordOnBothMaterials()
+		public void NearPlaneFade_SetsTheScaleOnBothMaterials()
 		{
 			using var scene = new RenderScene();
 			scene.UseLightBufferScale(0.5f);
 			var pass = scene.Feature.SpotLightRenderPass;
-			var keyword = new UnityEngine.Rendering.LocalKeyword(pass.Material.shader, "_FULUMA_NEAR_FADE");
 
 			scene.UseNearPlaneFade(true, 0.25f);
-			Assert.IsTrue(pass.Material.IsKeywordEnabled(keyword));
-			Assert.IsTrue(pass.LowResolutionMaterial.IsKeywordEnabled(keyword));
-			Assert.AreEqual(0.25f, pass.Material.GetFloat("_FulumaNearFadeDistance"));
+			Assert.AreEqual(4f, pass.Material.GetFloat("_FulumaNearFadeScale"));
+			Assert.AreEqual(4f, pass.LowResolutionMaterial.GetFloat("_FulumaNearFadeScale"));
 
 			scene.UseNearPlaneFade(false, 0.25f);
-			Assert.IsFalse(pass.Material.IsKeywordEnabled(keyword));
-			Assert.IsFalse(pass.LowResolutionMaterial.IsKeywordEnabled(keyword));
+			Assert.AreEqual(1e30f, pass.Material.GetFloat("_FulumaNearFadeScale"));
+			Assert.AreEqual(1e30f, pass.LowResolutionMaterial.GetFloat("_FulumaNearFadeScale"));
 		}
 
 		/// <summary>

@@ -77,7 +77,6 @@ namespace Saesentsessis.Fuluma.Editor.Tools
 			new[] { "_FULUMA_DEPTH_INPUT_ATTACHMENT" },
 			new[] { "_DEPTH_LOW_RES" },
 			new[] { "_DEPTH_NONE" },
-			new[] { "_FULUMA_NEAR_FADE" },
 			new[] { "_FULUMA_FALLOFF_UNITY" },
 			new[] { "_FULUMA_POINT_LAMP" },
 			new[] { "_FULUMA_FALLOFF_UNITY", "_FULUMA_POINT_LAMP" },
