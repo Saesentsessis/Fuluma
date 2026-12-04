@@ -5,7 +5,8 @@
 // Layout follows the spot light shader:
 //   FulumaPointLightInput.hlsl        GPU data layouts, material constants, decoding
 //   FulumaPointLightStorage.hlsl      where a drawn light's data comes from, per GPU buffer type
-//   FulumaPointLightScattering.hlsl   in-scattering from a pre-integrated chord table, one slice per light profile
+//   FulumaPointLightScattering.hlsl   in-scattering from a pre-integrated chord table (one slice per light profile) or in
+//                                     closed form (unprofiled lights with the feature's Point Light Lookup Table off)
 //   FulumaPointLightForwardPass.hlsl  vertex/fragment programs
 //   ../ShaderLibrary/FulumaLightCommon.hlsl  light model constants, color decoding, phase function (shared)
 //   ../ShaderLibrary/FulumaSceneDepth.hlsl   scene depth and the distance to it along a ray (shared)
@@ -32,6 +33,8 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
         [NoScaleOffset] _FulumaPointProfileSlices("Profile Slices", 2D) = "black" {}
         _FulumaPointProfileCount("Profile Count", Float) = 1
         _FulumaPointChordScale("Chord Table Addressing", Vector) = (1, 0, 1, 0)
+        // The closed form's Henyey-Greenstein constants (FulumaPointLightRenderPass.ClosedFormPhase): a, b, m, kappa.
+        _FulumaPhase("Phase Constants", Vector) = (1, 1, 0, 1)
     }
 
     SubShader
@@ -74,7 +77,8 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
 
             // Light model (feature settings "Scattering", shared with spot lights): the phase and the falloff's window are
             // in the chord table; the light's scale (distance falloff) and the ray's padding (lamp glare), which the table's
-            // rows are baked with, are material values (_FulumaPointLightModel).
+            // rows are baked with, are material values (_FulumaPointLightModel), and so is the closed form's falloff
+            // window (FulumaPointUnityFalloff).
 
             // Lights limited by clip boxes, one variant per clip class (feature setting; only while the store uses boxes).
             #pragma multi_compile_local _ _FULUMA_CLIP_BOX_SINGLE _FULUMA_CLIP_BOX_PAIR _FULUMA_CLIP_BOX_UNION _FULUMA_CLIP_BOX_EXCLUDE _FULUMA_CLIP_BOXES
@@ -86,6 +90,17 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
             // The lookup table's column layout (feature setting Point Light Lookup Accuracy): each row along its own chord,
             // spread in sqrt (default) or asinh.
             #pragma multi_compile_local_fragment _ _FULUMA_ACCURATE_CHORD_COLUMNS
+
+            // Unprofiled lights with the feature's Point Light Lookup Table off: the closed form instead of the table (both
+            // stages: the vertex stage reads no remap), culling drawing them apart from profiled ones. Only the closed form
+            // reads the phase (the table holds it): Henyey-Greenstein adds 3 samples, in a rational variable on Accurate LODs
+            // and in phi of the phase's deviation on Fast ones (PointLightProxyDescriptor.Quality; isotropic Fast LODs draw
+            // with the Accurate variant, the same code). The pass never combines the closed form with the gradient or
+            // column keywords, nor the phase or quality ones with the table: stripping drops those variants
+            // (FulumaShaderStrippingSource.PointLightPatterns).
+            #pragma multi_compile_local _ _FULUMA_POINT_CLOSED_FORM
+            #pragma multi_compile_local_fragment _ _FULUMA_PHASE_HG
+            #pragma multi_compile_local_fragment _ _FULUMA_ONE_SAMPLE
 
             // The near-plane fade applies in this pass only (FulumaPointNearFade).
             #define FULUMA_INSIDE_PASS
@@ -129,6 +144,11 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
             // The lookup table's column layout (feature setting Point Light Lookup Accuracy): each row along its own chord,
             // spread in sqrt (default) or asinh.
             #pragma multi_compile_local_fragment _ _FULUMA_ACCURATE_CHORD_COLUMNS
+
+            // The closed form, its phase and quality (see the inside pass).
+            #pragma multi_compile_local _ _FULUMA_POINT_CLOSED_FORM
+            #pragma multi_compile_local_fragment _ _FULUMA_PHASE_HG
+            #pragma multi_compile_local_fragment _ _FULUMA_ONE_SAMPLE
 
             #include "FulumaPointLightInput.hlsl"
             #include "FulumaPointLightForwardPass.hlsl"

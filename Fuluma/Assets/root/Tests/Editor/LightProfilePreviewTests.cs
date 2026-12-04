@@ -64,6 +64,44 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			CollectionAssert.AreNotEqual(first.GetPixels32(), changed.GetPixels32(), "A flat curve looks different from the window.");
 		}
 
+		/// <summary>
+		/// The Light Profile Inspector's preview: <see cref="LightProfilePreview.InspectorRows"/> rows in the table's 2:1
+		/// shape, cached apart from the small one; a two-color profile is tinted by both colors (pure red core, pure blue edge:
+		/// red and blue in the picture, no green), and recoloring it gives a new preview.
+		/// </summary>
+		[Test]
+		public void InspectorPreview_HasItsSize_AndATwoColorProfileIsTinted()
+		{
+			var slice = new PointLightChordSlice(Model(0.3f), _profile);
+			var large = LightProfilePreview.Get(slice, LightProfilePreview.InspectorRows);
+			Assert.AreEqual(LightProfilePreview.InspectorRows, large.height);
+			Assert.AreEqual(2 * LightProfilePreview.InspectorRows, large.width);
+			Assert.AreNotSame(large, LightProfilePreview.Get(slice), "The small preview is its own texture.");
+
+			_profile.ColorMode = LightProfileColorMode.TwoColorGradient;
+			_profile.CoreColor = Color.red;
+			_profile.EdgeColor = Color.blue;
+			var colored = new PointLightChordSlice(Model(0.3f), _profile, colored: true);
+			var tinted = LightProfilePreview.Get(colored, LightProfilePreview.InspectorRows);
+			var red = 0;
+			var green = 0;
+			var blue = 0;
+			foreach (var pixel in tinted.GetPixels32())
+			{
+				red = math.max(red, pixel.r);
+				green = math.max(green, pixel.g);
+				blue = math.max(blue, pixel.b);
+			}
+
+			Assert.Greater(red, 0, "The core color shows.");
+			Assert.Greater(blue, 0, "The edge color shows.");
+			Assert.AreEqual(0, green, "Neither color has green.");
+
+			_profile.EdgeColor = Color.green;
+			Assert.AreNotSame(tinted, LightProfilePreview.Get(new PointLightChordSlice(Model(0.3f), _profile, colored: true),
+				LightProfilePreview.InspectorRows), "Recoloring makes a new preview.");
+		}
+
 		[Test]
 		public void RawTableProfile_PreviewsItsOwnTexture_OrTheModelWithoutOne()
 		{

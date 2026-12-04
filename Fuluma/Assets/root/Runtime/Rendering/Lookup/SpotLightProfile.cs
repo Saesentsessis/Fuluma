@@ -4,11 +4,12 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 {
 	/// <summary>
 	/// A <see cref="LightProfile"/> for spot lights: the haze's scattering and falloff as for any light, plus the
-	/// <see cref="AngularProfile"/>, the shape of the cone's penumbra. Spot lights pick it from the render feature's Spot Light
-	/// Profiles (<c>SpotLightData.Profile</c>); a profiled spot light draws through the lookup table.
+	/// <see cref="AngularProfile"/>, the shape of the cone's penumbra. Spot lights take it through their store
+	/// (<c>LightStore.SetProfile</c>); a profiled spot light draws through the lookup table. Point lights ignore the
+	/// angular profile.
 	/// </summary>
 	/// <remarks>
-	/// A plain <see cref="LightProfile"/> in the Spot Light Profiles draws with the default penumbra (the angular profile
+	/// A spot light with a plain <see cref="LightProfile"/> draws with the default penumbra (the angular profile
 	/// <c>(1 - x)^2</c>). A two-color gradient colors spot lights as it does point lights.
 	/// </remarks>
 	[CreateAssetMenu(fileName = "New Spot Light Profile", menuName = "Saesentsessis/Fuluma/Spot Light Profile")]
@@ -25,6 +26,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 
 		[System.NonSerialized] private int _seenAngularHash;
 		[System.NonSerialized] private bool _seenAngular;
+		[System.NonSerialized] private int _angularVersion;
 
 		/// <summary>
 		/// The penumbra's brightness over x, 0 at the inner cone to 1 at the outer cone (values are clamped to 0-1). The curve
@@ -44,7 +46,15 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		/// Changes whenever the angular profile does (its row of the angular texture is rewritten, <c>SpotLightProfileFit</c>);
 		/// edits to the light profile's own fields change its other versions instead.
 		/// </summary>
-		internal int AngularVersion { get; private set; }
+		internal int AngularVersion
+		{
+			get => _angularVersion;
+			private set
+			{
+				_angularVersion = value;
+				CountChange();
+			}
+		}
 
 		protected override void OnValidate()
 		{

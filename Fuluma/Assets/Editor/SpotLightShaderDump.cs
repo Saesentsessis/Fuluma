@@ -76,7 +76,18 @@ namespace Saesentsessis.Fuluma.Editor.Tools
 			new[] { "_FULUMA_CONSTANT_BUFFERS" },
 			new[] { "_FULUMA_CONSTANT_BUFFERS_LARGE" },
 			new[] { "_FULUMA_CONSTANT_BUFFERS", "_FULUMA_CLIP_BOX_SINGLE" },
-			new[] { "_FULUMA_CONSTANT_BUFFERS", "_FULUMA_CLIP_BOXES" }
+			new[] { "_FULUMA_CONSTANT_BUFFERS", "_FULUMA_CLIP_BOXES" },
+			// The closed form (unprofiled lights with the feature's Point Light Lookup Table off): isotropic, Henyey-Greenstein
+			// Accurate and Fast, and with clip boxes.
+			new[] { "_FULUMA_POINT_CLOSED_FORM" },
+			new[] { "_FULUMA_POINT_CLOSED_FORM", "_FULUMA_PHASE_HG" },
+			new[] { "_FULUMA_POINT_CLOSED_FORM", "_FULUMA_PHASE_HG", "_FULUMA_ONE_SAMPLE" },
+			new[] { "_FULUMA_POINT_CLOSED_FORM", "_FULUMA_CLIP_BOX_SINGLE" },
+			new[] { "_FULUMA_POINT_CLOSED_FORM", "_FULUMA_CLIP_BOX_PAIR" },
+			new[] { "_FULUMA_POINT_CLOSED_FORM", "_FULUMA_CLIP_BOX_EXCLUDE" },
+			new[] { "_FULUMA_POINT_CLOSED_FORM", "_FULUMA_CLIP_BOXES" },
+			new[] { "_FULUMA_POINT_CLOSED_FORM", "_FULUMA_PHASE_HG", "_FULUMA_CLIP_BOXES" },
+			new[] { "_FULUMA_POINT_CLOSED_FORM", "_FULUMA_CONSTANT_BUFFERS" }
 		};
 
 		private static readonly (ShaderCompilerPlatform platform, BuildTarget target, string extension)[] Targets =

@@ -5,7 +5,7 @@ Component: `FakeLightClipBox` (**GameObject > Light > Volumetric > Fake Light Cl
 An oriented box that limits where fake lights glow. Lights reference up to four boxes, each as Keep (the light
 exists only inside) or Subtract (the light is removed inside).
 
-<!-- Image: a selected clip box with its box handle around a room, and a light's Clip Boxes slots referencing it. -->
+![A selected Fake Light Clip Box: its box handle in the Scene view, and the Inspector with the registration note, Override Store, Sync Transform and the Shape's center and size](https://raw.githubusercontent.com/Saesentsessis/Fuluma/main/resources/images/FakeLightClipBoxInspector.png)
 
 ## Overview
 

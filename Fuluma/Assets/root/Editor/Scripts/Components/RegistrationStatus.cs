@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Text;
 using Saesentsessis.Fuluma.Core;
+using Saesentsessis.Fuluma.Rendering.Lookup;
 using UnityEditor;
 using UnityEngine;
 
@@ -9,7 +10,8 @@ namespace Saesentsessis.Fuluma.Editor.Components
 	/// <summary>
 	/// The status box at the top of a fake light's or clip box's Inspector: whether the component is registered, in which
 	/// store and pool (or why not), and which renderers draw that store, with a warning when none does, when a quality
-	/// level doesn't, or (for clip boxes) when the drawing feature has clip boxes off.
+	/// level doesn't, (for clip boxes) when the drawing feature has clip boxes off, or (for a light with a profile) when
+	/// it has the light type's Profiles, or for a two-color profile Profile Colors, off.
 	/// </summary>
 	/// <remarks>
 	/// Built only on Layout events (so Layout and Repaint see the same text and height), and only when the registration
@@ -40,6 +42,9 @@ namespace Saesentsessis.Fuluma.Editor.Components
 		private LightStore _builtStore;
 		private LightTransformMode _builtMode;
 		private string _builtReason;
+		private FakeLightType _builtType;
+		private LightProfile _builtProfile;
+		private bool _builtTwoColor;
 
 		/// <summary>
 		/// Draws the status box (layout version).
@@ -50,34 +55,42 @@ namespace Saesentsessis.Fuluma.Editor.Components
 		/// <param name="store">The store it is registered in, when registered.</param>
 		/// <param name="mode">Its pool, when registered.</param>
 		/// <param name="reason">Why it isn't registered, when it isn't.</param>
+		/// <param name="lightType">A light's type (its profile warnings name its type's fidelity features).</param>
+		/// <param name="profile">A light's profile (null: none, no profile warning).</param>
 		public void Draw(Subject subject, LightStore overrideStore, bool registered, LightStore store, LightTransformMode mode,
-			in RegistrationIssue reason)
+			in RegistrationIssue reason, FakeLightType lightType = FakeLightType.Spot, LightProfile profile = null)
 		{
-			if (Event.current.type == EventType.Layout && NeedsRefresh(overrideStore, registered, store, mode, reason))
-				Build(subject, overrideStore, registered, store, mode, reason);
+			if (Event.current.type == EventType.Layout && NeedsRefresh(overrideStore, registered, store, mode, reason, lightType, profile))
+				Build(subject, overrideStore, registered, store, mode, reason, lightType, profile);
 
 			EditorGUILayout.HelpBox(_message, _type);
 		}
 
 		private bool NeedsRefresh(LightStore overrideStore, bool registered, LightStore store, LightTransformMode mode,
-			in RegistrationIssue reason)
+			in RegistrationIssue reason, FakeLightType lightType, LightProfile profile)
 		{
 			var shownStore = registered ? store : overrideStore;
 			return EditorApplication.timeSinceStartup >= _nextRefresh
 			       || registered != _builtRegistered
 			       || shownStore != _builtStore
 			       || (registered && mode != _builtMode)
-			       || (registered == false && ReferenceEquals(reason.Text, _builtReason) == false);
+			       || (registered == false && ReferenceEquals(reason.Text, _builtReason) == false)
+			       || lightType != _builtType
+			       || profile != _builtProfile
+			       || (profile != null && profile.HasTwoColorGradient != _builtTwoColor);
 		}
 
 		private void Build(Subject subject, LightStore overrideStore, bool registered, LightStore store, LightTransformMode mode,
-			in RegistrationIssue reason)
+			in RegistrationIssue reason, FakeLightType lightType, LightProfile profile)
 		{
 			_nextRefresh = EditorApplication.timeSinceStartup + RefreshInterval;
 			_builtRegistered = registered;
 			_builtStore = registered ? store : overrideStore;
 			_builtMode = mode;
 			_builtReason = reason.Text;
+			_builtType = lightType;
+			_builtProfile = profile;
+			_builtTwoColor = profile != null && profile.HasTwoColorGradient;
 
 			var storeName = registered && store != null ? store.name
 				: overrideStore != null ? overrideStore.name
@@ -91,6 +104,8 @@ namespace Saesentsessis.Fuluma.Editor.Components
 
 			StoreFeatureLookup.Find(overrideStore, _lookup);
 			AppendDrawing(subject, overrideStore == null, storeName);
+			if (subject == Subject.Light && profile != null && _lookup.DrawingRenderers.Count > 0)
+				AppendProfile(lightType, profile);
 
 			_message = _builder.ToString();
 		}
@@ -147,6 +162,32 @@ namespace Saesentsessis.Fuluma.Editor.Components
 			{
 				AppendList(" Clip Boxes is off in the feature's Fidelity Features on: ", _lookup.NoClipBoxRenderers);
 				_builder.Insert(_builder.Length - 1, " (no effect there)");
+				Raise(MessageType.Warning);
+			}
+		}
+
+		/// <summary>
+		/// Warns when a renderer drawing the store doesn't draw the light's profile (its type's Profiles off: drawn like an
+		/// unprofiled light) or, for a two-color profile, its gradient (Profile Colors off: drawn monochrome).
+		/// </summary>
+		private void AppendProfile(FakeLightType lightType, LightProfile profile)
+		{
+			var point = lightType == FakeLightType.Point;
+			var noProfiles = point ? _lookup.NoPointProfileRenderers : _lookup.NoSpotProfileRenderers;
+			if (noProfiles.Count > 0)
+			{
+				AppendList(point ? " Point Light Profiles is off in the feature's Fidelity Features on: "
+					: " Spot Light Profiles is off in the feature's Fidelity Features on: ", noProfiles);
+				_builder.Insert(_builder.Length - 1, " (the profile is ignored there)");
+				Raise(MessageType.Warning);
+			}
+
+			var noColors = point ? _lookup.NoPointProfileColorRenderers : _lookup.NoSpotProfileColorRenderers;
+			if (profile.HasTwoColorGradient && noColors.Count > 0)
+			{
+				AppendList(point ? " Point Light Profile Colors is off in the feature's Fidelity Features on: "
+					: " Spot Light Profile Colors is off in the feature's Fidelity Features on: ", noColors);
+				_builder.Insert(_builder.Length - 1, " (drawn monochrome there)");
 				Raise(MessageType.Warning);
 			}
 		}

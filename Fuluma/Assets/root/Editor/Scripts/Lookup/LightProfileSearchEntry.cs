@@ -1,22 +1,20 @@
-using System;
-using System.Collections.Generic;
-using UnityEditor.Experimental.GraphView;
+using Saesentsessis.Fuluma.Rendering.Lookup;
 using UnityEngine;
 
 namespace Saesentsessis.Fuluma.Editor.Lookup
 {
 	/// <summary>
-	/// One profile choice: the index a light stores, the shown name and its preview (may be null).
+	/// One profile choice: the profile (null: none, the Scattering settings), the shown name and its preview (may be null).
 	/// </summary>
 	internal readonly struct LightProfileSearchEntry
 	{
-		public readonly int Index;
+		public readonly LightProfile Profile;
 		public readonly string Name;
 		public readonly Texture2D Preview;
 
-		public LightProfileSearchEntry(int index, string name, Texture2D preview)
+		public LightProfileSearchEntry(LightProfile profile, string name, Texture2D preview)
 		{
-			Index = index;
+			Profile = profile;
 			Name = name;
 			Preview = preview;
 		}

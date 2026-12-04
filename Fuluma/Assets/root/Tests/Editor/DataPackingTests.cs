@@ -524,7 +524,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 			var point = PointLightData.Default;
 			point.Range = 3f;
-			point.Profile = 2;
+			point.Intensity = 2f;
 			union = point;
 			Assert.AreEqual(point, union.Point);
 

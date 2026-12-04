@@ -25,6 +25,18 @@ namespace Saesentsessis.Fuluma.Editor.Components
 		/// <summary>Renderers drawing the store with the feature's Clip Boxes fidelity feature off.</summary>
 		public readonly List<string> NoClipBoxRenderers = new();
 
+		/// <summary>Renderers drawing the store with the feature's Spot Light Profiles fidelity feature off.</summary>
+		public readonly List<string> NoSpotProfileRenderers = new();
+
+		/// <summary>Renderers drawing the store with Spot Light Profiles on but Spot Light Profile Colors off.</summary>
+		public readonly List<string> NoSpotProfileColorRenderers = new();
+
+		/// <summary>Renderers drawing the store with the feature's Point Light Profiles fidelity feature off.</summary>
+		public readonly List<string> NoPointProfileRenderers = new();
+
+		/// <summary>Renderers drawing the store with Point Light Profiles on but Point Light Profile Colors off.</summary>
+		public readonly List<string> NoPointProfileColorRenderers = new();
+
 		/// <summary>Quality levels whose pipeline draws the store on no renderer.</summary>
 		public readonly List<string> MissingLevels = new();
 
@@ -39,6 +51,10 @@ namespace Saesentsessis.Fuluma.Editor.Components
 			DrawingRenderers.Clear();
 			DisabledRenderers.Clear();
 			NoClipBoxRenderers.Clear();
+			NoSpotProfileRenderers.Clear();
+			NoSpotProfileColorRenderers.Clear();
+			NoPointProfileRenderers.Clear();
+			NoPointProfileColorRenderers.Clear();
 			MissingLevels.Clear();
 			AnyUniversalPipeline = false;
 			LevelCount = 0;

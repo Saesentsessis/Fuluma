@@ -383,16 +383,15 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var data = RenderScene.DefaultTestLight();
 			data.InnerAngleDegrees = innerAngle;
 			data.OuterAngleDegrees = outerAngle;
-			data.Profile = lightProfile;
 
 			if (clipBoxes != null)
 			{
 				scene.UseClipBoxes(true, clipBoxPieceLimit);
-				scene.AddLight(lightPosition, Quaternion.LookRotation(lightDirection), data, clipBoxes(scene));
+				scene.AddLight(lightPosition, Quaternion.LookRotation(lightDirection), data, lightProfile, clipBoxes(scene));
 			}
 			else
 			{
-				scene.AddLight(lightPosition, Quaternion.LookRotation(lightDirection), data);
+				scene.AddLight(lightPosition, Quaternion.LookRotation(lightDirection), data, lightProfile);
 			}
 
 			scene.Feature.ForceGeneralClipVariant = forceGeneralClipVariant;
@@ -2026,37 +2025,46 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		}
 
 		/// <summary>
-		/// A profile index that names no set profile (0, an empty entry, past the list) draws unprofiled: exactly as the
-		/// light without a profile.
+		/// A light without a profile, with Spot Light Profiles off, or whose profile was destroyed after it was set, draws
+		/// unprofiled: exactly as the light without a profile; with the profile drawn, its own glow.
 		/// </summary>
 		[Test]
-		public void Render_SpotProfile_UnsetIndices_DrawUnprofiled()
+		public void Render_SpotProfile_NoneOffOrDestroyed_DrawUnprofiled()
 		{
 			var profile = SpotProfile(0.9f, 1f);
 			try
 			{
-				double Render(ushort lightProfile)
+				double Render(int lightProfile, bool profiles, System.Func<LightProfile> replacement = null)
 				{
 					using var scene = new RenderScene(size: 48);
 					scene.SetCamera(Vector3.zero, Vector3.forward);
-					scene.UseSpotLightProfiles(profile, null);
-					var data = RenderScene.DefaultTestLight();
-					data.Profile = lightProfile;
-					scene.AddLight(new Vector3(-3f, 0f, 6f), Quaternion.LookRotation(Vector3.right), data);
-					var glow = scene.RenderLightContribution(() =>
+					scene.UseSpotLightProfiles(profile);
+					scene.UseProfileFeatures(profiles, true, true, true);
+					scene.AddLight(new Vector3(-3f, 0f, 6f), Quaternion.LookRotation(Vector3.right), RenderScene.DefaultTestLight(),
+						lightProfile);
+					var partitioned = false;
+					var glow = scene.RenderFrames(1, (_, lights) =>
 					{
-						var pass = scene.Feature.SpotLightRenderPass;
-						Assert.AreEqual(lightProfile == 1, pass.Culler.PartitionedByProfile && pass.SliceOfProfile(lightProfile) >= 0);
-					});
+						if (replacement == null)
+							return;
+
+						// Set, then destroyed before the frame: the store reads it as none.
+						var doomed = replacement();
+						Assert.IsTrue(scene.Feature.Store.SetProfile(lights[0], doomed));
+						Object.DestroyImmediate(doomed);
+						Assert.IsTrue(scene.Feature.Store.TryGetProfile(lights[0], out var read));
+						Assert.IsNull(read, "A destroyed profile reads as none.");
+					}, _ => partitioned = scene.Feature.SpotLightRenderPass.Culler.PartitionedByProfile)[0];
+					Assert.AreEqual(lightProfile == 1 && profiles && replacement == null, partitioned, "Profiled lights drawn apart.");
 					Assert.AreEqual(0, glow.BadPixelCount);
 					return Total(glow);
 				}
 
-				var unprofiled = Render(0);
+				var unprofiled = Render(0, true);
 				Assert.Greater(unprofiled, 0.0);
-				Assert.AreEqual(unprofiled, Render(2), unprofiled * 1e-6, "An empty entry.");
-				Assert.AreEqual(unprofiled, Render(7), unprofiled * 1e-6, "Past the list.");
-				Assert.AreNotEqual(unprofiled, Render(1), "The profile's own glow (linear penumbra, g 0.9).");
+				Assert.AreEqual(unprofiled, Render(1, false), unprofiled * 1e-6, "Spot Light Profiles off.");
+				Assert.AreEqual(unprofiled, Render(1, true, () => SpotProfile(0.5f, 1f)), unprofiled * 1e-6, "A destroyed profile.");
+				Assert.AreNotEqual(unprofiled, Render(1, true), "The profile's own glow (linear penumbra, g 0.9).");
 			}
 			finally
 			{
@@ -2065,42 +2073,117 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		}
 
 		/// <summary>
-		/// The Spot Light Profiles list has no length limit: a profile far down the list (index 40) draws exactly as the same
-		/// profile at index 1 (the shader's per-profile rows are keyed by table slice, not by profile index).
+		/// A profile on a high slot of the store's table (taken after 299 others, by point lights whose profiles the spot pass
+		/// ignores: past the remap's first row of 256 slots) draws exactly as on a low one (the shader's per-profile rows are
+		/// keyed by table slice, not by slot; the remap is laid out in rows of 256 slots).
 		/// </summary>
 		[Test]
-		public void Render_SpotProfile_FarDownTheList_DrawsAsAtTheTop()
+		public void Render_SpotProfile_OnAHighSlot_DrawsAsOnALowOne()
 		{
 			var profile = SpotProfile(0.7f, 1f);
+			var others = new LightProfile[299];
+			for (var i = 0; i < others.Length; i++)
+				others[i] = ScriptableObject.CreateInstance<LightProfile>();
+
 			try
 			{
-				double Render(ushort lightProfile)
+				double Render(bool highSlot)
 				{
-					var profiles = new LightProfile[40];
-					profiles[lightProfile - 1] = profile;
 					using var scene = new RenderScene(size: 48);
 					scene.SetCamera(Vector3.zero, Vector3.forward);
-					scene.UseSpotLightProfiles(profiles);
-					var data = RenderScene.DefaultTestLight();
-					data.Profile = lightProfile;
-					scene.AddLight(new Vector3(-3f, 0f, 6f), Quaternion.LookRotation(Vector3.right), data);
+					scene.UseProfileFeatures(true, true, false, true);
+					scene.UseSpotLightProfiles(profile);
+					var store = scene.Feature.Store;
+					var behind = new System.Collections.Generic.List<LightHandle>();
+					if (highSlot)
+					{
+						foreach (var other in others)
+						{
+							var light = store.AddPointLight(new float3(0f, 0f, -20f), RenderScene.DefaultTestPointLight());
+							Assert.IsTrue(store.SetProfile(light, other));
+							behind.Add(light);
+						}
+					}
+
+					scene.AddLight(new Vector3(-3f, 0f, 6f), Quaternion.LookRotation(Vector3.right), RenderScene.DefaultTestLight(), 1);
+					var slot = 0;
 					var glow = scene.RenderLightContribution(() =>
 					{
 						var pass = scene.Feature.SpotLightRenderPass;
 						AssertDrewProfiled()(pass);
-						Assert.GreaterOrEqual(pass.SliceOfProfile(lightProfile), 0);
+						slot = store.ProfileSlotOf(profile);
+						Assert.GreaterOrEqual(pass.SliceOfProfile(slot), 0);
 					});
+
+					foreach (var light in behind)
+						store.Remove(light);
+
+					// Slots are reused (the store is the renderer's, shared by every test): the 300th one taken is past the first row.
+					if (highSlot)
+						Assert.Greater(slot, 256, "The profile's slot.");
 					Assert.AreEqual(0, glow.BadPixelCount);
 					return Total(glow);
 				}
 
-				var first = Render(1);
+				var first = Render(false);
 				Assert.Greater(first, 0.0);
-				Assert.AreEqual(first, Render(40), first * 1e-6);
+				Assert.AreEqual(first, Render(true), first * 1e-6);
 			}
 			finally
 			{
 				Object.DestroyImmediate(profile);
+				foreach (var other in others)
+					Object.DestroyImmediate(other);
+			}
+		}
+
+		/// <summary>
+		/// Spot Light Profile Colors off: a two-color profile draws monochrome, its own integral in the light's color (what
+		/// the same profile without color draws), with the profiled (not the two-color) variant.
+		/// </summary>
+		[Test]
+		public void Render_SpotProfile_ColorsOff_DrawsMonochrome()
+		{
+			var colored = SpotProfile(0.6f, 1f);
+			colored.ColorMode = LightProfileColorMode.TwoColorGradient;
+			colored.CoreColor = new Color(1f, 0.45f, 0.1f);
+			colored.EdgeColor = new Color(0.15f, 0.4f, 1f);
+			var monochrome = SpotProfile(0.6f, 1f);
+			try
+			{
+				LightContribution Render(LightProfile profile, bool colors)
+				{
+					using var scene = new RenderScene(size: 48);
+					scene.SetCamera(Vector3.zero, Vector3.forward);
+					scene.UseProfileFeatures(true, colors, true, true);
+					scene.UseSpotLightProfiles(profile);
+					scene.AddLight(new Vector3(-3f, 0f, 6f), Quaternion.LookRotation(Vector3.right), RenderScene.DefaultTestLight(), 1);
+					return scene.RenderLightContribution(() =>
+					{
+						var pass = scene.Feature.SpotLightRenderPass;
+						AssertDrewProfiled()(pass);
+						Assert.AreEqual(-1, pass.ColoredSliceOfProfile(profile), "No gradient slice.");
+					});
+				}
+
+				var degraded = Render(colored, false);
+				var plain = Render(monochrome, true);
+				Assert.Greater(Total(plain), 0.0);
+				Assert.AreEqual(0, degraded.BadPixelCount);
+				for (var y = 0; y < 48; y++)
+				for (var x = 0; x < 48; x++)
+				{
+					var a = degraded.Pixel(x, y);
+					var b = plain.Pixel(x, y);
+					Assert.AreEqual(b.r, a.r, 1e-3f + 1e-3f * b.r, $"({x}, {y}) red");
+					Assert.AreEqual(b.g, a.g, 1e-3f + 1e-3f * b.g, $"({x}, {y}) green");
+					Assert.AreEqual(b.b, a.b, 1e-3f + 1e-3f * b.b, $"({x}, {y}) blue");
+				}
+			}
+			finally
+			{
+				Object.DestroyImmediate(colored);
+				Object.DestroyImmediate(monochrome);
 			}
 		}
 
@@ -2124,7 +2207,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var lightPosition = new Vector3(lx, ly, lz);
 			var lightDirection = new Vector3(dx, dy, dz).normalized;
 			var data = RenderScene.DefaultTestLight();
-			data.Profile = 1;
 			var rays = new List<Ray>();
 			var profile = SpotProfile(anisotropy);
 			try
@@ -2134,7 +2216,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				{
 					scene.SetCamera(Vector3.zero, Vector3.forward, fieldOfView);
 					scene.UseSpotLightProfiles(profile);
-					scene.AddLight(lightPosition, Quaternion.LookRotation(lightDirection), data);
+					scene.AddLight(lightPosition, Quaternion.LookRotation(lightDirection), data, 1);
 					for (var y = 0; y < size; y++)
 					for (var x = 0; x < size; x++)
 						rays.Add(scene.PixelRay(x, y));

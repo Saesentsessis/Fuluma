@@ -31,15 +31,18 @@ namespace Saesentsessis.Fuluma.Editor.Proxy
 			"Drag a boundary to change where a LOD ends; right-click a LOD to insert or delete. Screen size is a light's "
 			+ "bounding-sphere diameter over the screen height. The last LOD takes every smaller light.");
 
-		private SerializedProperty _lods;
+		// Editors are ScriptableObjects: Unity keeps their serializable private fields over a code reload, but not the
+		// SerializedProperty array. A kept count with an emptied property array skipped the cache refresh and indexed past
+		// it, so none of this cache survives a reload.
+		[NonSerialized] private SerializedProperty _lods;
 
 		/// <summary>
 		/// Each LOD's <c>screenSize</c> property, looked up once per array change (lookups allocate).
 		/// </summary>
-		private SerializedProperty[] _screenSizeProperties = Array.Empty<SerializedProperty>();
+		[NonSerialized] private SerializedProperty[] _screenSizeProperties = Array.Empty<SerializedProperty>();
 
-		private float[] _screenSizes = Array.Empty<float>();
-		private int _cachedCount = -1;
+		[NonSerialized] private float[] _screenSizes = Array.Empty<float>();
+		[NonSerialized] private int _cachedCount = -1;
 		private int _selected;
 
 		/// <summary>
@@ -118,7 +121,7 @@ namespace Saesentsessis.Fuluma.Editor.Proxy
 		private int ReadScreenSizes()
 		{
 			var count = _lods.arraySize;
-			if (count != _cachedCount)
+			if (count != _cachedCount || _screenSizeProperties.Length < count)
 				CacheScreenSizeProperties(count);
 
 			for (var i = 0; i < count; i++)

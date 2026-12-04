@@ -3,6 +3,7 @@ using NUnit.Framework;
 using Saesentsessis.Fuluma.Core;
 using Saesentsessis.Fuluma.Data;
 using Saesentsessis.Fuluma.Rendering.Components;
+using Saesentsessis.Fuluma.Rendering.Lookup;
 using UnityEngine;
 
 namespace Saesentsessis.Fuluma.Tests.Editor
@@ -175,30 +176,37 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		}
 
 		/// <summary>
-		/// The component's profile index reaches the fake light, spot and point alike: set before registration, changed
-		/// later (pushed at once by the setter), and kept when the Light's type changes.
+		/// The component's profile reaches the fake light, spot and point alike: set before registration, changed later
+		/// (pushed at once by the setter), kept when the Light's type changes, and cleared with null.
 		/// </summary>
 		[Test]
 		public void Profile_ReachesTheFakeLight_SpotAndPoint()
 		{
+			var first = Track(ScriptableObject.CreateInstance<LightProfile>());
+			var second = Track(ScriptableObject.CreateInstance<LightProfile>());
 			var (light, linked) = CreateLinkedSpotLight();
-			linked.Profile = 3;
+			linked.Profile = first;
 			light.gameObject.SetActive(true);
 
-			Assert.AreEqual(3, _store.GetSpotLights(LightTransformMode.Static)[0].Profile);
-			var expected = Expected(light, 1f);
-			expected.Profile = 3;
-			Assert.AreEqual(Packed(expected), _store.GetSpotLights(LightTransformMode.Static)[0]);
+			Assert.IsTrue(linked.TryGetRegistration(out _, out var handle));
+			Assert.IsTrue(_store.TryGetProfile(handle, out var read));
+			Assert.AreSame(first, read);
+			var expected = Packed(Expected(light, 1f));
+			expected.Profile = (ushort)_store.ProfileSlotOf(first);
+			Assert.AreEqual(expected, _store.GetSpotLights(LightTransformMode.Static)[0]);
 
-			linked.Profile = 1;
-			Assert.AreEqual(1, _store.GetSpotLights(LightTransformMode.Static)[0].Profile, "The setter pushes the change.");
+			linked.Profile = second;
+			Assert.AreEqual(_store.ProfileSlotOf(second), _store.GetSpotLights(LightTransformMode.Static)[0].Profile,
+				"The setter pushes the change.");
 
 			light.type = LightType.Point;
 			LinkedFakeLightSystem.PollAll();
 			Assert.AreEqual(1, _store.StaticPointLightCount);
-			Assert.AreEqual(1, _store.GetPointLights(LightTransformMode.Static)[0].Profile);
+			Assert.IsTrue(linked.TryGetRegistration(out _, out handle));
+			Assert.IsTrue(_store.TryGetProfile(handle, out read));
+			Assert.AreSame(second, read, "Kept by the point light the type change made.");
 
-			linked.Profile = 0;
+			linked.Profile = null;
 			Assert.AreEqual(0, _store.GetPointLights(LightTransformMode.Static)[0].Profile);
 		}
 

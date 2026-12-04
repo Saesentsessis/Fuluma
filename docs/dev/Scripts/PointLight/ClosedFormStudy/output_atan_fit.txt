@@ -1,0 +1,18 @@
+FXC / Abramowitz-Stegun 4.4.49 (5 terms)     max abs 1.15e-05  max rel 1.34e-04  float32: abs 1.15e-05 rel 1.34e-04
+    0.999866, -0.3302995, 0.180141, -0.085133, 0.0208351
+shared FulumaAtan2NonNegativeY (4 terms)     max abs 2.08e-02  max rel 2.65e-02  float32: abs 2.08e-02 rel 2.65e-02
+    0.999866, -0.3302995, 0.180141, -0.085133
+5 terms, minimax relative                    max abs 2.68e-05  max rel 3.41e-05  float32: abs 2.68e-05 rel 3.41e-05
+    0.999973213, -0.331803083, 0.18572827, -0.092748066, 0.0242745848
+5 terms, first = 1, minimax relative         max abs 3.13e-05  max rel 3.98e-05  float32: abs 3.13e-05 rel 3.99e-05
+    1, -0.332204154, 0.187259935, -0.0948671284, 0.0252407897
+5 terms, first = 1, minimax absolute         max abs 1.72e-05  max rel 5.76e-05  float32: abs 1.73e-05 rel 5.77e-05
+    1, -0.331685184, 0.184490343, -0.0904494348, 0.0230596272
+4 terms, minimax relative                    max abs 1.89e-04  max rel 2.41e-04  float32: abs 1.89e-04 rel 2.41e-04
+    0.999810456, -0.326216701, 0.156668807, -0.0450537218
+4 terms, minimax absolute                    max abs 8.14e-05  max rel 7.86e-04  float32: abs 8.15e-05 rel 7.86e-04
+    0.999213741, -0.321174211, 0.146262576, -0.0389852215
+4 terms, first = 1, minimax relative         max abs 2.29e-04  max rel 2.92e-04  float32: abs 2.29e-04 rel 2.92e-04
+    1, -0.327918904, 0.160269717, -0.0471819836
+6 terms, minimax relative                    max abs 3.90e-06  max rel 4.97e-06  float32: abs 3.95e-06 rel 5.02e-06
+    0.999996092, -0.333017835, 0.195822478, -0.121762643, 0.0580766743, -0.0137205069

@@ -83,7 +83,7 @@ namespace Saesentsessis.Fuluma.Data
 		/// <summary>
 		/// Packs a spot light's parameters. The angles are clamped first (see
 		/// <see cref="SpotLightData.OuterAngleDegrees"/> and <see cref="SpotLightData.InnerAngleDegrees"/>); the
-		/// intensity is rounded to a half.
+		/// intensity is rounded to a half. The profile slot is 0: the store sets it (<see cref="PackedSpotLightData.Profile"/>).
 		/// </summary>
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
 		public static PackedSpotLightData Pack(this SpotLightData data)
@@ -104,15 +104,14 @@ namespace Saesentsessis.Fuluma.Data
 				PackedColor = Utils.ColorUtils.ToPackedRgba(data.Color),
 				Range = data.Range,
 				OneMinusCosOuter = outer,
-				Profile = data.Profile,
 				AngleScale = (half)(1f / math.max(1.0e-4f, (float)outer - oneMinusCos.x)),
 				Intensity = PackIntensity(data.Intensity)
 			};
 		}
 
 		/// <summary>
-		/// Packs a point light's color, intensity (rounded to a half) and profile. Its range goes into
-		/// <see cref="PackedPointTransformData"/>.
+		/// Packs a point light's color and intensity (rounded to a half). Its range goes into
+		/// <see cref="PackedPointTransformData"/>; its profile slot is the store's (<see cref="PackedPointLightData.Profile"/>).
 		/// </summary>
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
 		public static PackedPointLightData Pack(this PointLightData data)
@@ -120,8 +119,7 @@ namespace Saesentsessis.Fuluma.Data
 			return new PackedPointLightData
 			{
 				PackedColor = Utils.ColorUtils.ToPackedRgba(data.Color),
-				Intensity = PackIntensity(data.Intensity),
-				Profile = data.Profile
+				Intensity = PackIntensity(data.Intensity)
 			};
 		}
 

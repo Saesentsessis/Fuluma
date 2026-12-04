@@ -52,6 +52,11 @@ namespace Saesentsessis.Fuluma.Core
 		public int ClipBoxCount => _clipBoxes.Count;
 
 		/// <summary>
+		/// Box indices the store holds memory for (0 before its first light or box).
+		/// </summary>
+		internal int ClipBoxCapacity => _clipBoxes.Capacity;
+
+		/// <summary>
 		/// Adds a clip box at a fixed placement. It moves only through <c>SetClipBoxPlacement</c>.
 		/// </summary>
 		/// <param name="placement">World position and rotation of the box's space.</param>

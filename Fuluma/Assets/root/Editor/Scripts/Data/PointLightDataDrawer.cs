@@ -1,5 +1,5 @@
+using System;
 using Saesentsessis.Fuluma.Data;
-using Saesentsessis.Fuluma.Rendering.URP;
 using UnityEditor;
 using UnityEngine;
 #if UNITY_6000_5_OR_NEWER
@@ -14,8 +14,8 @@ namespace Saesentsessis.Fuluma.Editor.Data
 #endif
 	/// <summary>
 	/// Draws <see cref="PointLightData"/>: color with a line explaining what its alpha does, intensity and range, as
-	/// <see cref="SpotLightDataDrawer"/> does without the cone angles, then the light profile from the render feature's
-	/// Point Light Profiles (<see cref="LightProfileField"/>).
+	/// <see cref="SpotLightDataDrawer"/> does without the cone angles. The light's profile is the component's own field
+	/// (<see cref="LightProfileField"/>).
 	/// </summary>
 	/// <remarks>
 	/// Cheap per repaint: fixed height, and the alpha line is formatted again only when the alpha or the intensity changes.
@@ -24,14 +24,13 @@ namespace Saesentsessis.Fuluma.Editor.Data
 	internal sealed class PointLightDataDrawer : PropertyDrawer
 	{
 		/// <summary>
-		/// Rows: header, color, alpha note, intensity, range, then the profile's.
+		/// Rows: header, color, alpha note, intensity, range.
 		/// </summary>
-		private const int RowCount = 5 + LightProfileField.RowCount;
+		private const int RowCount = 5;
 
 		private static readonly GUIContent MixedAlphaNote = new("Alpha multiplies the intensity (0 = off, 1 = full).");
 
 		private readonly GUIContent _alphaNote = new();
-		private readonly LightProfileField _profile = new("Point Light Profiles", feature => feature.PointLightProfiles);
 
 		private byte _noteAlpha;
 		private float _noteIntensity = float.NaN;
@@ -60,8 +59,6 @@ namespace Saesentsessis.Fuluma.Editor.Data
 				row.y += step;
 				EditorGUI.PropertyField(row, property.FindPropertyRelative(nameof(PointLightData.Range)));
 
-				row.y += step;
-				_profile.Draw(row, step, property, property.FindPropertyRelative(nameof(PointLightData.Profile)));
 			}
 		}
 
@@ -92,7 +89,8 @@ namespace Saesentsessis.Fuluma.Editor.Data
 				_noteIntensity = value;
 
 				var multiplier = alpha / 255f;
-				_alphaNote.text = $"Alpha multiplies the intensity: {value:0.###} × {multiplier:0.###} = {value * multiplier:0.###}";
+				_alphaNote.text = FormattableString.Invariant(
+					$"Alpha multiplies the intensity: {value:0.###} × {multiplier:0.###} = {value * multiplier:0.###}");
 				_alphaNote.tooltip = "The color's alpha is an extra 0..1 brightness multiplier (stored in 8 bits with the color), "
 				                     + "e.g. for fading a light without touching its intensity.";
 			}

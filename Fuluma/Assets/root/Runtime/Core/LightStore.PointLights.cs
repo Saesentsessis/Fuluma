@@ -77,7 +77,8 @@ namespace Saesentsessis.Fuluma.Core
 		}
 
 		/// <summary>
-		/// Replaces the color, intensity and range of a point light in either pool.
+		/// Replaces the color, intensity and range of a point light in either pool (its profile stays: see
+		/// <see cref="SetProfile"/>).
 		/// </summary>
 		/// <returns>False if the handle is dead.</returns>
 		public bool SetPointLight(in LightHandle handle, in PointLightData light)
@@ -180,6 +181,7 @@ namespace Saesentsessis.Fuluma.Core
 			_staticPointLights.Clear();
 			_dynamicPointLights.Clear();
 			ClearTransforms(_dynamicPointLightTransforms);
+			NoteProfileUsersRemoved();
 		}
 
 		/// <summary>
@@ -205,6 +207,7 @@ namespace Saesentsessis.Fuluma.Core
 		{
 			CompletePointLightJobs(handle.Mode);
 			PointPoolOf(handle.Mode).Remove(handle.Slot, out var removedDense);
+			NoteProfileUsersRemoved();
 
 			if (handle.Mode == LightTransformMode.Dynamic)
 				_dynamicPointLightTransforms.RemoveAtSwapBack(removedDense);

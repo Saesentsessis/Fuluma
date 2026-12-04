@@ -83,10 +83,10 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		private readonly bool[] _poolHasReferences = new bool[PoolCount];
 
 		/// <summary>
-		/// The profiles' colored flags the partition reads (<see cref="LightClassJob{TLight}.ProfileFlags"/>), copied at
+		/// The profiles' flags the partition reads (<see cref="LightClassJob{TLight}.ProfileFlags"/>), copied at
 		/// <see cref="Schedule"/> so the caller may change its own while the jobs run.
 		/// </summary>
-		private NativeList<byte> _profileColored;
+		private NativeList<byte> _profileFlags;
 
 		/// <summary>
 		/// The clip class of lights a region wasn't ordered by clip class for: without boxes, or general when clip boxes
@@ -122,7 +122,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			_counters = new NativeArray<int>(SlotCount, Allocator.Persistent);
 			_regionStarts = new NativeArray<int>(SlotCount, Allocator.Persistent);
 			_foundClasses = new NativeArray<LightClassCounts>(SlotCount, Allocator.Persistent);
-			_profileColored = new NativeList<byte>(16, Allocator.Persistent);
+			_profileFlags = new NativeList<byte>(16, Allocator.Persistent);
 			_noReferences = new NativeArray<PackedClipBoxReferences>(0, Allocator.Persistent);
 			_noLights = new NativeArray<PackedPointLightData>(0, Allocator.Persistent);
 		}
@@ -159,9 +159,10 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		public bool PartitionedByClipClass { get; private set; }
 
 		/// <summary>
-		/// Whether the last <see cref="Schedule"/> ordered each region by color (some profile draws with a two-color gradient).
+		/// Whether the last <see cref="Schedule"/> ordered each region by profile flag (<see cref="LightClasses"/>): some profile
+		/// draws with a two-color gradient, or with the lookup table off some profile is set.
 		/// </summary>
-		public bool PartitionedByColor { get; private set; }
+		public bool PartitionedByProfile { get; private set; }
 
 		/// <summary>
 		/// Visible lights past the cap of the last <see cref="Complete"/>, not drawn.
@@ -205,26 +206,27 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		/// point lights of <paramref name="store"/> (what its GPU mirror holds). Pair with <see cref="Complete"/>.
 		/// </summary>
 		/// <param name="partitionByClipClass">Also order each region by clip class (<see cref="PartitionedByClipClass"/>).</param>
-		/// <param name="profileColored">Per profile index, nonzero when it draws with a two-color gradient: each region is
-		/// also ordered monochrome before colored (<see cref="PartitionedByColor"/>). Empty: all monochrome.</param>
+		/// <param name="profileFlags">Per profile slot its flag (<see cref="LightClasses"/>: nonzero for a two-color
+		/// gradient, or with the lookup table off for any set profile): each region is also ordered by flag
+		/// (<see cref="PartitionedByProfile"/>). Empty: all flag 0.</param>
 		/// <param name="defaultClipClass">The clip class of lights not ordered by clip class (general when clip boxes draw
 		/// without the partition).</param>
 		public JobHandle Schedule(LightStore store, in PointLightCullingCamera camera, int staticCount, int dynamicCount,
-			bool partitionByClipClass = false, NativeArray<byte> profileColored = default,
+			bool partitionByClipClass = false, NativeArray<byte> profileFlags = default,
 			int defaultClipClass = ClipClasses.NoBoxes)
 		{
 			_handle.Complete();
 
-			var anyColored = false;
-			_profileColored.Clear();
-			if (profileColored.IsCreated)
+			var anyProfiled = false;
+			_profileFlags.Clear();
+			if (profileFlags.IsCreated)
 			{
-				_profileColored.CopyFrom(profileColored);
-				for (var profile = 0; profile < profileColored.Length; profile++)
-					anyColored |= profileColored[profile] != 0;
+				_profileFlags.CopyFrom(profileFlags);
+				for (var profile = 0; profile < profileFlags.Length; profile++)
+					anyProfiled |= profileFlags[profile] != 0;
 			}
 
-			PartitionedByColor = anyColored;
+			PartitionedByProfile = anyProfiled;
 			_defaultClipClass = defaultClipClass;
 
 			// Before the culling jobs: getting the references may first drop removed boxes from them, which waits for every
@@ -485,7 +487,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		/// <summary>
 		/// Whether a pool's regions are ordered: by clip class (it has references) or by color.
 		/// </summary>
-		private bool PartitionsPool(int pool) => (PartitionedByClipClass && _poolHasReferences[pool]) || PartitionedByColor;
+		private bool PartitionsPool(int pool) => (PartitionedByClipClass && _poolHasReferences[pool]) || PartitionedByProfile;
 
 		/// <summary>
 		/// The clip class of a pool's lights when its regions aren't ordered by clip class: without boxes when partitioning
@@ -507,10 +509,10 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			return new LightClassJob<PackedPointLightData>
 			{
 				References = byClipClass ? references : _noReferences,
-				Lights = PartitionedByColor ? store.GetPointLights(pool) : _noLights,
-				ProfileFlags = _profileColored.AsArray(),
+				Lights = PartitionedByProfile ? store.GetPointLights(pool) : _noLights,
+				ProfileFlags = _profileFlags.AsArray(),
 				ByClipClass = byClipClass,
-				ByProfile = PartitionedByColor,
+				ByProfile = PartitionedByProfile,
 				DefaultClipClass = PoolClipClass((int)pool),
 				Indices = _indices,
 				Counters = _counters,
@@ -715,8 +717,8 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			DisposeIfCreated(ref _boxStats);
 			DisposeIfCreated(ref _regionStarts);
 			DisposeIfCreated(ref _foundClasses);
-			if (_profileColored.IsCreated)
-				_profileColored.Dispose();
+			if (_profileFlags.IsCreated)
+				_profileFlags.Dispose();
 
 			DisposeIfCreated(ref _noReferences);
 			DisposeIfCreated(ref _noLights);

@@ -72,8 +72,8 @@ namespace Saesentsessis.Fuluma.Core.Pools
 		public DirtyRange ClipBoxesDirty;
 
 		/// <summary>
-		/// Lights per profile index (<see cref="SpotLightData.Profile"/>): element <c>p</c> counts the lights of profile
-		/// <c>p</c>; the list grows to the largest profile used.
+		/// Lights per profile slot (the store's profile table, <see cref="PackedSpotLightData.Profile"/>): element
+		/// <c>p</c> counts the lights of slot <c>p</c>; the list grows to the largest slot used.
 		/// </summary>
 		public NativeList<int> ProfileUsers;
 
@@ -142,12 +142,8 @@ namespace Saesentsessis.Fuluma.Core.Pools
 			var culling = CullingData[denseIndex];
 			PackingKernels.ReshapeSpotLight(light, ref culling, out var packed, out var sphere);
 
-			if (packed.Profile != Lights[denseIndex].Profile)
-			{
-				CountProfile(Lights[denseIndex].Profile, -1);
-				CountProfile(packed.Profile, 1);
-			}
-
+			// The profile slot is the store's (SetProfile), not the data's.
+			packed.Profile = Lights[denseIndex].Profile;
 			Lights[denseIndex] = packed;
 			LightsDirty.Mark(denseIndex);
 			CullingData[denseIndex] = culling;
@@ -202,7 +198,26 @@ namespace Saesentsessis.Fuluma.Core.Pools
 		}
 
 		/// <summary>
-		/// Lights of profile <paramref name="profile"/> in this pool.
+		/// Gives a light another profile slot (0: none), counting both slots' users.
+		/// </summary>
+		/// <returns>The slot it had before.</returns>
+		public ushort SetProfile(int denseIndex, ushort slot)
+		{
+			var light = Lights[denseIndex];
+			var previous = light.Profile;
+			if (previous == slot)
+				return previous;
+
+			CountProfile(previous, -1);
+			CountProfile(slot, 1);
+			light.Profile = slot;
+			Lights[denseIndex] = light;
+			LightsDirty.Mark(denseIndex);
+			return previous;
+		}
+
+		/// <summary>
+		/// Lights of profile slot <paramref name="profile"/> in this pool.
 		/// </summary>
 		public readonly int UsersOf(int profile) => profile < ProfileUsers.Length ? ProfileUsers[profile] : 0;
 

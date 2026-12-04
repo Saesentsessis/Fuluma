@@ -197,6 +197,27 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				foreach (var clip in new[] { "_FULUMA_CLIP_BOX_SINGLE", "_FULUMA_CLIP_BOX_PAIR", "_FULUMA_CLIP_BOX_UNION", "_FULUMA_CLIP_BOX_EXCLUDE", "_FULUMA_CLIP_BOXES" })
 					keywordSets.Add(new[] { clip });
 
+				// The closed form (Point Light Lookup Table off): isotropic, Henyey-Greenstein Accurate and Fast, every clip
+				// class and buffer type.
+				const string closedForm = "_FULUMA_POINT_CLOSED_FORM";
+				keywordSets.Add(new[] { closedForm });
+				keywordSets.Add(new[] { closedForm, "_FULUMA_PHASE_HG" });
+				keywordSets.Add(new[] { closedForm, "_FULUMA_PHASE_HG", "_FULUMA_ONE_SAMPLE" });
+				foreach (var clip in new[] { "_FULUMA_CLIP_BOX_SINGLE", "_FULUMA_CLIP_BOX_PAIR", "_FULUMA_CLIP_BOX_UNION", "_FULUMA_CLIP_BOX_EXCLUDE", "_FULUMA_CLIP_BOXES" })
+				{
+					keywordSets.Add(new[] { closedForm, clip });
+					keywordSets.Add(new[] { closedForm, "_FULUMA_PHASE_HG", "_FULUMA_ONE_SAMPLE", clip });
+				}
+
+				foreach (var bufferType in new[] { "_FULUMA_CONSTANT_BUFFERS", "_FULUMA_CONSTANT_BUFFERS_LARGE" })
+					keywordSets.Add(new[] { closedForm, "_FULUMA_PHASE_HG", bufferType, "_FULUMA_CLIP_BOXES" });
+
+				// Combinations the pass never draws with (stripping drops them) still compile: the closed form with the
+				// table's keywords, the table with the closed form's.
+				keywordSets.Add(new[] { closedForm, "_FULUMA_2COLOR_GRADIENT_PROFILE", "_FULUMA_ACCURATE_CHORD_COLUMNS", "_FULUMA_CLIP_BOX_PAIR" });
+				keywordSets.Add(new[] { "_FULUMA_PHASE_HG", "_FULUMA_ONE_SAMPLE", "_FULUMA_2COLOR_GRADIENT_PROFILE" });
+				keywordSets.Add(new[] { "_FULUMA_ONE_SAMPLE", closedForm });
+
 				foreach (var keywords in keywordSets)
 				{
 					material.shaderKeywords = keywords;

@@ -1583,8 +1583,14 @@ slice for that profile. The separate gradient table, the part-ends switch and th
 
 ### Not done / open
 
-- Steps 3-4 of section 7 (spot tables, composite LUT).
-- RGB tables; a tool baking raw tables into project textures.
+- Step 4 of section 7: the composite response LUT (light buffer only; nothing built yet).
+- Step 3 of section 7 (spot tables) is done (checked 2026-12-04): angular profile P and Fast mean M (per-slice angular
+  texture, `31fa3f1`), radial profile through the chord table (profiled spot lights), the exact-radial Fast for profiled
+  lights (table difference x mean of P; for unprofiled lights it became Balanced, archived), phase from the chord table
+  (no 1D phase table needed), two-color spot lights (`be90eff`, `96c0419`). Left from it: the temporary switch
+  `FULUMA_SPOT_PROFILE_FAST_WEIGHTED` (weighted mean vs candidate A), until per-device overrides (Backlog).
+- From step 2 / section 2: a custom phase curve over cos (`LightProfile` has only the Model's anisotropy).
+- RGB tables beyond the two-color gradient; a tool baking raw tables into project textures.
 - The 15C's +6% from the profiles work: re-measure now that the slice varying is packed.
 - The point-lamp resolution limit above; Metal was compiled, not run.
 - A cheaper mode for far LODs (the kept Quality field) that removes work, e.g. a 1D whole-chord table for uncut rays.

@@ -1,4 +1,6 @@
 using Saesentsessis.Fuluma.Rendering.Lookup;
+using Saesentsessis.Fuluma.Rendering.URP;
+using Unity.Mathematics;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
@@ -46,7 +48,19 @@ namespace Saesentsessis.Fuluma.Editor.Lookup
 			$"Smaller than the smallest table Fuluma bakes ({PointLightChordTable.MinRows} x {PointLightChordTable.ColumnsFor(PointLightChordTable.MinRows)}): "
 			+ "it is stretched to the feature's table size, and the glow between its few samples is only interpolated.";
 
+		private const string PreviewCaption =
+			"The profile's lookup table slice: rows are the ray's distance from the lamp (bottom to top), columns the angle "
+			+ "along the ray; brightness on a square-root scale. Previewed with Range Scaled falloff and no lamp glare (the "
+			+ "render feature's Scattering settings pick those).";
+
+		/// <summary>
+		/// Tallest preview, in points (the width follows the table's 2:1 shape).
+		/// </summary>
+		private const float MaxPreviewHeight = 192f;
+
 		private static readonly GUIContent AngularHeader = new("Spot Lights");
+
+		private static readonly GUIContent PreviewHeader = new("Preview");
 
 		/// <summary>
 		/// What about the texture itself makes the glow wrong: too few texels, too few bits, a 0..1 range, an sRGB decode.
@@ -138,6 +152,32 @@ namespace Saesentsessis.Fuluma.Editor.Lookup
 			DrawColor();
 			DrawAngular();
 			serializedObject.ApplyModifiedProperties();
+			DrawPreview();
+		}
+
+		/// <summary>
+		/// One profile with a Model or Curve source: its table slice, baked on the CPU at
+		/// <see cref="LightProfilePreview.InspectorRows"/> rows and cached until the profile changes (a Raw Table profile's
+		/// texture field already shows its table).
+		/// </summary>
+		private void DrawPreview()
+		{
+			if (targets.Length != 1 || target is not LightProfile profile || profile.Source == LightProfileSource.RawTable)
+				return;
+
+			var model = new PointLightChordModel(profile.Anisotropy, DistanceFalloff.RangeScaled, LampGlare.None);
+			var preview = LightProfilePreview.Get(new PointLightChordSlice(model, profile, profile.HasTwoColorGradient),
+				LightProfilePreview.InspectorRows);
+			if (preview == null)
+				return;
+
+			EditorGUILayout.Space();
+			EditorGUILayout.LabelField(PreviewHeader, EditorStyles.boldLabel);
+			var width = EditorGUIUtility.currentViewWidth - 40f;
+			var height = math.min(MaxPreviewHeight, 0.5f * width);
+			var rect = GUILayoutUtility.GetRect(2f * height, height, GUILayout.ExpandWidth(false));
+			EditorGUI.DrawPreviewTexture(rect, preview, null, ScaleMode.StretchToFill);
+			EditorGUILayout.LabelField(PreviewCaption, EditorStyles.wordWrappedMiniLabel);
 		}
 
 		/// <summary>

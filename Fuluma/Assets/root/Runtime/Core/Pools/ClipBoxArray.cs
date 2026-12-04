@@ -82,6 +82,12 @@ namespace Saesentsessis.Fuluma.Core.Pools
 		public readonly int IndexCount => DynamicIndices.IsCreated ? DynamicIndices.Length : 0;
 
 		/// <summary>
+		/// Box indices the per-index lists hold memory for (they grow together), read from <see cref="DynamicIndices"/> like
+		/// <see cref="IndexCount"/>.
+		/// </summary>
+		public readonly int Capacity => DynamicIndices.IsCreated ? DynamicIndices.Capacity : 0;
+
+		/// <summary>
 		/// Adds a box.
 		/// </summary>
 		/// <param name="placement">Static placement; ignored (and not kept) for a dynamic box.</param>

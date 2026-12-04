@@ -39,16 +39,9 @@ namespace Saesentsessis.Fuluma.Data
 		[Tooltip("Range: distance from the light at which it fades to zero and the volume ends.")]
 		[Min(0f)] public float Range;
 
-		/// <summary>
-		/// The light's profile: an index into the render feature's Point Light Profiles, 1 for its first entry; 0 (the
-		/// default) uses the feature's own Scattering settings. An index past the list draws with profile 0.
-		/// </summary>
-		[Tooltip("Light profile: an index into the render feature's Point Light Profiles, 1 for its first entry; 0 uses the feature's Scattering settings.")]
-		public ushort Profile;
-
 		public bool Equals(PointLightData other)
 		{
-			return Color.Equals(other.Color) && Intensity.Equals(other.Intensity) && Range.Equals(other.Range) && Profile == other.Profile;
+			return Color.Equals(other.Color) && Intensity.Equals(other.Intensity) && Range.Equals(other.Range);
 		}
 
 		public override bool Equals(object obj)
@@ -58,7 +51,7 @@ namespace Saesentsessis.Fuluma.Data
 
 		public override int GetHashCode()
 		{
-			return HashCode.Combine(Color, Intensity, Range, Profile);
+			return HashCode.Combine(Color, Intensity, Range);
 		}
 
 		public static bool operator ==(PointLightData left, PointLightData right)

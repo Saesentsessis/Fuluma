@@ -233,9 +233,10 @@ namespace Saesentsessis.Fuluma.Tests
 
 		/// <summary>
 		/// Player command-line switch followed by a mode: the point lights' light profiles, all at the feature's
-		/// anisotropy (Model source). none: profile 0 (the Scattering settings); mono: one profile without color; colored:
-		/// one profile with a two-color gradient; mixed: lights alternate between the colored and a monochrome profile;
-		/// listed: the colored profile is in the feature's list, but every light keeps profile 0.
+		/// anisotropy (Model source), set per light through the store (<see cref="LightStore.SetProfile"/>). none: no profile
+		/// (the Scattering settings); mono: one profile without color; colored: one profile with a two-color gradient;
+		/// mixed: lights alternate between the colored and a monochrome profile; listed: the profiles exist, but no light
+		/// takes one.
 		/// </summary>
 		public const string PointProfilesArgument = "-fulumaPointProfiles";
 
@@ -246,8 +247,14 @@ namespace Saesentsessis.Fuluma.Tests
 		public const string PointLutAccuracyArgument = "-fulumaPointLutAccuracy";
 
 		/// <summary>
+		/// Player command-line switch: point lights without a profile draw in closed form
+		/// (<see cref="FulumaRenderFeature.UsePointLightLookupTable"/> off; profiled ones keep the lookup table).
+		/// </summary>
+		public const string PointClosedFormArgument = "-fulumaPointClosedForm";
+
+		/// <summary>
 		/// Player command-line switch followed by a mode: the spot lights' profiles (Model source at the feature's
-		/// anisotropy). none: unprofiled (profile 0); default: every light profiled with a plain light profile (the default
+		/// anisotropy, set per light through the store). none: unprofiled; default: every light profiled with a plain light profile (the default
 		/// penumbra); curve: every light profiled with a Spot Light Profile whose angular profile is linear; colored: the
 		/// default penumbra with a two-color gradient (warm core, cool edge, linear blend). Profiled lights
 		/// draw through the lookup table at every LOD: Accurate LODs with the table penumbra, Fast LODs with one table
@@ -415,18 +422,20 @@ namespace Saesentsessis.Fuluma.Tests
 		private NativeArray<LightHandle> _pointHandles;
 
 		/// <summary>
-		/// <see cref="PointProfilesArgument"/>: the profiles created for it, the list they replaced, and the mode.
+		/// <see cref="PointProfilesArgument"/>: the profiles created for it, and the mode.
 		/// </summary>
 		private LightProfile[] _stressProfiles;
-		private LightProfile[] _profilesBeforeStress;
 		private string _pointProfileMode = "none";
 
 		/// <summary>
-		/// <see cref="SpotProfilesArgument"/>: the profile created for it, the list it replaced, and the index lights take.
+		/// <see cref="SpotProfilesArgument"/>: the profile created for it, which every spawned spot light takes.
 		/// </summary>
 		private LightProfile _spotStressProfile;
-		private LightProfile[] _spotProfilesBeforeStress;
-		private ushort _spotProfile;
+
+		/// <summary>
+		/// The feature's fidelity features before a profile switch turned its profile features on (restored on destroy).
+		/// </summary>
+		private FidelityFeatures? _fidelityBeforeProfiles;
 
 		private void Start()
 		{
@@ -477,20 +486,17 @@ namespace Saesentsessis.Fuluma.Tests
 				Destroy(_pointQualityDescriptor);
 			}
 
+			if (_fidelityBeforeProfiles.HasValue && _feature != null)
+				_feature.FidelityFeatures = _fidelityBeforeProfiles.Value;
+
 			if (_spotStressProfile != null)
 			{
-				if (_feature != null)
-					_feature.SpotLightProfiles = _spotProfilesBeforeStress;
-
 				Destroy(_spotStressProfile);
 				_spotStressProfile = null;
 			}
 
 			if (_stressProfiles != null)
 			{
-				if (_feature != null)
-					_feature.PointLightProfiles = _profilesBeforeStress;
-
 				foreach (var profile in _stressProfiles)
 					Destroy(profile);
 
@@ -650,8 +656,7 @@ namespace Saesentsessis.Fuluma.Tests
 		}
 
 		/// <summary>
-		/// <see cref="SpotProfilesArgument"/>: one profile in the feature's Spot Light Profiles, taken by every spawned
-		/// spot light.
+		/// <see cref="SpotProfilesArgument"/>: one profile, set on every spawned spot light through the store.
 		/// </summary>
 		private void UseSpotProfiles(string mode)
 		{
@@ -681,9 +686,13 @@ namespace Saesentsessis.Fuluma.Tests
 			}
 
 			_spotStressProfile = profile;
-			_spotProfilesBeforeStress = _feature.SpotLightProfiles;
-			_feature.SpotLightProfiles = new[] { profile };
-			_spotProfile = 1;
+
+			// What the mode measures, whatever the renderer asset's fidelity features say.
+			_fidelityBeforeProfiles ??= _feature.FidelityFeatures;
+			_feature.UseSpotLightProfiles = true;
+			if (mode == "colored")
+				_feature.UseSpotLightProfileColors = true;
+
 			UnityEngine.Debug.Log($"[FulumaStats] spot light profiles: {mode}");
 		}
 
@@ -706,13 +715,16 @@ namespace Saesentsessis.Fuluma.Tests
 			    && System.Enum.TryParse(accuracyText, true, out PointLightLookupAccuracy accuracy))
 				_feature.LookupTableAccuracy = accuracy;
 
+			if (System.Array.IndexOf(arguments, PointClosedFormArgument) >= 0)
+				_feature.UsePointLightLookupTable = false;
+
 			if (TryGetArgumentValue(arguments, PointProfilesArgument, out var profilesText))
 				UsePointProfiles(profilesText.ToLowerInvariant());
 		}
 
 		/// <summary>
-		/// <see cref="PointProfilesArgument"/>: entry 1 colored (warm core, cool edge, linear blend), entry 2 monochrome,
-		/// both Model profiles at the feature's anisotropy; <see cref="SpawnPointLights"/> picks per light.
+		/// <see cref="PointProfilesArgument"/>: the first profile colored (warm core, cool edge, linear blend), the second
+		/// monochrome, both Model profiles at the feature's anisotropy; <see cref="SpawnPointLights"/> picks per light.
 		/// </summary>
 		private void UsePointProfiles(string mode)
 		{
@@ -738,20 +750,21 @@ namespace Saesentsessis.Fuluma.Tests
 			}
 
 			_stressProfiles = mode == "mono" ? new[] { Create(false) } : new[] { Create(true), Create(false) };
-			_profilesBeforeStress = _feature.PointLightProfiles;
-			_feature.PointLightProfiles = _stressProfiles;
+			_fidelityBeforeProfiles ??= _feature.FidelityFeatures;
+			_feature.UsePointLightProfiles = true;
+			_feature.UsePointLightProfileColors = true;
 			UnityEngine.Debug.Log($"[FulumaStats] point light profiles: {mode}");
 		}
 
 		/// <summary>
-		/// The profile index a spawned point light takes under <see cref="PointProfilesArgument"/>.
+		/// The profile a spawned point light takes under <see cref="PointProfilesArgument"/> (null: none).
 		/// </summary>
-		private ushort PointProfileFor(int light) => _pointProfileMode switch
+		private LightProfile PointProfileFor(int light) => _pointProfileMode switch
 		{
-			"mono" => 1,
-			"colored" => 1,
-			"mixed" => (ushort)(light % 2 == 0 ? 1 : 2),
-			_ => 0
+			"mono" => _stressProfiles[0],
+			"colored" => _stressProfiles[0],
+			"mixed" => _stressProfiles[light % 2 == 0 ? 0 : 1],
+			_ => null
 		};
 
 		/// <summary>
@@ -819,6 +832,8 @@ namespace Saesentsessis.Fuluma.Tests
 
 				transforms[i] = lightObject.transform;
 				_handles[i] = _store.AddSpotLight(lightObject.transform, RandomLight(ref random));
+				if (_spotStressProfile != null)
+					_store.SetProfile(_handles[i], _spotStressProfile);
 			}
 
 			_transforms = new TransformAccessArray(transforms);
@@ -920,6 +935,8 @@ namespace Saesentsessis.Fuluma.Tests
 			{
 				_placements[i] = new Placement { Position = RandomPosition(ref random), Rotation = random.NextQuaternionRotation() };
 				_handles[i] = _store.AddSpotLight(_placements[i], RandomLight(ref random));
+				if (_spotStressProfile != null)
+					_store.SetProfile(_handles[i], _spotStressProfile);
 			}
 		}
 
@@ -939,8 +956,10 @@ namespace Saesentsessis.Fuluma.Tests
 				var light = PointLightData.Default;
 				light.Color = Color.HSVToRGB(random.NextFloat(), 0.6f, 1f);
 				light.Range = random.NextFloat(radiusRange.x, radiusRange.y);
-				light.Profile = PointProfileFor(i);
 				_pointHandles[i] = _store.AddPointLight(RandomPosition(ref random), light);
+				var profile = PointProfileFor(i);
+				if (profile != null)
+					_store.SetProfile(_pointHandles[i], profile);
 			}
 
 			UnityEngine.Debug.Log($"[FulumaStats] {_pointLightCount} static point lights.");
@@ -955,7 +974,6 @@ namespace Saesentsessis.Fuluma.Tests
 			light.Range = random.NextFloat(radiusRange.x, radiusRange.y);
 			light.OuterAngleDegrees = random.NextFloat(outerAngleRange.x, outerAngleRange.y);
 			light.InnerAngleDegrees = light.OuterAngleDegrees * 0.6f;
-			light.Profile = _spotProfile;
 			return light;
 		}
 
@@ -1264,8 +1282,8 @@ namespace Saesentsessis.Fuluma.Tests
 				text.Append('\n');
 
 				var pass = PointPassProperty?.GetValue(feature);
-				text.AppendFormat("Point scattering {0} g {1:0.##}, LODs {2}, {3}\n", feature.ScatteringPhase, feature.ScatteringAnisotropy,
-					feature.UsePointLightLods ? "on" : "off",
+				text.AppendFormat("Point scattering {0} g {1:0.##}, LODs {2}, {3}{4}\n", feature.ScatteringPhase, feature.ScatteringAnisotropy,
+					feature.UsePointLightLods ? "on" : "off", feature.UsePointLightLookupTable ? "" : "unprofiled in closed form, ",
 					$"lookup table {feature.LookupTableRows}x{2 * feature.LookupTableRows}, {feature.LookupTableAccuracy}, baked by "
 					+ $"{TableBaking(pass, "ChordTable", "LookupBaking")}, colored by {TableBaking(pass, "ColoredTable", "ColoredLookupBaking")} "
 					+ $"(requested {feature.LookupTableBaking})");

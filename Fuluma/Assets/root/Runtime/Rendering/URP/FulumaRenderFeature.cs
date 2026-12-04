@@ -2,6 +2,7 @@ using Saesentsessis.Fuluma.Core;
 using Saesentsessis.Fuluma.Rendering.Buffers;
 using Saesentsessis.Fuluma.Rendering.Lookup;
 using Saesentsessis.Fuluma.Rendering.Proxy;
+using Saesentsessis.Fuluma.Utils;
 using Saesentsessis.Rendering.Capabilities;
 using Unity.Mathematics;
 using UnityEngine;
@@ -28,14 +29,25 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		public const FidelityFeatures DefaultFidelityFeatures = FidelityFeatures.SceneDepth | FidelityFeatures.ClipBoxes
 		                                                         | FidelityFeatures.NearPlaneFade | FidelityFeatures.SpotLightLods
-		                                                         | FidelityFeatures.PointLightLods;
+		                                                         | FidelityFeatures.PointLightLods | LookupAndProfileFeatures;
 
 		/// <summary>
 		/// Every fidelity feature; serialized bits outside it are dropped.
 		/// </summary>
 		internal const FidelityFeatures AllFidelityFeatures = FidelityFeatures.SceneDepth | FidelityFeatures.ClipBoxes
 		                                                    | FidelityFeatures.NearPlaneFade | FidelityFeatures.SpotLightLods
-		                                                    | FidelityFeatures.WideConePrecision | FidelityFeatures.PointLightLods;
+		                                                    | FidelityFeatures.WideConePrecision | FidelityFeatures.PointLightLods
+		                                                    | LookupAndProfileFeatures;
+
+		/// <summary>
+		/// The lookup table and light profile features: each applies from the next frame, without rebuilding the passes.
+		/// </summary>
+		private const FidelityFeatures LookupAndProfileFeatures = FidelityFeatures.SpotLightLookupTable
+		                                                          | FidelityFeatures.PointLightLookupTable
+		                                                          | FidelityFeatures.SpotLightProfiles
+		                                                          | FidelityFeatures.SpotLightProfileColors
+		                                                          | FidelityFeatures.PointLightProfiles
+		                                                          | FidelityFeatures.PointLightProfileColors;
 
 		private const string DefaultSpotLightShaderName = "Hidden/Fuluma/Analytical/SpotLight";
 		private const string DefaultPointLightShaderName = "Hidden/Fuluma/Analytical/PointLight";
@@ -90,7 +102,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		[Tooltip("When in URP's frame the lights are drawn (default: after the skybox, so the sky doesn't cover the glow). With Light Buffer Timing, part of a downsampled light buffer is recorded after URP's prepasses instead.")]
 		[SerializeField] private RenderPassEvent @event = RenderPassEvent.AfterRenderingSkybox;
 
-		[Header("Lights")]
+		[InspectorSection("Lights", expandedByDefault: true)]
 		[Tooltip("Store whose fake lights this feature draws. Empty: the default store, where fake light components register unless they name a store of their own. Lights in any other store need a feature of their own that uses that store.")]
 		[SerializeField] private LightStore overrideStore;
 
@@ -100,7 +112,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		[Tooltip("Global multiplier on the brightness of every fake light this feature draws, whatever its type. 0 skips the feature entirely: no culling, no passes.")]
 		[SerializeField, Min(0f)] private float lightIntensity = DefaultLightIntensity;
 
-		[Header("Scattering")]
+		[InspectorSection("Scattering")]
 		[Tooltip("How the haze scatters light toward the camera. Isotropic: equally in every direction, a beam looks the same from every side. Henyey-Greenstein: mostly onward (as real haze does), so beams look faint from the side and bright when looking toward their lamp.")]
 		[SerializeField] private ScatteringPhase scatteringPhase = ScatteringPhase.Isotropic;
 
@@ -113,14 +125,14 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		[Tooltip("How bright a light gets at its lamp. None: the lamp has a small size (2% of the range), keeping the glow next to it finite. Point: a point lamp, glaring where rays pass close to it.")]
 		[SerializeField] private LampGlare lampGlare = LampGlare.None;
 
-		[Header("Fidelity")]
-		[Tooltip("Optional parts of the rendering, each trading quality against cost. Scene Depth: geometry hides the glow and stops it at surfaces (off: glow shows through everything, no depth reads). Clip Boxes: lights are limited by their FakeLightClipBoxes (free while the store has none). Near Plane Fade: hides the hard edge the near plane cuts through a light the camera is at. Wide Cone Precision: exact glow near the axis of lights wider than about 160 degrees (a few more instructions on every light). Spot Light LODs / Point Light LODs: proxy mesh LOD per light by screen size (off: always LOD0).")]
+		[InspectorSection("Fidelity")]
+		[Tooltip("Optional parts of the rendering, each trading quality against cost. Scene Depth: geometry hides the glow and stops it at surfaces (off: glow shows through everything, no depth reads). Clip Boxes: lights are limited by their FakeLightClipBoxes (free while the store has none). Near Plane Fade: hides the hard edge the near plane cuts through a light the camera is at. Wide Cone Precision: exact glow near the axis of lights wider than about 160 degrees (a few more instructions on every light). Spot Light LODs / Point Light LODs: proxy mesh LOD per light by screen size (off: always LOD0). Spot Light Lookup Table: Accurate spot lights' inner cones from the lookup table (off: their quadrature). Point Light Lookup Table: unprofiled point lights through the lookup table (off: closed form). Spot / Point Light Profiles: lights draw with their light profile (off: like unprofiled lights; builds strip the profiled variants). Spot / Point Light Profile Colors: two-color profiles draw their gradient (off: monochrome; builds strip the two-color variants).")]
 		[SerializeField] private FidelityFeatures fidelityFeatures = DefaultFidelityFeatures;
 
 		[Tooltip("Distance past the near clipping plane (along the view direction) over which the glow fades in.")]
 		[SerializeField, Min(MinNearPlaneFadeDistance)] private float nearPlaneFadeDistance = DefaultNearPlaneFadeDistance;
 
-		[Header("Memory")]
+		[InspectorSection("Memory")]
 		[Tooltip("GPU buffers that per-frame data (dynamic lights' transforms, dynamic clip boxes) rotates through, used when the store's GPU buffers are first created. Each frame writes the next one, so the GPU can still read the frames before. 3 covers a GPU running one to two frames behind; 2 saves memory where the GPU runs at most one frame behind; 1 rewrites the buffer the GPU may still be reading (a stall, or moving lights and boxes a frame off), fine without dynamic lights or boxes.")]
 		[SerializeField, Range(LightGpuMirror.MinimumRingLength, LightGpuMirror.MaximumRingLength)]
 		private int dynamicBufferCount = LightGpuMirror.DefaultRingLength;
@@ -128,7 +140,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		[Tooltip("How the light data reaches the shader. Auto: constant buffers on OpenGL ES 3, OpenGL Core and Switch, structured buffers elsewhere, each falling back to the other. Prefer Structured: structured buffers wherever the device has them in vertex shaders, else constant buffers. Constant: constant buffers only. The type in use is ActiveGpuBufferType.")]
 		[SerializeField] private GpuBufferType gpuBufferType = GpuBufferType.Auto;
 
-		[Header("Spot Lights")]
+		[InspectorSection("Spot Lights")]
 		[Tooltip("Proxy mesh LODs for spot lights, picked per light by its size on screen. The built-in set is used when left empty.")]
 		[SerializeField] private SpotLightProxyArrayDescriptor spotLightDescriptor;
 
@@ -143,13 +155,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		[Tooltip("Hidden/Fuluma/Analytical/SpotLight by default (filled in by the Editor when empty, so builds include it).")]
 		[SerializeField] private Shader spotLightShader;
 
-		[Tooltip("Accurate spot lights integrate the part of each ray inside the inner cone from the lookup table (the slice of the Scattering settings, shared with the point lights): two texture fetches, exact with Henyey-Greenstein scattering, cheaper than their quadrature. Off: the quadrature.")]
-		[SerializeField] private bool spotLightLookupTable = true;
-
-		[Tooltip("Light profiles for spot lights: a spot light's Profile 1 uses the first entry, 2 the second, and so on; 0 uses the Scattering settings. A profiled spot light always draws through the lookup table (whatever Spot Light Lookup Table says) with the profile's light model and, for a Spot Light Profile, its angular profile (the penumbra's shape). A profile takes a slice of the table (rows x rows x 8 bytes) only while lights use it.")]
-		[SerializeField] private LightProfile[] spotLightProfiles = System.Array.Empty<LightProfile>();
-
-		[Header("Point Lights")]
+		[InspectorSection("Point Lights")]
 		[Tooltip("Proxy mesh LODs for point lights, picked per light by its size on screen. The built-in set is used when left empty.")]
 		[SerializeField] private PointLightProxyArrayDescriptor pointLightDescriptor;
 
@@ -164,11 +170,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		[Tooltip("Hidden/Fuluma/Analytical/PointLight by default (filled in by the Editor when empty, so builds include it).")]
 		[SerializeField] private Shader pointLightShader;
 
-		[Tooltip("Light profiles for the lookup table: a point light's Profile 1 uses the first entry, 2 the second, and so on; 0 uses the Scattering settings above. A profile takes a slice of the table (rows x rows x 8 bytes) only while lights use it.")]
-		[SerializeField] private LightProfile[] pointLightProfiles = System.Array.Empty<LightProfile>();
-
-		[Header("Lookup Table")]
-		[Tooltip("Rows of the lookup table (a pre-integrated chord table: two texture fetches per light and ray, whatever the phase or profile) that every point light and, with Spot Light Lookup Table, the spot lights' inner cones draw through; it is always twice as wide. More rows are more accurate; each slice (one per scattering model or light profile in use) costs rows x rows x 8 bytes and a rebake whenever the scattering settings change.")]
+		[InspectorSection("Lookup Table")]
+		[Tooltip("Rows of the lookup table (a pre-integrated chord table: two texture fetches per light and ray, whatever the phase or profile) that point lights (with the Point Light Lookup Table fidelity feature every one, else the profiled ones), profiled spot lights and, with the Spot Light Lookup Table fidelity feature, the spot lights' inner cones draw through; it is always twice as wide. More rows are more accurate; each slice (one per scattering model or light profile in use) costs rows x rows x 8 bytes and a rebake whenever the scattering settings change.")]
 		[SerializeField, Range(PointLightChordTable.MinRows, PointLightChordTable.MaxRows)] private int lookupTableRows = PointLightChordTable.Rows;
 
 		[Tooltip("How the lookup table is baked: compute shader, a full-screen triangle (devices without compute shaders), or a CPU job. Each falls back to the next one when the device can't do it.")]
@@ -189,7 +192,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		[Tooltip("Hidden/Fuluma/PointChordTableBake, the lookup table's full-screen triangle bake (filled in by the Editor when empty, so builds include it).")]
 		[SerializeField] private Shader lookupTableRasterShader;
 
-		[Header("Clip Boxes")]
+		[InspectorSection("Clip Boxes")]
 		[Tooltip("Most pieces a clipped light's ray is integrated in. Each piece costs one more integration on the pixels that have it; past the limit, further pieces merge into the last one (the gaps between them glow). 3 covers rooms with one cut-out; 5 is exact for any 4 boxes.")]
 		[SerializeField, Range(FulumaSpotLightRenderPass.MinClipBoxPieces, FulumaSpotLightRenderPass.MaxClipBoxPieces)]
 		private int clipBoxPieceLimit = FulumaSpotLightRenderPass.MinClipBoxPieces;
@@ -199,7 +202,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			 gpuBytesPerItemPerBuffer: ClipBoxGpuSection.GpuBytesPerClipBoxPerRingBuffer, bufferCountField: nameof(dynamicBufferCount))]
 		private int clipBoxBufferSize = ClipBoxGpuSection.MinimumCapacity;
 
-		[Header("Light Buffer")]
+		[InspectorSection("Light Buffer")]
 		[Tooltip("Resolution the lights are shaded at, as a fraction of the camera's width and height (0.5 = a quarter of the pixels). Below 1 they draw into a smaller buffer that is then upscaled onto the camera; the buffer reads the camera's depth attachment directly, and URP's depth texture only with MSAA. 1 draws straight onto the camera.")]
 		[SerializeField, Range(LightBufferScaling.Min, LightBufferScaling.Full)] private float lightBufferScale = 0.5f;
 
@@ -274,7 +277,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// <summary>
 		/// The optional rendering features in use. Setting it applies only what changed: <see cref="FidelityFeatures.SceneDepth"/>
 		/// <see cref="FidelityFeatures.SpotLightLods"/> and <see cref="FidelityFeatures.PointLightLods"/> recreate the passes,
-		/// the others apply immediately.
+		/// the lookup table and light profile features apply from the next frame, the others immediately.
 		/// </summary>
 		public FidelityFeatures FidelityFeatures
 		{
@@ -310,6 +313,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 				if ((changed & FidelityFeatures.WideConePrecision) != 0)
 					_spotLightRenderPass?.SetWideConePrecision(IsUsing(FidelityFeatures.WideConePrecision));
+
+				if ((changed & LookupAndProfileFeatures) != 0)
+					ApplyLookupAndProfileFeatures();
 			}
 		}
 
@@ -484,6 +490,40 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
+		/// Point lights drawn without a profile (none set, or <see cref="UsePointLightProfiles"/> off) draw through the
+		/// shared lookup table (<see cref="FidelityFeatures.PointLightLookupTable"/>, default on), else in closed form
+		/// (<c>_FULUMA_POINT_CLOSED_FORM</c>: no table slice for them; exact with isotropic scattering, Henyey-Greenstein adds
+		/// a quadrature of 3 nodes, in a rational variable on Accurate LODs and in phi on Fast ones). Profiled point lights always draw through the table.
+		/// Applies from the next frame.
+		/// </summary>
+		public bool UsePointLightLookupTable
+		{
+			get => IsUsing(FidelityFeatures.PointLightLookupTable);
+			set => SetFidelityFeature(FidelityFeatures.PointLightLookupTable, value);
+		}
+
+		/// <summary>
+		/// Whether point lights draw with their light profile (<see cref="FidelityFeatures.PointLightProfiles"/>, default
+		/// on; <see cref="LightStore.SetProfile"/>). Off: profiled point lights draw like unprofiled ones. Applies from the
+		/// next frame.
+		/// </summary>
+		public bool UsePointLightProfiles
+		{
+			get => IsUsing(FidelityFeatures.PointLightProfiles);
+			set => SetFidelityFeature(FidelityFeatures.PointLightProfiles, value);
+		}
+
+		/// <summary>
+		/// Whether point light profiles with a two-color gradient draw it (<see cref="FidelityFeatures.PointLightProfileColors"/>,
+		/// default on; it needs <see cref="UsePointLightProfiles"/>). Off: they draw monochrome. Applies from the next frame.
+		/// </summary>
+		public bool UsePointLightProfileColors
+		{
+			get => IsUsing(FidelityFeatures.PointLightProfileColors);
+			set => SetFidelityFeature(FidelityFeatures.PointLightProfileColors, value);
+		}
+
+		/// <summary>
 		/// Whether each point light gets a proxy LOD by its screen size (<see cref="FidelityFeatures.PointLightLods"/>);
 		/// off draws every point light with LOD0 (and culls faster). Changing it recreates the passes.
 		/// </summary>
@@ -549,36 +589,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			set
 			{
 				lookupTableBaking = value;
-				ApplyScattering();
-			}
-		}
-
-		/// <summary>
-		/// Light profiles of the spot lights: <see cref="Data.SpotLightData.Profile"/> n uses entry n - 1 (a profiled light
-		/// draws through the lookup table, with the angular profile of a <see cref="SpotLightProfile"/>); 0 uses the Scattering
-		/// settings. Applies from the next camera. The array is the feature's own: change it through this setter.
-		/// </summary>
-		public LightProfile[] SpotLightProfiles
-		{
-			get => spotLightProfiles;
-			set
-			{
-				spotLightProfiles = value ?? System.Array.Empty<LightProfile>();
-				ApplyScattering();
-			}
-		}
-
-		/// <summary>
-		/// Light profiles of the point light lookup table: <see cref="Data.PointLightData.Profile"/> n uses entry n - 1; 0 uses
-		/// the Scattering settings. Applies from the next camera (a changed count recreates the table; changed profiles rebake their
-		/// slices). The array is the feature's own: change it through this setter.
-		/// </summary>
-		public LightProfile[] PointLightProfiles
-		{
-			get => pointLightProfiles;
-			set
-			{
-				pointLightProfiles = value ?? System.Array.Empty<LightProfile>();
 				ApplyScattering();
 			}
 		}
@@ -786,16 +796,34 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 		/// <summary>
 		/// Accurate spot lights integrate the inner cone's part of each ray from the shared lookup table
-		/// (<c>_FULUMA_SPOT_INNER_TABLE</c>) instead of their quadrature (default on). Applies from the next frame.
+		/// (<see cref="FidelityFeatures.SpotLightLookupTable"/>, <c>_FULUMA_SPOT_INNER_TABLE</c>) instead of their quadrature
+		/// (default on). Applies from the next frame.
 		/// </summary>
 		public bool UseSpotLightLookupTable
 		{
-			get => spotLightLookupTable;
-			set
-			{
-				spotLightLookupTable = value;
-				_spotLightRenderPass?.SetInnerTable(spotLightLookupTable, LookupSettings());
-			}
+			get => IsUsing(FidelityFeatures.SpotLightLookupTable);
+			set => SetFidelityFeature(FidelityFeatures.SpotLightLookupTable, value);
+		}
+
+		/// <summary>
+		/// Whether spot lights draw with their light profile (<see cref="FidelityFeatures.SpotLightProfiles"/>, default on;
+		/// <see cref="LightStore.SetProfile"/>). Off: profiled spot lights draw like unprofiled ones. Applies from the next
+		/// frame.
+		/// </summary>
+		public bool UseSpotLightProfiles
+		{
+			get => IsUsing(FidelityFeatures.SpotLightProfiles);
+			set => SetFidelityFeature(FidelityFeatures.SpotLightProfiles, value);
+		}
+
+		/// <summary>
+		/// Whether spot light profiles with a two-color gradient draw it (<see cref="FidelityFeatures.SpotLightProfileColors"/>,
+		/// default on; it needs <see cref="UseSpotLightProfiles"/>). Off: they draw monochrome. Applies from the next frame.
+		/// </summary>
+		public bool UseSpotLightProfileColors
+		{
+			get => IsUsing(FidelityFeatures.SpotLightProfileColors);
+			set => SetFidelityFeature(FidelityFeatures.SpotLightProfileColors, value);
 		}
 
 		/// <summary>
@@ -1228,11 +1256,24 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private void ApplyScattering()
 		{
 			_spotLightRenderPass?.SetScattering(scatteringPhase, scatteringAnisotropy, distanceFalloff, lampGlare);
-			_spotLightRenderPass?.SetInnerTable(spotLightLookupTable, LookupSettings());
-			_spotLightRenderPass?.SetLightProfiles(spotLightProfiles);
-			_pointLightRenderPass?.SetLookupTable(lookupTableRows, lookupTableBaking, pointLightProfiles, lookupTableAccuracy);
+			_pointLightRenderPass?.SetLookupTable(lookupTableRows, lookupTableBaking, lookupTableAccuracy);
 			_pointLightRenderPass?.SetLightProfileSlots(lookupTableReleaseDelay, lookupTableStrategy);
 			_pointLightRenderPass?.SetScattering(scatteringPhase, scatteringAnisotropy, distanceFalloff, lampGlare);
+			ApplyLookupAndProfileFeatures();
+		}
+
+		/// <summary>
+		/// The lookup table and light profile fidelity features on the passes (and, for the spot pass, the Lookup Table
+		/// settings its table is held for).
+		/// </summary>
+		private void ApplyLookupAndProfileFeatures()
+		{
+			_spotLightRenderPass?.SetInnerTable(IsUsing(FidelityFeatures.SpotLightLookupTable), LookupSettings());
+			_spotLightRenderPass?.SetProfileDrawing(IsUsing(FidelityFeatures.SpotLightProfiles),
+				IsUsing(FidelityFeatures.SpotLightProfileColors));
+			_pointLightRenderPass?.SetProfileDrawing(IsUsing(FidelityFeatures.PointLightProfiles),
+				IsUsing(FidelityFeatures.PointLightProfileColors));
+			_pointLightRenderPass?.SetUnprofiledLookupTable(IsUsing(FidelityFeatures.PointLightLookupTable));
 		}
 
 		private void CreatePasses()
@@ -1415,8 +1456,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			spotLightBufferSize = math.max(1, spotLightBufferSize);
 			pointLightBufferSize = math.max(1, pointLightBufferSize);
 			lookupTableRows = PointLightChordTable.ClampRows(lookupTableRows);
-			pointLightProfiles ??= System.Array.Empty<LightProfile>();
-			spotLightProfiles ??= System.Array.Empty<LightProfile>();
 			clipBoxPieceLimit = math.clamp(clipBoxPieceLimit, FulumaSpotLightRenderPass.MinClipBoxPieces, FulumaSpotLightRenderPass.MaxClipBoxPieces);
 			clipBoxBufferSize = math.max(1, clipBoxBufferSize);
 			lightBufferScale = LightBufferScaling.Clamp(lightBufferScale);

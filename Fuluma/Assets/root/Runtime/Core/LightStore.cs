@@ -6,6 +6,8 @@ using System.Collections.Generic;
 using Saesentsessis.Fuluma.Core.Pools;
 using Saesentsessis.Fuluma.Data;
 using Saesentsessis.Fuluma.Rendering.Components;
+using Saesentsessis.Fuluma.Rendering.Lookup;
+using Saesentsessis.Fuluma.Utils;
 using Unity.Collections;
 using Unity.Collections.Specialized;
 using Unity.Jobs;
@@ -37,7 +39,7 @@ namespace Saesentsessis.Fuluma.Core
 	/// <para>
 	/// Files: this one holds every constant and field, the lifecycle and the methods for any light type (which route a
 	/// handle to its type's private implementation);
-	/// <c>SpotLights</c>, <c>PointLights</c> and <c>ClipBoxes</c> the public API of each; <c>Jobs</c> the dynamic transform syncs, the
+	/// <c>SpotLights</c>, <c>PointLights</c>, <c>ClipBoxes</c> and <c>Profiles</c> the public API of each; <c>Jobs</c> the dynamic transform syncs, the
 	/// buffer copies and the culling readers; <c>Rendering</c> what the GPU mirror and the culler read.
 	/// </para>
 	/// </remarks>
@@ -58,10 +60,17 @@ namespace Saesentsessis.Fuluma.Core
 		/// </summary>
 		public const int MaxClipBoxesPerLight = PackedClipBoxReferences.Count;
 
+		/// <summary>
+		/// Most distinct light profiles the lights of one store use at once (a light's packed data stores a 16-bit slot,
+		/// 0 for none).
+		/// </summary>
+		public const int MaxProfiles = ushort.MaxValue;
+
 		private const Allocator StoreAllocator = Allocator.Persistent;
 		private const int InitialSpotLightCapacity = 64;
 		private const int InitialPointLightCapacity = 64;
 		private const int InitialClipBoxCapacity = 16;
+		private const int InitialProfileCapacity = 8;
 		private const int DynamicTransformBatchSize = 64;
 		private const int DynamicClipBoxBatchSize = 32;
 
@@ -237,6 +246,60 @@ namespace Saesentsessis.Fuluma.Core
 		[NonSerialized] private NativeList<int> _removedClipBoxes;
 
 		/// <summary>
+		/// The profile table (<see cref="SetProfile"/>): slot <c>s</c> is ID <c>s - 1</c> of this allocator (slot 0 is no
+		/// profile, never allocated).
+		/// </summary>
+		[NonSerialized] private UnsafeSlotAllocator _profileSlots;
+
+		/// <summary>
+		/// The profile of each allocated slot, by slot (null for a free one). Managed: it holds the profile objects.
+		/// </summary>
+		[NonSerialized] private LightProfile[] _profiles = Array.Empty<LightProfile>();
+
+		/// <summary>
+		/// The identity each allocated slot was taken for, by slot: the key to drop from <see cref="_profileSlotsById"/>
+		/// once the slot is freed, even after its profile was destroyed.
+		/// </summary>
+		[NonSerialized] private NativeList<UnityObjectId> _profileIds;
+
+		/// <summary>
+		/// The slot of every profile in the table.
+		/// </summary>
+		[NonSerialized] private NativeHashMap<UnityObjectId, int> _profileSlotsById;
+
+		/// <summary>
+		/// Some slot may have lost its last light: the next upload frees the slots without users
+		/// (<see cref="ReleaseUnusedProfileSlots"/>), so a slot is never reused within a frame.
+		/// </summary>
+		[NonSerialized] private bool _profileSlotsMayFree;
+
+		/// <summary>
+		/// Profile changes made after this frame's upload (<see cref="SetProfile(in LightHandle, LightProfile)"/>): the light
+		/// and its new slot, applied at the next frame's (<see cref="FlushProfileChanges"/>). Their slots are taken already.
+		/// </summary>
+		[NonSerialized] private NativeHashMap<LightHandle, ushort> _pendingProfiles;
+
+		/// <summary>
+		/// <see cref="ProfileTableVersion"/>.
+		/// </summary>
+		[NonSerialized] private int _profileTableVersion;
+
+		/// <summary>
+		/// <see cref="ProfileCapacity"/>.
+		/// </summary>
+		[NonSerialized] private int _profileCapacity = MaxProfiles;
+
+		/// <summary>
+		/// Whether the full profile table was warned about (once per store).
+		/// </summary>
+		[NonSerialized] private bool _warnedFullProfileTable;
+
+		/// <summary>
+		/// <see cref="ProfileSlotRange"/>.
+		/// </summary>
+		[NonSerialized] private int _profileSlotRange = 1;
+
+		/// <summary>
 		/// Generation of the store's native memory. Replaced with a new, globally unique value whenever the memory is
 		/// allocated or released; handles issued under any other epoch are dead.
 		/// </summary>
@@ -261,8 +324,8 @@ namespace Saesentsessis.Fuluma.Core
 		internal int PendingLightRemovals => _allocated ? _pendingLightRemovals.Length : 0;
 
 		/// <summary>
-		/// Whether this frame's GPU upload has already read the store: a removal now would move lights under the frame's
-		/// culling results (light indices) and GPU copy, so it waits for the next frame.
+		/// Whether this frame's GPU upload has already read the store: a removal or a profile change now would move lights
+		/// under the frame's culling results (light indices and classes) and GPU copy, so it waits for the next frame.
 		/// </summary>
 		private bool DefersRemovals => _uploadFrame == Time.frameCount;
 
@@ -272,12 +335,7 @@ namespace Saesentsessis.Fuluma.Core
 		/// Whether the handle refers to a light that is still registered in this store.
 		/// </summary>
 		/// <param name="handle">A handle of any light type.</param>
-		public bool Contains(in LightHandle handle) => handle.Type switch
-		{
-			FakeLightType.Spot => TryGetSpotLightIndex(handle, out _),
-			FakeLightType.Point => TryGetPointLightIndex(handle, out _),
-			_ => false
-		};
+		public bool Contains(in LightHandle handle) => TryGetLightIndex(handle, out _);
 
 		/// <summary>
 		/// Removes a light of any type. Its handle is dead at once (<see cref="Contains(in LightHandle)"/> false, setters
@@ -379,7 +437,8 @@ namespace Saesentsessis.Fuluma.Core
 
 		/// <summary>
 		/// Called by the GPU mirror before it reads the store (every frame's upload precedes its culling): the frame's first call
-		/// carries out the removals left pending since the last frame; from then on removals wait for the next frame.
+		/// carries out the removals and profile changes left pending since the last frame and frees the profile slots no light
+		/// uses any more; from then on removals and profile changes wait for the next frame.
 		/// </summary>
 		internal void BeginFrameUse()
 		{
@@ -388,6 +447,8 @@ namespace Saesentsessis.Fuluma.Core
 				return;
 
 			FlushLightRemovals();
+			FlushProfileChanges();
+			ReleaseUnusedProfileSlots();
 			_uploadFrame = frame;
 		}
 
@@ -487,6 +548,7 @@ namespace Saesentsessis.Fuluma.Core
 			AllocateSpotLights();
 			AllocatePointLights();
 			AllocateClipBoxes();
+			AllocateProfiles();
 			_pendingLightRemovals = new NativeList<LightHandle>(StoreAllocator);
 			_pendingLightKeys = new NativeHashSet<ulong>(16, StoreAllocator);
 			_pendingLightCounts = int4.zero;
@@ -509,6 +571,7 @@ namespace Saesentsessis.Fuluma.Core
 			ReleaseSpotLights();
 			ReleasePointLights();
 			ReleaseClipBoxes();
+			ReleaseProfiles();
 			_pendingLightRemovals.Dispose();
 			_pendingLightKeys.Dispose();
 			_pendingLightCounts = int4.zero;

@@ -7,6 +7,23 @@
 #include "../ShaderLibrary/FulumaLightCommon.hlsl"
 #include "../ShaderLibrary/FulumaSceneDepth.hlsl"
 
+// How a drawn light's glow is integrated (FulumaPointLightRenderPass picks it per light class): through the chord table,
+// monochrome or with a profile's two-color gradient (_FULUMA_2COLOR_GRADIENT_PROFILE), or, for unprofiled lights while the
+// feature's Point Light Lookup Table is off, in closed form (_FULUMA_POINT_CLOSED_FORM; Henyey-Greenstein adds a quadrature,
+// _FULUMA_PHASE_HG, 3 nodes in a rational variable, or in phi on Fast LODs, _FULUMA_ONE_SAMPLE). The pass never draws with a combination
+// outside these (stripping drops them); each still compiles, as the closed form or the table alone.
+#if defined(_FULUMA_POINT_CLOSED_FORM)
+#define FULUMA_POINT_CLOSED_FORM
+#if defined(_FULUMA_PHASE_HG)
+#define FULUMA_POINT_PHASE_HG
+#if defined(_FULUMA_ONE_SAMPLE)
+#define FULUMA_POINT_ONE_SAMPLE
+#endif
+#endif
+#elif defined(_FULUMA_2COLOR_GRADIENT_PROFILE)
+#define FULUMA_POINT_TWO_COLOR
+#endif
+
 // ---------------------------------------------------------------------------------------------------------------------
 // GPU data. Layouts must match Runtime/Data/PackedPointTransformData.cs (16 B) and Runtime/Data/PackedPointLightData.cs
 // (8 B).
@@ -31,7 +48,7 @@ struct FulumaPackedPointLightData
 // Storage of the drawn lights, per GPU buffer type.
 #include "FulumaPointLightStorage.hlsl"
 
-// The scalars share the first 16 B register, then the float4s: 48 B (a scalar after them would take a register of its own).
+// The scalars share the first 16 B register, then the float4s: 64 B (a scalar after them would take a register of its own).
 CBUFFER_START(UnityPerMaterial)
     float _Intensity;
     float _FulumaNearFadeScale;     // inside pass: 1 / the eye-depth distance past the near plane over which the glow fades in (1e9: no fade)
@@ -39,12 +56,17 @@ CBUFFER_START(UnityPerMaterial)
     float _FulumaPointProfileCount; // entries of the profile-to-slice remap (profile indices a light may hold)
     float4 _FulumaPointChordScale;  // the chord table's addressing, see PointLightChordTable.ShaderScale
     float4 _FulumaPointLightModel;  // x: the lamp's padding (source radius^2, 0 for a point lamp), y, z: the light's scale
-                                    // range * y + z (range-scaled 1 / (4 pi), 0; Unity 0, 1); PointLightChordTable.ShaderModel
+                                    // range * y + z (range-scaled 1 / (4 pi), 0; Unity 0, 1); PointLightChordTable.ShaderModel;
+                                    // w: the closed form's phase straight back, (1 - g) / (1 + g)^2
+                                    // (FulumaPointLightRenderPass.ClosedFormModel)
+    float4 _FulumaPhase;            // the closed form's Henyey-Greenstein: (a, b, m) of the phase function, see FulumaPhaseHG;
+                                    // w: kappa = (1 - g) / (1 + g) (FulumaPointLightRenderPass.ClosedFormPhase)
 CBUFFER_END
 
-// Profile index to table slice (FulumaPointLightRenderPass.UpdateRemap): only profiles some light uses have a slice. One texel per
-// profile index (R16_SFloat: exact integers up to 2048, the texture array's layer limit; signed: -1 for a profile with no
-// slice yet, whose lights are skipped for the frame), read with a load.
+// Profile slot to table slice (FulumaPointLightRenderPass.UpdateRemap): only profiles some light uses have a slice. One texel per
+// profile slot (R16_SFloat: exact integers up to 2048, the texture array's layer limit; signed: -1 for a profile with no
+// slice yet, whose lights are skipped for the frame), read with a load; rows of 256 slots, slot s at (s & 255, s >> 8)
+// (FulumaProfileRemapTexel).
 Texture2D<float> _FulumaPointProfileSlices;
 
 // The table slice of a light's profile (an index past the remap draws with profile 0's slice), or -1 while its profile
@@ -52,7 +74,7 @@ Texture2D<float> _FulumaPointProfileSlices;
 float FulumaPointSliceOfProfile(uint profile)
 {
     profile = profile < (uint)_FulumaPointProfileCount ? profile : 0u;
-    return round(_FulumaPointProfileSlices.Load(int3(profile, 0, 0)));
+    return round(_FulumaPointProfileSlices.Load(FulumaProfileRemapTexel(profile)));
 }
 
 // The chord table array Q(h, phi), one slice per light profile (PointLightChordTable.cs, PointLightChordTableHolder.cs):
@@ -61,21 +83,23 @@ float FulumaPointSliceOfProfile(uint profile)
 TEXTURE2D_ARRAY(_FulumaPointChordTable);
 SAMPLER(sampler_FulumaPointChordTable);
 
-#if defined(_FULUMA_2COLOR_GRADIENT_PROFILE)
+#if defined(FULUMA_POINT_TWO_COLOR)
 // Two-color gradient profiles: the colored table array (LookupTableKind.PointColored, RGBA16F: the chord table's two sides
 // in RG, the integral with the profile's Blend weight inside it in BA; one slice per colored profile, the chord table's
-// layout, the light's slice from the remap) and, per profile index, the core color (row 0) and the edge color (row 1),
-// linear (FulumaPointLightRenderPass.UploadProfileColors).
+// layout, the light's slice from the remap) and, per profile slot, the core color and the edge color (linear;
+// FulumaPointLightRenderPass.UploadProfileColors): rows of 256 slots in pairs, slot s's core at (s & 255, 2 (s >> 8)),
+// its edge in the row below.
 TEXTURE2D_ARRAY(_FulumaPointColoredTable);
 SAMPLER(sampler_FulumaPointColoredTable);
 Texture2D<float4> _FulumaPointProfileColors;
 
-// A light's core and edge colors by profile index (an index past the list reads 0's).
+// A light's core and edge colors by profile slot (a slot past the remap reads 0's).
 void FulumaPointProfileColors(uint profile, out float3 core, out float3 edge)
 {
     profile = profile < (uint)_FulumaPointProfileCount ? profile : 0u;
-    core = _FulumaPointProfileColors.Load(int3(profile, 0, 0)).rgb;
-    edge = _FulumaPointProfileColors.Load(int3(profile, 1, 0)).rgb;
+    int3 texel = int3(profile & (FULUMA_PROFILE_REMAP_WIDTH - 1u), 2u * (profile >> FULUMA_PROFILE_REMAP_SHIFT), 0);
+    core = _FulumaPointProfileColors.Load(texel).rgb;
+    edge = _FulumaPointProfileColors.Load(texel + int3(0, 1, 0)).rgb;
 }
 #endif
 

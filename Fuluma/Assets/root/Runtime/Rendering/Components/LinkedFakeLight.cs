@@ -59,9 +59,6 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 		[Tooltip("The fake light's intensity is the Light's intensity times this: a beam's brightness isn't tied to how brightly the Light lights surfaces.")]
 		[SerializeField, Min(0f)] private float intensityMultiplier = 1f;
 
-		[Tooltip("Light profile: an index into the render feature's Spot Light Profiles (spot Lights) or Point Light Profiles (point Lights), 1 for the first entry; 0 uses the feature's Scattering settings.")]
-		[SerializeField] private ushort profile;
-
 		/// <summary>
 		/// This light's place in <see cref="LinkedFakeLightSystem"/>'s list plus one (0: not in it), kept by the system.
 		/// </summary>
@@ -92,21 +89,6 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 			set
 			{
 				intensityMultiplier = math.max(0f, value);
-				Refresh();
-			}
-		}
-
-		/// <summary>
-		/// The fake light's profile (<see cref="SpotLightData.Profile"/>, <see cref="PointLightData.Profile"/>): an index into
-		/// the feature's Spot or Point Light Profiles, whichever the Light's type uses; 0 for its Scattering settings.
-		/// Setting it pushes the change.
-		/// </summary>
-		public ushort Profile
-		{
-			get => profile;
-			set
-			{
-				profile = value;
 				Refresh();
 			}
 		}
@@ -194,20 +176,25 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 		/// <inheritdoc/>
 		protected override LightHandle Register(LightStore store, LightTransformMode mode)
 		{
+			LightHandle handle;
 			if (TypeOf(Light.type) == FakeLightType.Point)
 			{
 				_pushed.Point = ReadPointLight();
 
-				return mode == LightTransformMode.Dynamic
+				handle = mode == LightTransformMode.Dynamic
 					? store.AddPointLight(transform, _pushed.Point)
 					: store.AddPointLight(transform.position, _pushed.Point);
 			}
+			else
+			{
+				_pushed.Spot = ReadSpotLight();
 
-			_pushed.Spot = ReadSpotLight();
+				handle = mode == LightTransformMode.Dynamic
+					? store.AddSpotLight(transform, _pushed.Spot)
+					: store.AddSpotLight(Placement.From(transform), _pushed.Spot);
+			}
 
-			return mode == LightTransformMode.Dynamic
-				? store.AddSpotLight(transform, _pushed.Spot)
-				: store.AddSpotLight(Placement.From(transform), _pushed.Spot);
+			return handle;
 		}
 
 		/// <inheritdoc/>
@@ -217,11 +204,12 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 			{
 				_pushed.Point = ReadPointLight();
 				store.SetPointLight(handle, _pushed.Point);
-				return;
 			}
-
-			_pushed.Spot = ReadSpotLight();
-			store.SetSpotLight(handle, _pushed.Spot);
+			else
+			{
+				_pushed.Spot = ReadSpotLight();
+				store.SetSpotLight(handle, _pushed.Spot);
+			}
 		}
 
 		/// <inheritdoc/>
@@ -247,8 +235,7 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 				Intensity = light.intensity * intensityMultiplier,
 				Range = light.range,
 				InnerAngleDegrees = light.innerSpotAngle,
-				OuterAngleDegrees = light.spotAngle,
-				Profile = profile
+				OuterAngleDegrees = light.spotAngle
 			};
 		}
 
@@ -263,8 +250,7 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 			{
 				Color = LightColor(light),
 				Intensity = light.intensity * intensityMultiplier,
-				Range = light.range,
-				Profile = profile
+				Range = light.range
 			};
 		}
 	}

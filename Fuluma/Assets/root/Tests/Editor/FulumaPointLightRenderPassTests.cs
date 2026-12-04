@@ -18,7 +18,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 	/// <summary>
 	/// <see cref="FulumaPointLightRenderPass"/>: building and releasing it, and point lights drawn through the project's
 	/// renderer against a brute-force integral of the model, at full resolution, through the light buffer, next to spot
-	/// lights, dynamic and through a coarse LOD. Every point light draws through the chord lookup table.
+	/// lights, dynamic and through a coarse LOD. Point lights draw through the chord lookup table, unprofiled ones in
+	/// closed form with the feature's Point Light Lookup Table off ("Closed form" below).
 	/// </summary>
 	public class FulumaPointLightRenderPassTests
 	{
@@ -42,7 +43,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			int lookupRows = PointLightChordTable.Rows,
 			LookupTableBaking lookupBaking = LookupTableBaking.PreferGpuCompute, LightProfile[] profiles = null,
 			ushort lightProfile = 0, double? expectedAnisotropy = null, bool recreatePasses = false,
-			PointLightLookupAccuracy accuracy = PointLightLookupAccuracy.SqrtChordColumns)
+			PointLightLookupAccuracy accuracy = PointLightLookupAccuracy.SqrtChordColumns, bool closedForm = false,
+			bool profilesEnabled = true)
 		{
 			using var scene = new RenderScene(msaaSamples, Size);
 			if (orthographicSize > 0f)
@@ -57,8 +59,11 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			scene.UseScattering(phase, anisotropy, falloff, glare);
 			scene.UsePointLightLookupTable(lookupRows, lookupBaking);
 			scene.UsePointLightLookupAccuracy(accuracy);
+			scene.UsePointLightClosedForm(closedForm);
 			if (profiles != null)
 				scene.UsePointLightProfiles(profiles);
+			if (profilesEnabled == false)
+				scene.UseProfileFeatures(true, true, false, true);
 			if (recreatePasses)
 				scene.Feature.Create();
 			if (descriptor != null)
@@ -69,7 +74,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 			var data = RenderScene.DefaultTestPointLight();
 			data.Range = range;
-			data.Profile = lightProfile;
 			var region = default(ClipRegion);
 			if (clipBoxSetup != null)
 			{
@@ -79,12 +83,12 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 					references[i] = new ClipBoxReference(scene.AddClipBox(boxes[i].placement, boxes[i].box), boxes[i].role);
 
 				scene.UseClipBoxes(true, clipBoxPieceLimit);
-				scene.AddPointLight(lightPosition, data, references);
+				scene.AddPointLight(lightPosition, data, lightProfile, references);
 				region = ClipRegion.From(boxes);
 			}
 			else
 			{
-				scene.AddPointLight(lightPosition, data);
+				scene.AddPointLight(lightPosition, data, lightProfile);
 			}
 
 			scene.Feature.ForceGeneralClipVariant = forceGeneralClipVariant;
@@ -497,6 +501,420 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			}
 		}
 
+		// ---------- Closed form (Point Light Lookup Table off) ----------
+
+		/// <summary>
+		/// Renders <paramref name="lightPosition"/>'s unprofiled light in closed form against the brute force, checking that
+		/// the pass drew it with the closed-form variant (of <paramref name="quality"/>) and held no lookup table.
+		/// </summary>
+		private static void CompareClosedFormWithBruteForce(Vector3 lightPosition, float tolerance, float anisotropy = 0f,
+			DistanceFalloff falloff = DistanceFalloff.RangeScaled, LampGlare glare = LampGlare.None,
+			PointLightProxyArrayDescriptor descriptor = null, GpuBufferType? bufferType = null, bool smallConstantWindow = false,
+			string clipBoxSetup = null, int clipBoxPieceLimit = FulumaSpotLightRenderPass.MinClipBoxPieces,
+			float orthographicSize = 0f, float range = 4f, float totalTolerance = 0.01f,
+			LightQuality quality = LightQuality.Accurate)
+		{
+			var closedForm = false;
+			var holdsTable = true;
+			var drawnWithVariant = false;
+			var clipped = false;
+			CompareWithBruteForce(lightPosition, tolerance, anisotropy, falloff, glare, descriptor, pass =>
+				{
+					closedForm = pass.UsesClosedForm;
+					holdsTable = pass.HoldsLookupTables;
+					clipped = pass.LastRecordedClipBoxes;
+
+					// The variant of the light's clip class (the one-box variant for the general walk's setups too: any material
+					// of the quality with the closed form keyword).
+					for (var clipClass = 0; clipClass < ClipClasses.Count; clipClass++)
+					{
+						var material = pass.StaticMaterial(quality, clipClass);
+						drawnWithVariant |= material != null && material.IsKeywordEnabled("_FULUMA_POINT_CLOSED_FORM")
+						                    && material.IsKeywordEnabled("_FULUMA_ONE_SAMPLE") == (quality == LightQuality.Fast)
+						                    && material.IsKeywordEnabled("_FULUMA_PHASE_HG") == (anisotropy > 0f);
+					}
+				}, bufferType, smallConstantWindow, clipBoxSetup, clipBoxPieceLimit, orthographicSize, range: range,
+				totalTolerance: totalTolerance, profiles: System.Array.Empty<LightProfile>(), closedForm: true);
+
+			Assert.IsTrue(closedForm, "Point Light Lookup Table off: unprofiled lights in closed form.");
+			Assert.IsFalse(holdsTable, "No profile is set: the point pass holds no lookup table.");
+			Assert.IsTrue(drawnWithVariant, $"The light drew with the closed form's {quality} variant.");
+			Assert.AreEqual(clipBoxSetup != null, clipped, "Clip box variants exactly with clip boxes.");
+		}
+
+		// Isotropic scattering is exact in closed form; what's left is the half-float target (and the GPU's ~0.2%, see
+		// PointLightShaderTests).
+		[TestCase(0f, 0f, 7f, TestName = "Render_ClosedForm_MatchesBruteForce(outside)")]
+		[TestCase(1.5f, -0.5f, 9f, TestName = "Render_ClosedForm_MatchesBruteForce(off axis)")]
+		[TestCase(0.5f, -0.3f, 1.5f, TestName = "Render_ClosedForm_MatchesBruteForce(camera inside)")]
+		public void Render_ClosedForm_MatchesBruteForce(float x, float y, float z)
+		{
+			CompareClosedFormWithBruteForce(new Vector3(x, y, z), tolerance: 0.01f);
+		}
+
+		[TestCase(0f, 0f, 7f, TestName = "Render_ClosedForm_Orthographic_MatchesBruteForce(outside)")]
+		[TestCase(0.5f, -0.3f, 1.5f, TestName = "Render_ClosedForm_Orthographic_MatchesBruteForce(near plane inside)")]
+		public void Render_ClosedForm_Orthographic_MatchesBruteForce(float x, float y, float z)
+		{
+			CompareClosedFormWithBruteForce(new Vector3(x, y, z), tolerance: 0.01f, orthographicSize: 4.5f);
+		}
+
+		[TestCase(0.05f, 0f, 0f, 0.2f, TestName = "Render_ClosedForm_RangeExtremes_MatchBruteForce(5 cm)")]
+		[TestCase(30f, 6f, -4f, 20f, TestName = "Render_ClosedForm_RangeExtremes_MatchBruteForce(30 m, camera inside)")]
+		public void Render_ClosedForm_RangeExtremes_MatchBruteForce(float range, float x, float y, float z)
+		{
+			CompareClosedFormWithBruteForce(new Vector3(x, y, z), tolerance: 0.01f, range: range);
+		}
+
+		/// <summary>
+		/// The falloff is a material value: the closed form picks URP's window polynomial with a branch on it, the window in
+		/// the phase samples with a blend. Both falloffs and both lamps, isotropic and Henyey-Greenstein.
+		/// <para>Guards the closed form reading the wrong window (the falloff had its own keyword when this path was
+		/// archived).</para>
+		/// </summary>
+		[TestCase(DistanceFalloff.Unity, LampGlare.None, 0f)]
+		[TestCase(DistanceFalloff.RangeScaled, LampGlare.Point, 0f)]
+		[TestCase(DistanceFalloff.Unity, LampGlare.Point, 0f)]
+		[TestCase(DistanceFalloff.Unity, LampGlare.None, 0.3f)]
+		public void Render_ClosedForm_FalloffAndLamp_MatchBruteForce(DistanceFalloff falloff, LampGlare glare, float anisotropy)
+		{
+			CompareClosedFormWithBruteForce(new Vector3(0.5f, 0f, 7f), tolerance: anisotropy > 0f ? 0.05f : 0.01f,
+				anisotropy: anisotropy, falloff: falloff, glare: glare);
+			CompareClosedFormWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: anisotropy > 0f ? 0.05f : 0.01f,
+				anisotropy: anisotropy, falloff: falloff, glare: glare);
+		}
+
+		// Henyey-Greenstein: p_min times the closed form plus 3 samples of the rest (2026-12-04, measured 1.6% outside and 0.5%
+		// inside at the worst pixel; the 5 phi samples of before: 0.5% and 2.3%, docs/dev/PointLightClosedFormStudy.md).
+		[TestCase(0f, 0f, 7f, TestName = "Render_ClosedForm_HenyeyGreenstein_MatchesBruteForce(outside)")]
+		[TestCase(0.5f, -0.3f, 1.5f, TestName = "Render_ClosedForm_HenyeyGreenstein_MatchesBruteForce(camera inside)")]
+		public void Render_ClosedForm_HenyeyGreenstein_MatchesBruteForce(float x, float y, float z)
+		{
+			CompareClosedFormWithBruteForce(new Vector3(x, y, z), tolerance: 0.05f, anisotropy: 0.3f);
+		}
+
+		// Fast differs only in the Henyey-Greenstein estimate (3 nodes in phi of the deviation from isotropic instead of 3 in
+		// the rational variable). With g = 0.3 and the camera inside the light, measured 8.5% at the worst pixel, 0.55% in
+		// total (2026-11-30; Accurate: 0.5%).
+		[Test]
+		public void Render_ClosedForm_Fast_MatchesBruteForce()
+		{
+			var descriptor = ScriptableObject.CreateInstance<PointLightProxyArrayDescriptor>();
+			descriptor.SetLods(new[] { PointLightProxyDescriptor.Octahedron(0f, 2, LightQuality.Fast) });
+
+			try
+			{
+				CompareClosedFormWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.12f, anisotropy: 0.3f,
+					descriptor: descriptor, totalTolerance: 0.05f, quality: LightQuality.Fast);
+			}
+			finally
+			{
+				Object.DestroyImmediate(descriptor);
+			}
+		}
+
+		/// <summary>
+		/// Strong forward scattering (g = 0.8): Accurate's samples in the rational variable follow the phase's forward peak,
+		/// which Fast's phi samples miss by 15-30% (docs/dev/PointLightClosedFormStudy.md; a 2-sample rational Fast was within
+		/// 3-14% but cost 3-10% more on the phones: Fuluma/Assets/Archive/PointLightHgFast). The camera outside, inside, and
+		/// inside at 0.06 range from the lamp (rays through its core). Measured 2026-12-04 (worst pixel / total): Accurate
+		/// 3.0 / 2.7%, 0.9 / 0.1%, 2.2 / 0.9%; Fast 19.3 / 4.5%, 27.4 / 15.7%, 13.8 / 4.0% (Fast's tolerances guard its known
+		/// error against regressions).
+		/// </summary>
+		[TestCase(0f, 0f, 7f, LightQuality.Accurate, 0.05f, 0.04f)]
+		[TestCase(0.5f, -0.3f, 1.5f, LightQuality.Accurate, 0.02f, 0.01f)]
+		[TestCase(0.12f, 0.08f, 0.2f, LightQuality.Accurate, 0.04f, 0.015f)]
+		[TestCase(0f, 0f, 7f, LightQuality.Fast, 0.25f, 0.07f)]
+		[TestCase(0.5f, -0.3f, 1.5f, LightQuality.Fast, 0.35f, 0.2f)]
+		[TestCase(0.12f, 0.08f, 0.2f, LightQuality.Fast, 0.2f, 0.06f)]
+		public void Render_ClosedForm_StrongForwardScattering_MatchesBruteForce(float x, float y, float z, LightQuality quality,
+			float tolerance, float totalTolerance)
+		{
+			var descriptor = ScriptableObject.CreateInstance<PointLightProxyArrayDescriptor>();
+			descriptor.SetLods(new[] { PointLightProxyDescriptor.Octahedron(0f, 2, quality) });
+
+			try
+			{
+				CompareClosedFormWithBruteForce(new Vector3(x, y, z), tolerance, anisotropy: 0.8f, descriptor: descriptor,
+					totalTolerance: totalTolerance, quality: quality);
+			}
+			finally
+			{
+				Object.DestroyImmediate(descriptor);
+			}
+		}
+
+		/// <summary>
+		/// Isotropic scattering in closed form is exact up to float32 rounding (within 1.5e-6 of the form in u = s / H it
+		/// replaced on 2026-12-04): what is left against the brute force is the GPU's ~0.2% (see PointLightShaderTests), for
+		/// both falloffs and both lamps, also with the camera 0.06 range from the lamp (rays through its core).
+		/// </summary>
+		[TestCase(DistanceFalloff.RangeScaled, LampGlare.None)]
+		[TestCase(DistanceFalloff.RangeScaled, LampGlare.Point)]
+		[TestCase(DistanceFalloff.Unity, LampGlare.None)]
+		[TestCase(DistanceFalloff.Unity, LampGlare.Point)]
+		public void Render_ClosedForm_Isotropic_MatchesBruteForceWithinTheGpusRounding(DistanceFalloff falloff, LampGlare glare)
+		{
+			// Measured 2026-12-04: worst pixel 0.19-0.20%, total 0.12-0.15% in every case.
+			CompareClosedFormWithBruteForce(new Vector3(0.12f, 0.08f, 0.2f), tolerance: 0.005f, falloff: falloff, glare: glare,
+				totalTolerance: 0.003f);
+			CompareClosedFormWithBruteForce(new Vector3(1.5f, -0.5f, 9f), tolerance: 0.005f, falloff: falloff, glare: glare,
+				totalTolerance: 0.003f);
+		}
+
+		/// <summary>
+		/// Isotropic scattering is exact in closed form at any quality: a Fast LOD draws with the Accurate variant (no Fast
+		/// material is made), and the lookup table's Fast LODs too.
+		/// </summary>
+		[Test]
+		public void Render_ClosedForm_IsotropicFastLod_DrawsWithTheAccurateVariant()
+		{
+			var descriptor = ScriptableObject.CreateInstance<PointLightProxyArrayDescriptor>();
+			descriptor.SetLods(new[] { PointLightProxyDescriptor.Octahedron(0f, 2, LightQuality.Fast) });
+
+			try
+			{
+				var fastMaterial = true;
+				CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.01f, descriptor: descriptor, closedForm: true,
+					afterLitRender: pass => fastMaterial = pass.StaticMaterial(LightQuality.Fast, 0) != null);
+				Assert.IsFalse(fastMaterial, "Isotropic: no Fast closed-form material.");
+
+				CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.03f, anisotropy: 0.3f, descriptor: descriptor,
+					totalTolerance: 0.03f, afterLitRender: pass => fastMaterial = pass.StaticMaterial(LightQuality.Fast, 0) != null);
+				Assert.IsFalse(fastMaterial, "The table has no Fast variant.");
+			}
+			finally
+			{
+				Object.DestroyImmediate(descriptor);
+			}
+		}
+
+		// Every clip class's variant (and the general walk with its piece limit) integrates its pieces in closed form, as the
+		// table does (Render_ClipBoxes_MatchBruteForce).
+		[TestCase("KeepLowerPart")]
+		[TestCase("SubtractMiddle")]
+		[TestCase("KeepMinusCutOut")]
+		[TestCase("TwoRoomsApart")]
+		[TestCase("TwoCutOuts")]
+		[TestCase("RoomTwoPillars")]
+		[TestCase("FourPiecesExact", 5)]
+		public void Render_ClosedForm_ClipBoxes_MatchBruteForce(string setup, int pieceLimit = FulumaSpotLightRenderPass.MinClipBoxPieces)
+		{
+			CompareClosedFormWithBruteForce(new Vector3(0f, 0.3f, 6f), tolerance: 0.02f, range: 3f, clipBoxSetup: setup,
+				clipBoxPieceLimit: pieceLimit);
+		}
+
+		[TestCase("KeepMinusCutOut")]
+		[TestCase("RoomTwoPillars")]
+		public void Render_ClosedForm_ClipBoxesHenyeyGreenstein_MatchBruteForce(string setup)
+		{
+			CompareClosedFormWithBruteForce(new Vector3(0f, 0.3f, 6f), tolerance: 0.05f, range: 3f, clipBoxSetup: setup,
+				anisotropy: 0.3f, totalTolerance: 0.03f);
+		}
+
+		// Through constant buffers (OpenGL ES 3 and the like): the closed form's vertex stage reads no remap.
+		[TestCase(false, TestName = "Render_ClosedForm_ConstantBuffers_MatchBruteForce(device window)")]
+		[TestCase(true, TestName = "Render_ClosedForm_ConstantBuffers_MatchBruteForce(16 KB window)")]
+		public void Render_ClosedForm_ConstantBuffers_MatchBruteForce(bool smallWindow)
+		{
+			CompareClosedFormWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.01f, bufferType: GpuBufferType.Constant,
+				smallConstantWindow: smallWindow);
+			CompareClosedFormWithBruteForce(new Vector3(0f, 0.3f, 6f), tolerance: 0.02f, range: 3f, clipBoxSetup: "KeepMinusCutOut",
+				bufferType: GpuBufferType.Constant, smallConstantWindow: smallWindow);
+		}
+
+		// The light buffer's low-resolution draws in closed form: the same total as full resolution (the buffer only blurs
+		// it), with and without the large-light split.
+		[TestCase(LightBufferLights.All)]
+		[TestCase(LightBufferLights.LargeOnly)]
+		public void Render_ClosedForm_ThroughTheLightBuffer_KeepsTheTotal(LightBufferLights lights)
+		{
+			LightContribution full;
+			using (var scene = new RenderScene(size: Size))
+			{
+				scene.UsePointLightClosedForm(true);
+				scene.AddPointLight(new Vector3(0f, -0.2f, 1.5f));
+				scene.AddPointLight(new Vector3(1f, 0.5f, 7f));
+				full = scene.RenderLightContribution();
+			}
+
+			using var buffered = new RenderScene(size: Size);
+			buffered.UsePointLightClosedForm(true);
+			buffered.UseLightBufferScale(0.5f);
+			buffered.UseLightBufferLights(lights);
+			buffered.AddPointLight(new Vector3(0f, -0.2f, 1.5f));
+			buffered.AddPointLight(new Vector3(1f, 0.5f, 7f));
+
+			var recorded = false;
+			var closedForm = false;
+			var low = buffered.RenderLightContribution(() =>
+			{
+				recorded = buffered.Feature.LightBufferPass?.LastRecordedLowResolutionPasses ?? false;
+				closedForm = buffered.Feature.PointLightRenderPass.LowResolutionMaterial.IsKeywordEnabled("_FULUMA_POINT_CLOSED_FORM");
+			});
+
+			Assert.IsTrue(recorded, "The camera-inside point light goes through the buffer.");
+			Assert.IsTrue(closedForm, "The buffer's holder draws in closed form.");
+			Assert.AreEqual(0, low.BadPixelCount);
+			Assert.Greater(Total(full), 0.0);
+			Assert.AreEqual(Total(full), Total(low), 0.05 * Total(full), "The buffer should keep the total glow.");
+		}
+
+		/// <summary>
+		/// A profiled point light draws through the lookup table whatever Point Light Lookup Table says: with the table off,
+		/// its profile (Henyey-Greenstein g 0.8 under an isotropic feature) still matches the brute force, with the profile's
+		/// slice only (unprofiled lights take none).
+		/// </summary>
+		[Test]
+		public void Render_ClosedForm_ProfiledLight_DrawsThroughTheTable()
+		{
+			var profile = Profile(LightProfileSource.Model, 0.8f);
+			try
+			{
+				var slices = -1;
+				var holdsTable = false;
+				var tableMaterial = false;
+				CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.03f, profiles: new[] { profile }, lightProfile: 1,
+					expectedAnisotropy: 0.8, totalTolerance: 0.03f, closedForm: true, afterLitRender: pass =>
+					{
+						holdsTable = pass.HoldsLookupTables;
+						slices = pass.OccupiedProfileSlices;
+						var material = pass.StaticMaterial(LightQuality.Accurate, 0, LightClasses.PointProfiled);
+						tableMaterial = material != null && material.IsKeywordEnabled("_FULUMA_POINT_CLOSED_FORM") == false;
+					});
+
+				Assert.IsTrue(holdsTable, "A profile is set: the table is held.");
+				Assert.AreEqual(1, slices, "Only the profile's slice: unprofiled lights draw in closed form.");
+				Assert.IsTrue(tableMaterial, "The profiled light drew with the table's variant.");
+			}
+			finally
+			{
+				Object.DestroyImmediate(profile);
+			}
+		}
+
+		/// <summary>
+		/// Profiled and unprofiled point lights in one scene with the table off: culling draws them apart, the unprofiled in
+		/// closed form, the profiled through the table, and the picture is the one the table draws for both (an isotropic
+		/// profile is the Scattering settings' model).
+		/// </summary>
+		[Test]
+		public void Render_ClosedForm_MixedWithProfiledLights_MatchesTheTable()
+		{
+			var profile = Profile(LightProfileSource.Model, 0f);
+			try
+			{
+				LightContribution Render(bool closedForm, out bool partitioned)
+				{
+					using var scene = new RenderScene(size: Size);
+					scene.SetCamera(Vector3.zero, Vector3.forward);
+					scene.UsePointLightProfiles(profile);
+					scene.UsePointLightClosedForm(closedForm);
+					scene.AddPointLight(new Vector3(-1f, 0f, 7f));
+					scene.AddPointLight(new Vector3(1.5f, 0.5f, 8f), RenderScene.DefaultTestPointLight(), 1);
+
+					var byFlag = false;
+					var picture = scene.RenderLightContribution(() => byFlag = scene.Feature.PointLightRenderPass.LastCullingPartitionedByProfile);
+					partitioned = byFlag;
+					return picture;
+				}
+
+				var table = Render(false, out var tablePartitioned);
+				var mixed = Render(true, out var mixedPartitioned);
+
+				Assert.IsFalse(tablePartitioned, "Table on, monochrome profiles: one class.");
+				Assert.IsTrue(mixedPartitioned, "Table off: profiled lights in a class of their own.");
+				Assert.AreEqual(0, mixed.BadPixelCount);
+				Assert.Greater(Total(table), 0.0);
+				Assert.AreEqual(Total(table), Total(mixed), 0.02 * Total(table), "Closed form and table agree on isotropic lights.");
+			}
+			finally
+			{
+				Object.DestroyImmediate(profile);
+			}
+		}
+
+		/// <summary>
+		/// Point Light Lookup Table off and no profile set: the point pass holds no table (no slice, no bake), and lets it go
+		/// when the setting changes at runtime; on again, it holds it again.
+		/// </summary>
+		[Test]
+		public void Render_ClosedFormWithoutProfiles_HoldsNoTable()
+		{
+			using var scene = new RenderScene(1, Size);
+			scene.SetCamera(Vector3.zero, Vector3.forward);
+			scene.UseLightProfileSlots(1000f, LookupTableStrategy.LeastMemory);
+			scene.UsePointLightProfiles();
+			scene.AddPointLight(new Vector3(0.5f, -0.3f, 6f));
+
+			var holds = false;
+			var occupied = -1;
+			void Read()
+			{
+				holds = scene.Feature.PointLightRenderPass.HoldsLookupTables;
+				occupied = scene.Feature.PointLightRenderPass.OccupiedProfileSlices;
+			}
+
+			var table = scene.RenderLightContribution(Read);
+			Assert.IsTrue(holds, "On: the table is held.");
+			Assert.AreEqual(1, occupied, "On: the Scattering settings' slice.");
+
+			scene.UsePointLightClosedForm(true);
+			var closedForm = scene.RenderLightContribution(Read);
+			Assert.IsFalse(holds, "Off without profiles: no table held.");
+			Assert.AreEqual(0, occupied);
+			Assert.IsNull(scene.Feature.PointLightRenderPass.ChordTable, "No table texture either.");
+			Assert.AreEqual(Total(table), Total(closedForm), 0.02 * Total(table), "The same light in closed form.");
+
+			scene.UsePointLightClosedForm(false);
+			var again = scene.RenderLightContribution(Read);
+			Assert.IsTrue(holds, "On again: the table is held again.");
+			Assert.AreEqual(1, occupied);
+			Assert.AreEqual(Total(table), Total(again), 1e-3 * Total(table), "The table's picture again.");
+		}
+
+		/// <summary>
+		/// Switching Point Light Lookup Table at runtime takes the other path from the next frame, through the same pass
+		/// (no rebuild), static and dynamic lights alike.
+		/// </summary>
+		[TestCase(false)]
+		[TestCase(true)]
+		public void Render_TogglingTheLookupTable_SwitchesPathFromTheNextFrame_WithoutARebuild(bool dynamic)
+		{
+			using var scene = new RenderScene(1, Size);
+			scene.SetCamera(Vector3.zero, Vector3.forward);
+			scene.UseDynamicLights(dynamic);
+			scene.UseScattering(ScatteringPhase.HenyeyGreenstein, 0.3f, DistanceFalloff.RangeScaled, LampGlare.None);
+			scene.AddPointLight(new Vector3(0.5f, -0.3f, 6f));
+			scene.AddPointLight(new Vector3(-0.5f, 0.2f, 1.5f));
+
+			FulumaPointLightRenderPass drawn = null;
+			var closedFormDrawn = false;
+			void Read()
+			{
+				drawn = scene.Feature.PointLightRenderPass;
+				var material = dynamic ? null : drawn.StaticMaterial(LightQuality.Accurate, 0);
+				closedFormDrawn = drawn.UsesClosedForm && (dynamic || material.IsKeywordEnabled("_FULUMA_POINT_CLOSED_FORM"));
+			}
+
+			var table = scene.RenderLightContribution(Read);
+			var pass = drawn;
+			Assert.IsFalse(closedFormDrawn);
+
+			scene.Feature.UsePointLightLookupTable = false;
+			var closedForm = scene.RenderLightContribution(Read);
+			Assert.AreSame(pass, drawn, "The same pass: no rebuild.");
+			Assert.IsTrue(closedFormDrawn, "The next frame draws in closed form.");
+			Assert.AreEqual(0, closedForm.BadPixelCount);
+			Assert.AreEqual(Total(table), Total(closedForm), 0.02 * Total(table), "Both paths agree within the closed form's phase estimate.");
+
+			scene.Feature.UsePointLightLookupTable = true;
+			var again = scene.RenderLightContribution(Read);
+			Assert.AreSame(pass, drawn, "Still the same pass.");
+			Assert.IsFalse(closedFormDrawn, "The table again.");
+			Assert.AreEqual(Total(table), Total(again), 1e-3 * Total(table));
+		}
+
 		// ---------- Chord lookup table ----------
 
 		// The camera inside a forward-scattering light, looking away from the lamp (behind the camera): every ray covers only
@@ -669,8 +1087,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				scene.UseLightProfileSlots(1000f, LookupTableStrategy.LeastMemory);
 
 				var data = RenderScene.DefaultTestPointLight();
-				data.Profile = 1;
-				scene.AddPointLight(new Vector3(0.5f, -0.3f, 6f), data);
+				scene.AddPointLight(new Vector3(0.5f, -0.3f, 6f), data, 1);
 
 				var capacity = 0;
 				var slices = "";
@@ -681,8 +1098,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				});
 				Assert.AreEqual(1, capacity, slices);
 
-				data.Profile = 2;
 				var behind = scene.Feature.Store.AddPointLight(new float3(0f, 0f, -20f), data);
+				Assert.IsTrue(scene.Feature.Store.SetProfile(behind, second));
 				var after = scene.RenderLightContribution(() => capacity = scene.Feature.PointLightRenderPass.ProfileSliceCapacity);
 				Assert.IsTrue(scene.Feature.Store.Remove(behind), "The light behind the camera was removed.");
 
@@ -785,37 +1202,58 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		}
 
 		/// <summary>
-		/// A profile whose slice key appears only after the frame's settle, with nothing drawn before it (here: the
-		/// feature's profile list replaced between the settle and the camera, the light's profile never drawn): its lights
-		/// are skipped for that frame (remap -1) instead of drawing another profile's slice, and drawn from the next one.
+		/// A profile whose slice key appears only after the frame's settle, with nothing drawn before it (here: the profile
+		/// replaced between the settle and the camera by one not in the store, <see cref="LightStore.ReplaceProfile"/>): its
+		/// lights are skipped for that frame (remap -1) instead of drawing another profile's slice, and drawn from the next
+		/// one. Point Light Profiles turned on at the same moment instead keeps the lights drawing as they did (the
+		/// Scattering slice) until the profile's slice exists: no blink.
 		/// </summary>
 		[Test]
 		public void Render_ProfileWithoutASliceYet_IsSkippedForTheFrame()
 		{
-			var first = Profile(LightProfileSource.Model, 0.2f);
-			var replacement = Profile(LightProfileSource.Model, 0.8f);
+			var profile = Profile(LightProfileSource.Model, 0.8f);
+			var replacement = Profile(LightProfileSource.Model, 0.3f);
 			try
 			{
 				using var scene = new RenderScene(1, Size);
 				scene.SetCamera(Vector3.zero, Vector3.forward);
-				scene.UsePointLightProfiles(first);
-				var data = RenderScene.DefaultTestPointLight();
-				data.Profile = 1;
-				scene.AddPointLight(new Vector3(0.5f, -0.3f, 6f), data);
+				scene.UseProfileFeatures(true, true, false, true);
+				scene.UsePointLightProfiles(profile);
+				scene.AddPointLight(new Vector3(0.5f, -0.3f, 6f), RenderScene.DefaultTestPointLight(), 1);
+				var store = scene.Feature.Store;
 
 				var slice = 0;
-				scene.OnNextCamera(() => scene.UsePointLightProfiles(replacement));
-				var skipped = scene.RenderLightContribution(() => slice = scene.Feature.PointLightRenderPass.SliceOfProfile(1));
-				Assert.AreEqual(-1, slice, "No slice for the replacement yet, none drawn before: the sentinel.");
-				Assert.AreEqual(0.0, Total(skipped), 1e-6, "The light is skipped for the frame.");
+				int SliceOf(LightProfile of) => scene.Feature.PointLightRenderPass.SliceOfProfile(store.ProfileSlotOf(of));
 
-				var drawn = scene.RenderLightContribution(() => slice = scene.Feature.PointLightRenderPass.SliceOfProfile(1));
+				var unprofiled = scene.RenderLightContribution();
+				scene.OnNextCamera(() => scene.Feature.UsePointLightProfiles = true);
+				var toggled = scene.RenderLightContribution(() => slice = SliceOf(profile));
+				Assert.GreaterOrEqual(slice, 0, "The Scattering slice it drew with.");
+				Assert.AreEqual(Total(unprofiled), Total(toggled), Total(unprofiled) * 1e-4, "Drawn as before until the slice exists.");
+
+				var drawn = scene.RenderLightContribution(() => slice = SliceOf(profile));
 				Assert.GreaterOrEqual(slice, 0);
-				Assert.Greater(Total(drawn), 0.0, "Drawn from the next frame.");
+				Assert.Greater(Total(drawn), 0.0, "Drawn with its profile from the next frame.");
+				Assert.Greater(math.abs(Total(drawn) - Total(unprofiled)), Total(unprofiled) * 1e-3, "Its own profile.");
+
+				// The lights' profile replaced by one never drawn: no class to keep, skipped for the frame.
+				var replacedSlice = 0;
+				var frames = scene.RenderFrames(2, (frame, _) =>
+				{
+					if (frame == 0)
+						scene.OnNextCamera(() => Assert.IsTrue(store.ReplaceProfile(profile, replacement)));
+				}, frame =>
+				{
+					if (frame == 0)
+						replacedSlice = SliceOf(replacement);
+				});
+				Assert.AreEqual(-1, replacedSlice, "No slice for the new profile yet, none drawn before: the sentinel.");
+				Assert.AreEqual(0.0, Total(frames[0]), 1e-6, "The light is skipped for the frame.");
+				Assert.Greater(Total(frames[1]), 0.0, "Drawn from the next frame.");
 			}
 			finally
 			{
-				Object.DestroyImmediate(first);
+				Object.DestroyImmediate(profile);
 				Object.DestroyImmediate(replacement);
 			}
 		}
@@ -1042,19 +1480,19 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				scene.UseLightProfileSlots(1000f, LookupTableStrategy.LeastMemory);
 
 				var data = RenderScene.DefaultTestPointLight();
-				data.Profile = 3;
-				scene.AddPointLight(new Vector3(0.5f, -0.3f, 6f), data);
+				scene.AddPointLight(new Vector3(0.5f, -0.3f, 6f), data, 3);
 
 				// Profiles 1 and 2 on lights behind the camera: slices 0 and 1, profile 3 on slice 2.
 				var behind = new LightHandle[2];
 				for (var i = 0; i < 2; i++)
 				{
-					data.Profile = (ushort)(i + 1);
 					behind[i] = scene.Feature.Store.AddPointLight(new float3(0f, 0f, -20f), data);
+					Assert.IsTrue(scene.Feature.Store.SetProfile(behind[i], profiles[i]));
 				}
 
 				var slice = -1;
-				var before = scene.RenderLightContribution(() => slice = scene.Feature.PointLightRenderPass.SliceOfProfile(3));
+				int SliceOfTheThird() => scene.Feature.PointLightRenderPass.SliceOfProfile(scene.Feature.Store.ProfileSlotOf(profiles[2]));
+				var before = scene.RenderLightContribution(() => slice = SliceOfTheThird());
 				Assert.AreEqual(2, slice, "Profile 3 on the third slice.");
 
 				foreach (var handle in behind)
@@ -1064,7 +1502,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				var capacity = 0;
 				var after = scene.RenderLightContribution(() =>
 				{
-					slice = scene.Feature.PointLightRenderPass.SliceOfProfile(3);
+					slice = SliceOfTheThird();
 					capacity = scene.Feature.PointLightRenderPass.ProfileSliceCapacity;
 				});
 				Assert.AreEqual(1, capacity, "Least Memory: one slice left.");
@@ -1120,9 +1558,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				scene.UseLightProfileSlots(1000f, LookupTableStrategy.LeastMemory);
 				scene.AddPointLight(new Vector3(0f, 0f, 7f), RenderScene.DefaultTestPointLight());
 
-				var data = RenderScene.DefaultTestPointLight();
-				data.Profile = 1;
-				var light = scene.Feature.Store.AddPointLight(new float3(0f, 0f, -20f), data);
+				var light = scene.Feature.Store.AddPointLight(new float3(0f, 0f, -20f), RenderScene.DefaultTestPointLight());
+				Assert.IsTrue(scene.Feature.Store.SetProfile(light, profile));
 				var occupied = 0;
 				scene.RenderLightContribution(() => occupied = scene.Feature.PointLightRenderPass.OccupiedProfileSlices);
 				Assert.AreEqual(2, occupied, "The Scattering settings and the profile.");
@@ -1142,15 +1579,17 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			}
 		}
 
-		// A profile index past the list draws with slice 0 (the feature's model, isotropic here).
-		[Test]
-		public void Render_LookupTable_ProfilePastTheList_UsesSliceZero()
+		// Point Light Profiles off: a profiled light draws like an unprofiled one (the feature's model, isotropic here), through
+		// the table or in closed form.
+		[TestCase(false)]
+		[TestCase(true)]
+		public void Render_ProfilesOff_ProfiledLightDrawsTheScatteringSettings(bool closedForm)
 		{
 			var profile = Profile(LightProfileSource.Model, 0.8f);
 			try
 			{
 				CompareWithBruteForce(new Vector3(0.5f, -0.3f, 1.5f), tolerance: 0.01f, profiles: new[] { profile },
-					lightProfile: 7, expectedAnisotropy: 0.0);
+					lightProfile: 1, expectedAnisotropy: 0.0, closedForm: closedForm, profilesEnabled: false);
 			}
 			finally
 			{
@@ -1252,9 +1691,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				scene.SetCamera(Vector3.zero, Vector3.forward);
 				scene.UsePointLightLookupTable(PointLightChordTable.Rows, baking);
 				scene.UsePointLightProfiles(profile);
-				var data = RenderScene.DefaultTestPointLight();
-				data.Profile = 1;
-				scene.AddPointLight(new Vector3(0.5f, -0.3f, 1.5f), data);
+				scene.AddPointLight(new Vector3(0.5f, -0.3f, 1.5f), RenderScene.DefaultTestPointLight(), 1);
 
 				var before = Total(scene.RenderLightContribution());
 				profile.Anisotropy = 0.9f;
@@ -1786,7 +2223,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		/// <summary>
 		/// The feature's point light descriptor decides the pass's LODs: four LODs of both mesh kinds (one more than the
 		/// built-in set, so the descriptor visibly wins over the fallback) give four submeshes with each LOD's own
-		/// triangle count. Their authored quality is unused (every LOD draws through the table).
+		/// triangle count. Their authored quality only matters to the closed form (here every LOD draws through the table).
 		/// <para>Guards a point pass that ignores the feature's descriptor or builds its submeshes in another order than
 		/// the culler's LOD indices (the spot pass has this test; the point pass had none).</para>
 		/// </summary>

@@ -37,9 +37,11 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 		/// <inheritdoc/>
 		protected override LightHandle Register(LightStore store, LightTransformMode mode)
 		{
-			return mode == LightTransformMode.Dynamic
+			var handle = mode == LightTransformMode.Dynamic
 				? store.AddPointLight(transform, data)
 				: store.AddPointLight(transform.position, data);
+
+			return handle;
 		}
 
 		/// <inheritdoc/>

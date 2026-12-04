@@ -43,6 +43,13 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 	/// for spot lights. Clip boxes work as for spot lights: culling orders each draw range by clip class
 	/// (<see cref="ClipClasses"/>) and each class draws with its own variant.
 	/// </para>
+	/// <para>
+	/// Point lights draw through the chord lookup table; with <see cref="SetUnprofiledLookupTable"/> off, unprofiled ones
+	/// draw with the closed form instead (no table, each LOD with its <see cref="LightQuality"/> under Henyey-Greenstein
+	/// scattering), culling ordering them apart from the profiled ones, which keep the table. A light's profile is its
+	/// slot in the store's profile table (<see cref="LightStore.SetProfile"/>), drawn while <see cref="SetProfileDrawing"/>
+	/// says so.
+	/// </para>
 	/// </remarks>
 #if UNITY_6000_5_OR_NEWER
 	// Immutable: shader property IDs.
@@ -91,6 +98,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private const string ClipBoxExcludeKeywordName = "_FULUMA_CLIP_BOX_EXCLUDE";
 		private const string TwoColorGradientKeywordName = "_FULUMA_2COLOR_GRADIENT_PROFILE";
 		private const string AccurateChordColumnsKeywordName = "_FULUMA_ACCURATE_CHORD_COLUMNS";
+		private const string ClosedFormKeywordName = "_FULUMA_POINT_CLOSED_FORM";
+		private const string PhaseHenyeyGreensteinKeywordName = "_FULUMA_PHASE_HG";
+		private const string OneSampleKeywordName = "_FULUMA_ONE_SAMPLE";
 		private const string StructuredBuffersKeywordName = "_FULUMA_STRUCTURED_BUFFERS";
 		private const string ConstantBuffersKeywordName = "_FULUMA_CONSTANT_BUFFERS";
 		private const string LargeConstantBuffersKeywordName = "_FULUMA_CONSTANT_BUFFERS_LARGE";
@@ -102,10 +112,16 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private const int ClipClassCount = ClipClasses.Count;
 
 		/// <summary>
-		/// Materials per pool and resolution: one per point light class (<see cref="LightClasses.Key"/>: clip class,
-		/// then monochrome or colored).
+		/// Shading qualities (<see cref="LightQuality"/>): only the closed form under Henyey-Greenstein scattering tells them
+		/// apart (Fast: 3 phase samples in phi instead of a rational variable); every other light draws with the Accurate material.
 		/// </summary>
-		private const int MaterialSetSize = LightClasses.Count;
+		private const int QualityCount = 2;
+
+		/// <summary>
+		/// Materials per pool and resolution: one per quality and point light class (<see cref="LightClasses.Key"/>: clip
+		/// class, then the profile flag: monochrome, two-color gradient, or with the table off profiled monochrome).
+		/// </summary>
+		private const int MaterialSetSize = QualityCount * LightClasses.Count;
 
 		/// <summary>
 		/// <c>_FulumaNearFadeScale</c> with the near-plane fade off: any eye depth past the near plane gives full glow.
@@ -125,6 +141,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private static readonly int ProfileCountId = Shader.PropertyToID("_FulumaPointProfileCount");
 		private static readonly int ColoredTableId = Shader.PropertyToID("_FulumaPointColoredTable");
 		private static readonly int ProfileColorsId = Shader.PropertyToID("_FulumaPointProfileColors");
+		private static readonly int PhaseId = Shader.PropertyToID("_FulumaPhase");
 
 		private static readonly int VisibleLightsId = Shader.PropertyToID("_FulumaVisiblePointLights");
 		private static readonly int VisibleOffsetId = Shader.PropertyToID("_FulumaVisibleOffset");
@@ -134,6 +151,30 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private static readonly int ClipBoxesId = Shader.PropertyToID("_FulumaClipBoxes");
 		private static readonly int ClipBoxReferencesId = Shader.PropertyToID("_FulumaPointClipBoxReferences");
 		private static readonly int ClipPieceLimitId = Shader.PropertyToID("_FulumaClipPieceLimit");
+
+		/// <summary>
+		/// The closed form's <c>_FulumaPhase</c>: (a, b, m) of <see cref="FulumaSpotLightRenderPass.PhaseConstants"/> and, in
+		/// w, kappa = (1 - g) / (1 + g), the slope of the Henyey-Greenstein samples' variable (one division less per pixel).
+		/// </summary>
+		internal static Vector4 ClosedFormPhase(float anisotropy)
+		{
+			var constants = FulumaSpotLightRenderPass.PhaseConstants(anisotropy);
+			constants.w = (constants.y - constants.z) / constants.x;
+			return constants;
+		}
+
+		/// <summary>
+		/// The closed form's <c>_FulumaPointLightModel</c>: <see cref="PointLightChordTable.ShaderModel"/> and, in w, the
+		/// Henyey-Greenstein phase straight back, (1 - g) / (1 + g)^2 = a / (b + m)^1.5 of <paramref name="phase"/>
+		/// (<see cref="ClosedFormPhase"/>), which the closed form carries (the samples integrate the rest).
+		/// </summary>
+		internal static Vector4 ClosedFormModel(bool unityFalloff, bool pointLamp, Vector4 phase)
+		{
+			var model = PointLightChordTable.ShaderModel(unityFalloff, pointLamp);
+			var onePlusG = math.sqrt(phase.y + phase.z);
+			model.w = phase.x / (onePlusG * onePlusG * onePlusG);
+			return model;
+		}
 
 		/// <summary>
 		/// One light pass's draws, when it executes, through whichever command buffer URP gives it.
@@ -176,29 +217,47 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			var large = data.DrawSet != DrawSet.Small;
 			var lodCount = math.min(culler.LodCount, data.LodCount);
 
-			// Material by material (class: clip class, then monochrome or colored), then LOD by LOD: blending is additive, so
-			// the order is free. The inside pass always uses LOD0. Monochrome lights draw with variants without the colored
-			// path; a class without lights draws nothing.
+			// Material by material (class: clip class, then the profile flag), then LOD by LOD: blending is additive, so the
+			// order is free. The inside pass always uses LOD0. Monochrome lights draw with variants without the colored path; a
+			// class without lights draws nothing. With the table off, unprofiled lights (flag 0) draw with the closed form,
+			// each LOD with its quality under Henyey-Greenstein, and profiled ones only while their table is ready (else they
+			// are skipped, culling having put them in classes of their own).
 			var materials = pool == LightTransformMode.Static ? data.StaticMaterials : data.DynamicMaterials;
 			for (var clipClass = 0; clipClass < data.ClipClassCount; clipClass++)
-			for (var color = 0; color < data.ColorCount; color++)
+			for (var flag = 0; flag < data.FlagCount; flag++)
 			{
-				var key = LightClasses.Key(clipClass, color == 1);
-				var material = materials[key];
+				var closedForm = data.ClosedForm && flag == 0;
+				if ((closedForm == false && data.TableReady == false) ||
+				    (flag == LightClasses.PointTwoColor && data.DrawsGradients == false))
+					continue;
+
+				var key = LightClasses.Key(clipClass, flag);
+				var byQuality = closedForm && data.FastShading;
+				var material = materials[MaterialIndex(LightQuality.Accurate, key)];
 
 				if (large)
-					Draw(cmd, data, material, key, InsidePass, 0, culler.InsideDraw(pool, out var classes), classes);
+				{
+					var insideMaterial = byQuality ? materials[MaterialIndex(data.LodQualities[0], key)] : material;
+					Draw(cmd, data, insideMaterial, key, InsidePass, 0, culler.InsideDraw(pool, out var classes), classes);
+				}
 
 				for (var lod = 0; lod < lodCount; lod++)
 				{
+					var lodMaterial = byQuality ? materials[MaterialIndex(data.LodQualities[lod], key)] : material;
+
 					if (small)
-						Draw(cmd, data, material, key, OutsidePass, lod, culler.OutsideDraw(pool, lod, out var classes), classes);
+						Draw(cmd, data, lodMaterial, key, OutsidePass, lod, culler.OutsideDraw(pool, lod, out var classes), classes);
 
 					if (large)
-						Draw(cmd, data, material, key, OutsidePass, lod, culler.LargeDraw(pool, lod, out var classes), classes);
+						Draw(cmd, data, lodMaterial, key, OutsidePass, lod, culler.LargeDraw(pool, lod, out var classes), classes);
 				}
 			}
 		}
+
+		/// <summary>
+		/// A material's index in its set: by quality, then class (<see cref="LightClasses.Key"/>).
+		/// </summary>
+		private static int MaterialIndex(LightQuality quality, int key) => (int)quality * LightClasses.Count + key;
 
 		/// <summary>
 		/// One class's lights of one region. A region lists its classes in order (<paramref name="classes"/>).
@@ -291,10 +350,10 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private readonly FulumaLightBufferPass _lightBufferPass;
 
 		/// <summary>
-		/// The materials each pool draws with, by clip class (<see cref="ClipClasses"/>). Each pool needs its own because
-		/// the pool's buffers are bound on the materials. The static entry without boxes is the holder itself
-		/// (<see cref="_material"/> / <see cref="_lowResolutionMaterial"/>); every other one is a copy, created on first use
-		/// and synced from its holder when that changed (<see cref="_holderVersion"/>).
+		/// The materials each pool draws with, by quality and class (<see cref="MaterialIndex"/>). Each pool needs its own
+		/// because the pool's buffers are bound on the materials. The static Accurate entry without boxes and profile flag is
+		/// the holder itself (<see cref="_material"/> / <see cref="_lowResolutionMaterial"/>); every other one is a copy,
+		/// created on first use and synced from its holder when that changed (<see cref="_holderVersion"/>).
 		/// </summary>
 		private readonly Material[] _staticMaterials = new Material[MaterialSetSize];
 		private readonly Material[] _staticLowResolutionMaterials = new Material[MaterialSetSize];
@@ -344,6 +403,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private LocalKeyword _clipBoxExcludeKeyword;
 		private LocalKeyword _twoColorGradientKeyword;
 		private LocalKeyword _accurateChordColumnsKeyword;
+		private LocalKeyword _closedFormKeyword;
+		private LocalKeyword _phaseHenyeyGreensteinKeyword;
+		private LocalKeyword _oneSampleKeyword;
 
 		/// <summary>
 		/// Bumped whenever a holder changes: a copy is re-synced only when its synced version is older.
@@ -377,14 +439,50 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private int[] _lodTriangles;
 
 		/// <summary>
-		/// The chord lookup table (<see cref="PointLightChordTable"/>) every monochrome point light draws through and the
-		/// colored table two-color gradient profiles draw through (<see cref="LookupTableKind.PointColored"/>: the chord
+		/// Per LOD its authored <see cref="LightQuality"/>, and a bit per quality some LOD uses: only the closed form
+		/// (unprofiled lights with the table off) under Henyey-Greenstein scattering reads them.
+		/// </summary>
+		private LightQuality[] _lodQualities;
+		private int _qualityMask;
+
+		/// <summary>
+		/// Whether unprofiled lights draw with the closed form instead of the chord table (<see cref="SetUnprofiledLookupTable"/>
+		/// off): no slice for them, and no table held while no profile is set either.
+		/// </summary>
+		private bool _closedForm;
+
+		/// <summary>
+		/// Whether profiled lights draw with their profiles (the feature's Point Light Profiles; off: like unprofiled ones)
+		/// and two-color profiles with their gradient (Point Light Profile Colors; off: monochrome), and whether the
+		/// store's point lights had a profile since then (the table is held for them whatever <see cref="_closedForm"/>
+		/// says, <see cref="RefreshProfileHold"/>).
+		/// </summary>
+		private bool _profilesEnabled;
+		private bool _profileColorsEnabled;
+		private bool _holdsProfileTable;
+
+		/// <summary>
+		/// The closed form's phase: Henyey-Greenstein (<c>_FULUMA_PHASE_HG</c>, with <see cref="_phaseConstants"/>) or
+		/// isotropic.
+		/// </summary>
+		private bool _phaseHenyeyGreenstein;
+		private Vector4 _phaseConstants = ClosedFormPhase(0f);
+
+		/// <summary>
+		/// Whether the drawn tables have slices and a texture, as of the last camera that culled or prepared: lights drawn
+		/// through them are skipped meanwhile.
+		/// </summary>
+		private bool _tableReady;
+
+		/// <summary>
+		/// The chord lookup table (<see cref="PointLightChordTable"/>) monochrome point lights draw through (with
+		/// <see cref="_closedForm"/>, only the profiled ones) and the colored table two-color gradient profiles draw through (<see cref="LookupTableKind.PointColored"/>: the chord
 		/// integral and the one with the profile's Blend weight inside it in one RGBA16F slice), both held from the shared registry (<see cref="LookupTableRegistry"/>) for this pass's rows and
 		/// column layout: a slice per light profile some light uses (the feature's Scattering settings count as one), shared
 		/// with every pass and feature asking for the same one. This pass states its slices at each settle
 		/// (<see cref="CollectLookupRequests"/>) and reads where they landed when a camera is prepared
-		/// (<see cref="RefreshLookupBindings"/>). The LODs' authored <see cref="LightQuality"/> is unused (kept for a cheaper
-		/// table mode later).
+		/// (<see cref="RefreshLookupBindings"/>). Null while not held (<see cref="HoldLookupTables"/>). The LODs' authored
+		/// <see cref="LightQuality"/> only applies to the closed form.
 		/// </summary>
 		private int _lookupRows = PointLightChordTable.Rows;
 		private LookupTableBaking _lookupBaking;
@@ -410,21 +508,20 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private PointLightLookupAccuracy _lookupColumns;
 
 		/// <summary>
-		/// The feature's light profiles (a light's profile p is entry p - 1), and how long a slice nothing uses is kept.
+		/// How long a slice nothing uses is kept, and the tables' slice count strategy.
 		/// </summary>
-		private LightProfile[] _lookupProfiles = System.Array.Empty<LightProfile>();
 		private float _profileReleaseDelay = DefaultLightProfileReleaseDelay;
 		private LookupTableStrategy _lookupStrategy;
 
 		/// <summary>
-		/// Profile index to chord table slice, uploaded as <see cref="_profileRemap"/>; and the tables' layout versions it
+		/// Profile slot to chord table slice, uploaded as <see cref="_profileRemap"/>; and the tables' layout versions it
 		/// was built for. A profile whose key has no slice yet keeps the slice of the key it last drew with while that one
 		/// exists (<see cref="_boundKeys"/>), else -1: the shader skips its lights for the frame.
 		/// </summary>
 		private Unity.Collections.NativeList<short> _remap;
 
 		/// <summary>
-		/// Per profile index, the slice key it last drew with (<see cref="UpdateRemap"/>).
+		/// Per profile slot, the slice key it last drew with (<see cref="UpdateProfileClasses"/>).
 		/// </summary>
 		private Unity.Collections.NativeList<BoundKey> _boundKeys;
 		private int _remapChordLayout = -1;
@@ -432,9 +529,33 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private bool _remapStale = true;
 
 		/// <summary>
-		/// Whether some profile index of the remap has a colored slice (<see cref="UpdateRemap"/>).
+		/// Whether the remap or the classes changed since the remap texture and the colors were uploaded, and the remap
+		/// length the holders' <c>_FulumaPointProfileCount</c> was set for.
+		/// </summary>
+		private bool _remapChanged = true;
+		private bool _profileColorsDirty = true;
+		private int _boundRemapLength = -1;
+
+		/// <summary>
+		/// What <see cref="UpdateProfileClasses"/> last ran for: while a camera's key is the same, the classes and the remap
+		/// hold.
+		/// </summary>
+		private ProfileFlagsKey _flagsKey;
+		private bool _flagsKeyValid;
+
+		/// <summary>
+		/// Per profile slot how its lights draw (<see cref="DrawClass"/>) and the identity of the store profile that was
+		/// decided for: a slot keeps its draw class until the wanted one's slice exists, for the same profile only.
+		/// </summary>
+		private Unity.Collections.NativeList<byte> _drawClasses;
+		private Unity.Collections.NativeList<UnityObjectId> _drawProfiles;
+
+		/// <summary>
+		/// Whether some profile slot point lights use has a colored slice, and with <see cref="_closedForm"/> whether a
+		/// profiled monochrome one has a chord slice (<see cref="UpdateProfileClasses"/>).
 		/// </summary>
 		private bool _drawsGradients;
+		private bool _drawsProfiled;
 
 		/// <summary>
 		/// The keys this pass asked for at the last settle, hashed (<see cref="CollectLookupRequests"/>).
@@ -442,7 +563,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private int _requestedKeysHash;
 
 		/// <summary>
-		/// Profile index to slice, as the shader reads it: an R16_SFloat texture, one texel per profile index (exact integers
+		/// Profile slot to slice, as the shader reads it: an R16_SFloat texture, one texel per profile slot (exact integers
 		/// up to 2048, the texture array's layer limit; Unity won't create integer textures it can't sample). A material array
 		/// measured the same on phones and capped the profiles (archived in the repository's
 		/// Fuluma/Assets/Archive/PointLightProfileRemapArray).
@@ -450,15 +571,17 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private Texture2D _profileRemap;
 
 		/// <summary>
-		/// Per profile index, as the vertex stage reads it (RGBA16F, 2 rows): the core color (linear), then the edge color.
-		/// Monochrome profiles hold white, so a light drawn with the colored variant a frame early still looks right.
+		/// Per profile slot, as the vertex stage reads it (RGBA16F, rows of 256 slots in pairs, <see cref="ProfileRemapLayout"/>):
+		/// the core color (linear), then in the row below the edge color. Monochrome profiles hold white, so a light drawn
+		/// with the colored variant a frame early still looks right.
 		/// </summary>
 		private Texture2D _profileColors;
 
 		/// <summary>
-		/// Per profile index, 1 when it draws with its two-color gradient: the culling partition's input (copied by the culler).
+		/// Per profile slot its culling class flag (<see cref="UpdateProfileClasses"/>): the culling partition's input (copied
+		/// by the culler).
 		/// </summary>
-		private Unity.Collections.NativeList<byte> _coloredProfiles;
+		private Unity.Collections.NativeList<byte> _profileFlags;
 
 		private PointLightCuller _culler;
 
@@ -479,9 +602,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private bool _culledKeyValid;
 
 		/// <summary>
-		/// Changes whenever <see cref="_coloredProfiles"/> does (the color partition reads it): part of the reuse key.
+		/// Changes whenever <see cref="_profileFlags"/> does (the partition reads it): part of the reuse key.
 		/// </summary>
-		private int _coloredProfilesVersion;
+		private int _profileFlagsVersion;
 
 		private bool _warnedMissingDepth;
 		private bool _warnedDroppedLights;
@@ -587,7 +710,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			// its slices, before the next settle.
 			AcquireLookupTables();
 			LookupTableRegistry.Register(this);
-			_coloredProfiles = new Unity.Collections.NativeList<byte>(16, Unity.Collections.Allocator.Persistent);
+			_profileFlags = new Unity.Collections.NativeList<byte>(16, Unity.Collections.Allocator.Persistent);
+			_drawClasses = new Unity.Collections.NativeList<byte>(16, Unity.Collections.Allocator.Persistent);
+			_drawProfiles = new Unity.Collections.NativeList<UnityObjectId>(16, Unity.Collections.Allocator.Persistent);
 			_drawProperties = new MaterialPropertyBlock();
 			_lowResolutionDrawProperties = new MaterialPropertyBlock();
 
@@ -762,9 +887,15 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		internal int OccupiedColoredSlices => _coloredTable?.Occupied ?? 0;
 
 		/// <summary>
-		/// Whether the last culling ordered the lights by color: some light's profile draws with a two-color gradient (tests).
+		/// Profile flags the materials are bound for (<see cref="FlagCount"/>; tests).
 		/// </summary>
-		internal bool LastCullingPartitionedByColor => _culler != null && _culler.PartitionedByColor;
+		internal int DrawnProfileFlags => FlagCount;
+
+		/// <summary>
+		/// Whether the last culling ordered the lights by profile flag: some light's profile draws with a two-color gradient,
+		/// or with the closed form some profile is set (tests).
+		/// </summary>
+		internal bool LastCullingPartitionedByProfile => _culler != null && _culler.PartitionedByProfile;
 
 		/// <summary>
 		/// Whether the last culling ordered the lights by clip class (tests).
@@ -784,16 +915,24 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private bool OwnerDraws => Owner is null || (Owner != null && Owner.isActive);
 
 		/// <summary>
-		/// Profile indices the remap covers: up to the list's length and the store's range.
+		/// Profile slots the remap covers: every slot of the store's table (only those point lights use get an entry; the
+		/// others keep theirs).
 		/// </summary>
-		private int RemapLength
-			=> math.max(math.max(1, _mirror?.Store != null ? _mirror.Store.PointLightProfileRange : 0), _lookupProfiles.Length + 1);
+		private int RemapLength => math.max(1, _mirror?.Store != null ? _mirror.Store.ProfileSlotRange : 0);
 
 		/// <summary>
-		/// Colored draws while some profile of this pass draws with its two-color gradient (2: monochrome and colored), else
-		/// 1 (the colored table is shared: other features' colored profiles don't count).
+		/// Profile flags drawn (<see cref="LightClasses"/>): with the table off and a profiled monochrome light drawn, 3
+		/// (closed form, colored, profiled); while some profile of this pass draws with its two-color gradient, 2 (monochrome
+		/// and colored); else 1 (the colored table is shared: other features' colored profiles don't count).
 		/// </summary>
-		private int ColorCount => _drawsGradients ? 2 : 1;
+		private int FlagCount => _drawsProfiled ? 3 : _drawsGradients ? 2 : 1;
+
+		/// <summary>
+		/// Whether unprofiled lights draw with the closed form, each LOD with its own quality: Henyey-Greenstein scattering
+		/// and some Fast LOD (isotropic scattering is exact either way: Fast LODs draw with the Accurate material).
+		/// </summary>
+		private bool FastShading
+			=> _closedForm && _phaseHenyeyGreenstein && (_qualityMask & (1 << (int)LightQuality.Fast)) != 0;
 
 		/// <summary>
 		/// Fades the inside pass's glow to 0 where its proxy meets the near plane, over <paramref name="distance"/> (see
@@ -819,6 +958,10 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			// Slice 0: the feature's own model (isotropic: g 0), in the table's column layout.
 			_lookupModel = new PointLightChordModel(phase == ScatteringPhase.HenyeyGreenstein ? anisotropy : 0f, falloff, glare,
 				_lookupColumns);
+
+			// The closed form reads the phase in the shader (a keyword and its constants).
+			_phaseHenyeyGreenstein = phase == ScatteringPhase.HenyeyGreenstein;
+			_phaseConstants = ClosedFormPhase(anisotropy);
 			_remapStale = true;
 			ApplyModelKeywords(_material);
 			ApplyModelKeywords(_lowResolutionMaterial);
@@ -827,27 +970,24 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 		/// <summary>
 		/// The chord lookup table (<see cref="PointLightChordTable"/>) the point lights draw through: an array with one
-		/// slice per light profile, slice 0 baked from the scattering settings, slice n from
-		/// <paramref name="profiles"/>[n - 1] (a light's <see cref="Data.PointLightData.Profile"/>). Slices rebake when their
-		/// settings or profiles change (no pass rebuild); the table follows when the next camera is prepared.
+		/// slice per light profile in use (<see cref="LightStore.SetProfile"/>) and one for the scattering settings. Slices
+		/// rebake when their settings or profiles change (no pass rebuild); the table follows when the next camera is
+		/// prepared.
 		/// </summary>
 		/// <param name="rows">The table's rows (clamped to <see cref="PointLightChordTable.MinRows"/> to
 		/// <see cref="PointLightChordTable.MaxRows"/>); it is always twice as wide. Changing it recreates the texture.</param>
 		/// <param name="baking">How the table is baked; a type the device can't do falls back (see
 		/// <see cref="LookupTableBaking"/>, <see cref="LookupBaking"/>). Changing it recreates the texture.</param>
-		/// <param name="profiles">The feature's light profiles (null: none); empty entries bake slice 0's model. Changing the
-		/// count recreates the texture.</param>
 		/// <param name="accuracy">The table's column layout (<see cref="PointLightLookupAccuracy"/>): changing it rebakes every
 		/// slice and switches the shader variant.</param>
 		public void SetLookupTable(int rows = PointLightChordTable.Rows,
-			LookupTableBaking baking = LookupTableBaking.PreferGpuCompute, LightProfile[] profiles = null,
+			LookupTableBaking baking = LookupTableBaking.PreferGpuCompute,
 			PointLightLookupAccuracy accuracy = PointLightLookupAccuracy.SqrtChordColumns)
 		{
 			rows = PointLightChordTable.ClampRows(rows);
 			var keyChanged = rows != _lookupRows || accuracy != _lookupColumns;
 			_lookupRows = rows;
 			_lookupBaking = baking;
-			_lookupProfiles = profiles ?? System.Array.Empty<LightProfile>();
 			_remapStale = true;
 
 			if (accuracy != _lookupColumns)
@@ -860,8 +1000,47 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			}
 
 			// After the columns: the tables are keyed by them.
-			if (keyChanged && IsCreated)
+			if (keyChanged && IsCreated && _chordTable != null)
 				AcquireLookupTables();
+
+			HoldLookupTables();
+		}
+
+		/// <summary>
+		/// Whether lights with a profile (<see cref="LightStore.SetProfile"/>) draw with it, through the chord table with that
+		/// profile's slice; off, like unprofiled lights (the Scattering slice, or the closed form with
+		/// <see cref="SetUnprofiledLookupTable"/> off). With <paramref name="colors"/> off, a two-color profile draws
+		/// monochrome (its chord slice, no gradient). Applies from the next settle (the slices) and camera (the bindings).
+		/// </summary>
+		public void SetProfileDrawing(bool enabled, bool colors)
+		{
+			if (enabled == _profilesEnabled && colors == _profileColorsEnabled)
+				return;
+
+			_profilesEnabled = enabled;
+			_profileColorsEnabled = colors;
+			_remapStale = true;
+			RefreshProfileHold();
+		}
+
+		/// <summary>
+		/// Whether unprofiled lights (no profile, or profiles off) draw through the chord table
+		/// (true, the default: the slice of the Scattering settings) or with the closed form (false: no table slice or bake
+		/// for them; exact with isotropic scattering, Henyey-Greenstein adds a quadrature of 3 nodes, in a rational variable
+		/// on Accurate LODs and in phi on Fast ones). Profiled lights always draw through the table, which is held only while they may need it. Applies
+		/// from the next camera, without rebuilding the pass.
+		/// </summary>
+		public void SetUnprofiledLookupTable(bool enabled)
+		{
+			if (_closedForm == (enabled == false))
+				return;
+
+			_closedForm = enabled == false;
+			_remapStale = true;
+			ApplyModelKeywords(_material);
+			ApplyModelKeywords(_lowResolutionMaterial);
+			_holderVersion++;
+			HoldLookupTables();
 		}
 
 		/// <summary>
@@ -913,8 +1092,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		public void BeginCulling(Camera camera, Matrix4x4 view, Matrix4x4 projection, Vector3 position)
 		{
-			// Without point lights in the store's GPU copy (uploaded before any camera), or a table to draw them through,
-			// there is nothing to cull.
+			// Without point lights in the store's GPU copy (uploaded before any camera), or a table to draw them through
+			// (unprofiled lights with the closed form need none), there is nothing to cull.
 			if (IsCreated == false || camera == null || PrepareLookupTable() == false ||
 			    _mirror.PointLights.StaticCount + _mirror.PointLights.DynamicCount == 0)
 				return;
@@ -923,10 +1102,21 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// The material the static pool's lights of a clip class drew with at full resolution, or null if none was needed
-		/// yet (tests).
+		/// The material the static pool's lights of a quality, clip class and profile flag (<see cref="LightClasses"/>) drew
+		/// with at full resolution, or null if none was needed yet (tests).
 		/// </summary>
-		internal Material StaticMaterial(int clipClass) => _staticMaterials[clipClass];
+		internal Material StaticMaterial(LightQuality quality, int clipClass, int flag = 0)
+			=> _staticMaterials[MaterialIndex(quality, LightClasses.Key(clipClass, flag))];
+
+		/// <summary>
+		/// Whether unprofiled lights draw with the closed form (tests).
+		/// </summary>
+		internal bool UsesClosedForm => _closedForm;
+
+		/// <summary>
+		/// Whether the pass holds the lookup tables (tests).
+		/// </summary>
+		internal bool HoldsLookupTables => _chordTable != null;
 
 		/// <summary>
 		/// The chord table's slices (test messages).
@@ -939,26 +1129,39 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		internal void RefreshLookupBindingsForTests() => RefreshLookupBindings();
 
 		/// <summary>
-		/// The slice profile index <paramref name="profile"/> draws with, as of the last prepared camera (tests).
+		/// The slice profile slot <paramref name="profile"/> draws with, as of the last prepared camera (tests).
 		/// </summary>
 		internal int SliceOfProfile(int profile) => _remap.Length > 0 ? _remap[math.min(profile, _remap.Length - 1)] : 0;
 
 		/// <summary>
-		/// The colored slice profile index <paramref name="profile"/> draws with, or -1 (monochrome), as of the last prepared
+		/// The colored slice profile slot <paramref name="profile"/> draws with, or -1 (monochrome), as of the last prepared
 		/// camera (tests).
 		/// </summary>
 		internal int ColoredSliceOfProfile(int profile) => TryGetColoredSlice(profile, out var slice) ? slice : -1;
 
 		/// <summary>
-		/// Before a camera culls or prepares: switches to the next tables once settled, and brings the drawn tables' textures
-		/// up to date (created by their first reader). Point lights draw only through them: false while neither has slices
-		/// and a texture (a pass rebuilt mid-frame with new table settings has none: it skips that frame instead of reading an
-		/// unbound array). Colored profiles take no chord slice, so the colored table alone may hold every light's.
+		/// <see cref="SliceOfProfile(int)"/> of the slot <paramref name="profile"/> holds in the store (tests).
 		/// </summary>
+		internal int SliceOfProfile(LightProfile profile) => SliceOfProfile(_mirror.Store.ProfileSlotOf(profile));
+
+		/// <summary>
+		/// <see cref="ColoredSliceOfProfile(int)"/> of the slot <paramref name="profile"/> holds in the store (tests).
+		/// </summary>
+		internal int ColoredSliceOfProfile(LightProfile profile) => ColoredSliceOfProfile(_mirror.Store.ProfileSlotOf(profile));
+
+		/// <summary>
+		/// Before a camera culls or prepares: switches to the next tables once settled, and brings the drawn tables' textures
+		/// up to date (created by their first reader). Lights drawn through them are skipped while neither has slices and a
+		/// texture (<see cref="_tableReady"/>; a pass rebuilt mid-frame with new table settings has none: it skips that frame
+		/// instead of reading an unbound array). Colored profiles take no chord slice, so the colored table alone may hold
+		/// every light's.
+		/// </summary>
+		/// <returns>Whether some light can draw: the tables are ready, or unprofiled lights draw with the closed form.</returns>
 		private bool PrepareLookupTable()
 		{
 			SwitchToSettledTables();
-			return IsReady(_chordTable) | IsReady(_coloredTable);
+			_tableReady = IsReady(_chordTable) | IsReady(_coloredTable);
+			return _tableReady || _closedForm;
 
 			static bool IsReady(LookupTable table)
 			{
@@ -1006,61 +1209,61 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 		/// <summary>
 		/// Before a camera draws: uploads the tables' finished CPU bakes (GPU bakes are recorded by the path's own hook:
-		/// <see cref="LookupTableRegistry.Import"/>, OnCameraSetup), and, when a table's layout changed since (a slice moved,
-		/// appeared or went, or the texture was recreated) or the profiles or settings did, rebuilds the remap and binds the
-		/// tables on the holders before the copies sync from them. The per-profile colors are rewritten where they changed.
+		/// <see cref="LookupTableRegistry.Import"/>, OnCameraSetup), brings the classes and the remap up to date
+		/// (<see cref="UpdateProfileClasses"/>), uploads the remap and the per-profile colors where they changed, and binds
+		/// the tables on the holders before the copies sync from them when a table's layout (a slice moved, appeared or
+		/// went, or the texture was recreated) or a texture changed.
 		/// </summary>
 		private void RefreshLookupBindings()
 		{
 			_chordTable?.BeforeCamera();
 			_coloredTable?.BeforeCamera();
+			UpdateProfileClasses();
 
-			var colorsRecreated = UploadProfileColors();
 			var chordLayout = _chordTable?.LayoutVersion ?? -1;
 			var coloredLayout = _coloredTable?.LayoutVersion ?? -1;
-			if (_remapStale == false && chordLayout == _remapChordLayout && coloredLayout == _remapColoredLayout &&
-			    _remap.Length == RemapLength && colorsRecreated == false)
+			var rebind = chordLayout != _remapChordLayout || coloredLayout != _remapColoredLayout;
+			if (_remapChanged || _profileRemap == null)
+			{
+				rebind |= UploadProfileRemap();
+				_remapChanged = false;
+			}
+
+			if (_profileColorsDirty || _profileColors == null)
+			{
+				rebind |= UploadProfileColors();
+				_profileColorsDirty = false;
+			}
+
+			if (rebind == false)
 				return;
 
-			_remapStale = false;
 			_remapChordLayout = chordLayout;
 			_remapColoredLayout = coloredLayout;
-			UpdateRemap();
-			UploadProfileRemap();
-			UploadProfileColors();
-
 			ApplyLookupTable(_material);
 			ApplyLookupTable(_lowResolutionMaterial);
 			_holderVersion++;
 		}
 
 		/// <summary>
-		/// The remap (profile index to slice) where the shader reads it: the R16_SFloat texture, recreated when the profile
-		/// range outgrows it.
+		/// The remap (profile slot to slice) where the shader reads it: the R16_SFloat texture (<see cref="ProfileRemapLayout"/>),
+		/// recreated when the slot range outgrows it; slots past the remap read slice 0's entry (the shader clamps to it).
 		/// </summary>
-		private void UploadProfileRemap()
+		/// <returns>Whether the texture was recreated or the remap's length changed (the holders need their bindings).</returns>
+		private bool UploadProfileRemap()
 		{
-			var remap = _remap;
+			var recreated = ProfileRemapLayout.Ensure(ref _profileRemap, _remap.Length, 1,
+				UnityEngine.Experimental.Rendering.GraphicsFormat.R16_SFloat, "Fuluma Point Light Profile Slices");
 
-			var width = math.ceilpow2(math.max(remap.Length, 1));
-			if (_profileRemap == null || _profileRemap.width < width)
-			{
-				CoreUtils.Destroy(_profileRemap);
-				_profileRemap = new Texture2D(width, 1, UnityEngine.Experimental.Rendering.GraphicsFormat.R16_SFloat,
-					UnityEngine.Experimental.Rendering.TextureCreationFlags.None)
-				{
-					name = "Fuluma Point Light Profile Slices",
-					hideFlags = HideFlags.HideAndDontSave,
-					filterMode = FilterMode.Point,
-					wrapMode = TextureWrapMode.Clamp
-				};
-			}
-
+			// Row-major, 256 slots per row: texel index = slot.
 			var texels = _profileRemap.GetPixelData<half>(0);
-			for (var profile = 0; profile < texels.Length; profile++)
-				texels[profile] = new half(profile < remap.Length ? remap[profile] : 0);
+			for (var slot = 0; slot < texels.Length; slot++)
+				texels[slot] = new half(slot < _remap.Length ? _remap[slot] : 0);
 
 			_profileRemap.Apply(false, false);
+			var lengthChanged = _remap.Length != _boundRemapLength;
+			_boundRemapLength = _remap.Length;
+			return recreated || lengthChanged;
 		}
 
 		/// <summary>
@@ -1091,7 +1294,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			data.StaticMaterials = lowResolution ? _staticLowResolutionMaterials : _staticMaterials;
 			data.DynamicMaterials = lowResolution ? _dynamicLowResolutionMaterials : _dynamicMaterials;
 			data.ClipClassCount = _clipBoxesActive ? ClipClassCount : 1;
-			data.ColorCount = ColorCount;
+			data.FlagCount = FlagCount;
+			data.DrawsGradients = _drawsGradients;
+			data.ClosedForm = _closedForm;
+			data.FastShading = FastShading;
+			data.TableReady = _tableReady;
+			data.LodQualities = _lodQualities;
 			data.Properties = lowResolution ? _lowResolutionDrawProperties : _drawProperties;
 			data.Pass = this;
 			data.Camera = camera;
@@ -1133,6 +1341,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			for (var lod = 0; lod < lods.Count; lod++)
 				_lodTriangles[lod] = (int)(_proxyMesh.GetIndexCount(lod) / 3);
 
+			_lodQualities = lods.Qualities;
+			_qualityMask = 0;
+			foreach (var quality in _lodQualities)
+				_qualityMask |= 1 << (int)quality;
+
 			_material = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
 
 			_depthInputKeyword = new LocalKeyword(shader, DepthInputKeywordName);
@@ -1146,6 +1359,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_clipBoxExcludeKeyword = new LocalKeyword(shader, ClipBoxExcludeKeywordName);
 			_twoColorGradientKeyword = new LocalKeyword(shader, TwoColorGradientKeywordName);
 			_accurateChordColumnsKeyword = new LocalKeyword(shader, AccurateChordColumnsKeywordName);
+			_closedFormKeyword = new LocalKeyword(shader, ClosedFormKeywordName);
+			_phaseHenyeyGreensteinKeyword = new LocalKeyword(shader, PhaseHenyeyGreensteinKeywordName);
+			_oneSampleKeyword = new LocalKeyword(shader, OneSampleKeywordName);
 			_material.SetKeyword(_depthNoneKeyword, _useSceneDepth == false);
 			_material.SetFloat(OutsideZTestId, (float)(_useSceneDepth ? CompareFunction.LessEqual : CompareFunction.Always));
 			ApplyModelKeywords(_material);
@@ -1185,9 +1401,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			var clipBoxes = _clipBoxesEnabled && _mirror.ClipBoxes.Active;
 			var partitionByClipClass = clipBoxes && ForceGeneralClipVariant == false;
 			var largeLightScreenSize = SplitsLargeLights ? _lightBufferPass.LargeLightScreenSize : 0f;
-			UpdateColoredProfiles();
+			UpdateProfileClasses();
 			var key = CullingReuseKeyFor(camera, view, projection, largeLightScreenSize, clipBoxes, partitionByClipClass,
-				_coloredProfilesVersion);
+				_profileFlagsVersion);
 
 			// The last culling was for this camera with the same matrices, store and settings: its result still holds.
 			_cullingCamera = camera;
@@ -1199,7 +1415,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				camera.nearClipPlane, _lodScreenSizes, _lodInflations, largeLightScreenSize, _nearFadeCullingDistance);
 
 			_culler.Schedule(_mirror.Store, cullingCamera, _mirror.PointLights.StaticCount, _mirror.PointLights.DynamicCount,
-				partitionByClipClass, _coloredProfiles.AsArray(), clipBoxes ? ClipClasses.General : ClipClasses.NoBoxes);
+				partitionByClipClass, _profileFlags.AsArray(), clipBoxes ? ClipClasses.General : ClipClasses.NoBoxes);
 			_culledKey = key;
 			_culledKeyValid = true;
 			_cullingFinished = false;
@@ -1272,38 +1488,46 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			using var profilerScope = FulumaProfiling.PointMaterialBinding.Auto();
 
 			var classCount = _clipBoxesActive ? ClipClassCount : 1;
-			var colorCount = ColorCount;
+			var flagCount = FlagCount;
 			if (_mirror.PointLights.StaticCount > 0)
 			{
-				BindPool(_material, _staticMaterials, _staticSyncedVersions, classCount, colorCount, LightTransformMode.Static,
+				BindPool(_material, _staticMaterials, _staticSyncedVersions, classCount, flagCount, LightTransformMode.Static,
 					msaaSamples);
 				if (_lowResolutionMaterial != null)
 					BindPool(_lowResolutionMaterial, _staticLowResolutionMaterials, _staticLowResolutionSyncedVersions,
-						classCount, colorCount, LightTransformMode.Static, 1);
+						classCount, flagCount, LightTransformMode.Static, 1);
 			}
 
 			if (_mirror.PointLights.DynamicCount > 0)
 			{
-				BindPool(_material, _dynamicMaterials, _dynamicSyncedVersions, classCount, colorCount, LightTransformMode.Dynamic,
+				BindPool(_material, _dynamicMaterials, _dynamicSyncedVersions, classCount, flagCount, LightTransformMode.Dynamic,
 					msaaSamples);
 				if (_lowResolutionMaterial != null)
 					BindPool(_lowResolutionMaterial, _dynamicLowResolutionMaterials, _dynamicLowResolutionSyncedVersions,
-						classCount, colorCount, LightTransformMode.Dynamic, 1);
+						classCount, flagCount, LightTransformMode.Dynamic, 1);
 			}
 		}
 
-		private void BindPool(Material holder, Material[] materials, int[] syncedVersions, int classCount, int colorCount,
+		private void BindPool(Material holder, Material[] materials, int[] syncedVersions, int classCount, int flagCount,
 			LightTransformMode pool, int msaaSamples)
 		{
 			var dynamic = pool == LightTransformMode.Dynamic;
 			var transforms = dynamic ? _mirror.PointLights.DynamicTransforms : _mirror.PointLights.StaticTransforms;
 			var lights = dynamic ? _mirror.PointLights.DynamicLights : _mirror.PointLights.StaticLights;
+			var fastShading = FastShading;
 
+			for (var quality = 0; quality < QualityCount; quality++)
 			for (var clipClass = 0; clipClass < classCount; clipClass++)
-			for (var color = 0; color < colorCount; color++)
+			for (var flag = 0; flag < flagCount; flag++)
 			{
-				var clipClassKey = LightClasses.Key(clipClass, color == 1);
-				var material = MaterialFor(holder, materials, syncedVersions, clipClassKey, dynamic);
+				// Fast only for the closed form's lights under Henyey-Greenstein (flag 0 with the table off); colored ones only
+				// while a colored slice exists (the table off draws profiled monochrome lights as flag 2 without them).
+				if ((quality == (int)LightQuality.Fast && (fastShading == false || flag != 0)) ||
+				    (flag == LightClasses.PointTwoColor && _drawsGradients == false))
+					continue;
+
+				var key = LightClasses.Key(clipClass, flag);
+				var material = MaterialFor(holder, materials, syncedVersions, (LightQuality)quality, key, dynamic);
 				material.SetInteger(MsaaSampleCountId, msaaSamples);
 
 				// Constant buffers: the records and the box table are bound per draw (ExecuteDraws, DrawLightWindows).
@@ -1323,17 +1547,19 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// A pool's material for a class (<see cref="LightClasses.Key"/>), created on first use and synced from the
-		/// holder when the holder changed since: the static set's monochrome material without boxes is the holder itself;
-		/// every other one copies the holder's properties and keywords and adds its clip class and color keywords.
+		/// A pool's material for a quality and class (<see cref="LightClasses.Key"/>), created on first use and synced from
+		/// the holder when the holder changed since: the static set's Accurate material without boxes and profile flag is
+		/// the holder itself; every other one copies the holder's properties and keywords and adds its clip class and path
+		/// keywords (<see cref="ApplyPathKeywords"/>).
 		/// </summary>
-		private Material MaterialFor(Material holder, Material[] materials, int[] syncedVersions, int key, bool dynamic)
+		private Material MaterialFor(Material holder, Material[] materials, int[] syncedVersions, LightQuality quality, int key,
+			bool dynamic)
 		{
-			if (key == 0 && dynamic == false)
+			var index = MaterialIndex(quality, key);
+			if (index == 0 && dynamic == false)
 				return materials[0] = holder;
 
 			var clipClass = key / LightClasses.FlagCount;
-			var index = key;
 			var material = materials[index];
 			if (material != null && syncedVersions[index] == _holderVersion)
 				return material;
@@ -1347,7 +1573,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			material.SetKeyword(_clipBoxUnionKeyword, clipClass == ClipClasses.TwoKeeps);
 			material.SetKeyword(_clipBoxExcludeKeyword, clipClass == ClipClasses.TwoSubtracts);
 			material.SetKeyword(_clipBoxesKeyword, clipClass == ClipClasses.General);
-			material.SetKeyword(_twoColorGradientKeyword, key % LightClasses.FlagCount == 1);
+			ApplyPathKeywords(material, key % LightClasses.FlagCount, quality);
 			return material;
 		}
 
@@ -1447,18 +1673,70 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// The falloff's scale and the lamp's padding (material values, <see cref="PointLightChordTable.ShaderModel"/>; the
-		/// table holds the phase and the window) and the table's column layout (a keyword).
+		/// On a holder: the falloff's scale and the lamp's padding (material values, <see cref="PointLightChordTable.ShaderModel"/>;
+		/// the table holds the phase and the window, the closed form reads the window's kind from them too), the closed
+		/// form's phase constants, and the path keywords of the holder's own class (no profile flag, Accurate).
 		/// </summary>
 		private void ApplyModelKeywords(Material material)
 		{
 			if (material == null)
 				return;
 
-			material.SetVector(LightModelId, PointLightChordTable.ShaderModel(_lookupModel.UnityFalloff, _lookupModel.PointLamp));
+			material.SetVector(LightModelId, ClosedFormModel(_lookupModel.UnityFalloff, _lookupModel.PointLamp, _phaseConstants));
+			material.SetVector(PhaseId, _phaseConstants);
+			ApplyPathKeywords(material, 0, LightQuality.Accurate);
+		}
+
+		/// <summary>
+		/// How a material's lights are integrated, by their profile flag (<see cref="LightClasses"/>) and LOD quality: the
+		/// closed form (flag 0 with the table off; its phase, and Fast's phi samples under Henyey-Greenstein) or the table
+		/// (its column layout; the colored table for two-color gradients). Each material gets the keywords of one path
+		/// only (stripping keeps no other combination).
+		/// </summary>
+		private void ApplyPathKeywords(Material material, int flag, LightQuality quality)
+		{
+			var closedForm = _closedForm && flag == 0;
+
 			// The column layout of the table drawn from (the next one's only once it is drawn).
 			var columns = _chordTable != null ? _chordTable.Key.Columns : _lookupColumns;
-			material.SetKeyword(_accurateChordColumnsKeyword, columns == PointLightLookupAccuracy.AccurateChordColumns);
+			material.SetKeyword(_closedFormKeyword, closedForm);
+			material.SetKeyword(_phaseHenyeyGreensteinKeyword, closedForm && _phaseHenyeyGreenstein);
+			material.SetKeyword(_oneSampleKeyword, closedForm && _phaseHenyeyGreenstein && quality == LightQuality.Fast);
+			material.SetKeyword(_twoColorGradientKeyword, flag == LightClasses.PointTwoColor);
+			material.SetKeyword(_accurateChordColumnsKeyword,
+				closedForm == false && columns == PointLightLookupAccuracy.AccurateChordColumns);
+		}
+
+		/// <summary>
+		/// Holds the tables while some light may draw through them (unprofiled lights with the table on, or a profile is
+		/// set), else lets them go (and so their slices, after the release delay).
+		/// </summary>
+		private void HoldLookupTables()
+		{
+			if (IsCreated == false)
+				return;
+
+			if (_closedForm == false || _holdsProfileTable)
+			{
+				if (_chordTable == null)
+					AcquireLookupTables();
+
+				return;
+			}
+
+			if (_chordTable == null)
+				return;
+
+			ReleaseNextTables();
+			LookupTableRegistry.Release(_chordTable);
+			LookupTableRegistry.Release(_coloredTable);
+			_chordTable = null;
+			_coloredTable = null;
+			_tableReady = false;
+			_remapStale = true;
+			ApplyModelKeywords(_material);
+			ApplyModelKeywords(_lowResolutionMaterial);
+			_holderVersion++;
 		}
 
 		/// <summary>
@@ -1519,7 +1797,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// The slices of every profile index some light uses: in <paramref name="chordTable"/>, or for colored profiles in
+		/// The slices of every profile slot some light uses: in <paramref name="chordTable"/>, or for colored profiles in
 		/// <paramref name="coloredTable"/>; with <paramref name="hashKeys"/>, marks the remap stale when the keys changed.
 		/// </summary>
 		private void RequestSlices(LookupRequestList requests, LookupTable chordTable, LookupTable coloredTable, bool hashKeys)
@@ -1535,9 +1813,13 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				if (store.IsPointLightProfileUsed(profile) == false)
 					continue;
 
+				// With the closed form, unprofiled lights need no slice.
 				var entry = ProfileEntry(profile);
+				if (entry == null && _closedForm)
+					continue;
+
 				var key = SliceKeyOf(entry);
-				var colored = entry != null && entry.HasTwoColorGradient;
+				var colored = entry != null && DrawsTwoColor(entry);
 				requests.Add(colored ? coloredTable : chordTable, profile, key, entry, _profileReleaseDelay);
 
 				keysHash = keysHash * 31 + profile;
@@ -1554,12 +1836,31 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// The list entry profile index <paramref name="profile"/> stands for (entry p - 1), or null: the Scattering settings.
+		/// The profile of slot <paramref name="profile"/> in the store's table, or null: the Scattering settings (slot 0, a
+		/// destroyed profile, or profiles off).
 		/// </summary>
 		private LightProfile ProfileEntry(int profile)
+			=> _profilesEnabled && profile > 0 && _mirror?.Store != null ? _mirror.Store.ProfileOfSlot(profile) : null;
+
+		/// <summary>
+		/// Whether a profile's lights draw its two-color gradient (with Point Light Profile Colors on); else monochrome.
+		/// </summary>
+		private bool DrawsTwoColor(LightProfile profile) => _profileColorsEnabled && profile.HasTwoColorGradient;
+
+		/// <summary>
+		/// Holds the tables for profiled lights from the first time some point light of the store has a profile (while
+		/// profiles are on): kept from then on, so their slices keep their release delay; let go (unless unprofiled lights
+		/// need them) when profiles are turned off. Called at every settle, before the requests.
+		/// </summary>
+		private void RefreshProfileHold()
 		{
-			var entry = profile - 1;
-			return entry >= 0 && entry < _lookupProfiles.Length ? _lookupProfiles[entry] : null;
+			var hasProfiles = _profilesEnabled && (_holdsProfileTable || (_mirror?.Store != null && _mirror.Store.HasPointLightProfiles));
+			if (hasProfiles == _holdsProfileTable)
+				return;
+
+			_holdsProfileTable = hasProfiles;
+			_remapStale = true;
+			HoldLookupTables();
 		}
 
 		/// <summary>
@@ -1571,14 +1872,14 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				_lookupModel.Glare);
 
 		/// <summary>
-		/// The colored slice profile index <paramref name="profile"/> draws with, if its profile has a two-color gradient
+		/// The colored slice profile slot <paramref name="profile"/> draws with, if its profile has a two-color gradient
 		/// and the slice exists (or the slice of the key it last drew with, as for the chord table).
 		/// </summary>
 		private bool TryGetColoredSlice(int profile, out int slice)
 		{
 			slice = -1;
 			var entry = ProfileEntry(profile);
-			if (_coloredTable == null || entry == null || entry.HasTwoColorGradient == false)
+			if (_coloredTable == null || entry == null || DrawsTwoColor(entry) == false)
 				return false;
 
 			var key = SliceKeyOf(entry);
@@ -1590,85 +1891,143 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// Profile index to table slice, for every index a light may hold: in the colored table for a profile with a two-color
-		/// gradient (its lights draw with the colored variant, which reads that table), else in the chord table; the slice of
-		/// its key, else the slice of the key it last drew with if that one differs only in anisotropy
-		/// (<see cref="CanDrawInstead"/>) and is still kept, else -1 (the shader skips its lights this frame).
+		/// For every slot point lights use, how its lights draw (<see cref="DrawClass"/>), their culling class flag (the
+		/// partition's input: <see cref="LightClasses.PointTwoColor"/> for a profile drawn with its two-color gradient; with
+		/// the closed form <see cref="LightClasses.PointProfiled"/> for any other set profile; else 0) and their remap
+		/// entry: the slice of their key in the colored table (two-color) or the chord table, or of the key they last drew
+		/// with if that one differs only in anisotropy (<see cref="CanDrawInstead"/>) and is still kept; -1 with the closed
+		/// form for unprofiled lights. A slot whose wanted draw class has no slice yet keeps the class it drew its profile
+		/// with while that one's slice is kept (a profile feature toggled: no blink), else it is skipped (remap -1) until the
+		/// slice exists; slots no point light uses keep their remap entry. Skipped while nothing it reads changed
+		/// (<see cref="ProfileFlagsKey"/>); bumps <see cref="_profileFlagsVersion"/> when a flag changes.
 		/// </summary>
-		private void UpdateRemap()
+		private void UpdateProfileClasses()
 		{
+			var store = _mirror.Store;
 			var length = RemapLength;
+			var key = new ProfileFlagsKey
+			{
+				Usage = store.PointLightProfileUsageKey,
+				TableVersion = store.ProfileTableVersion,
+				SlotRange = length,
+				ProfileChanges = LightProfile.ChangeCount,
+				ChordLayout = _chordTable?.LayoutVersion ?? -1,
+				ColoredLayout = _coloredTable?.LayoutVersion ?? -1,
+				Settings = (_profilesEnabled ? 1 : 0) + (_profileColorsEnabled ? 2 : 0) + (_closedForm ? 4 : 0) +
+				           (_holdsProfileTable ? 8 : 0) + (QualitySettings.activeColorSpace == ColorSpace.Linear ? 16 : 0)
+			};
+			if (_remapStale == false && _flagsKeyValid && key.Equals(_flagsKey))
+				return;
+
+			_flagsKey = key;
+			_flagsKeyValid = true;
+			_remapStale = false;
+
+			var oldLength = _remap.Length;
+			var flagsChanged = length != _profileFlags.Length;
+			_remapChanged |= length != oldLength;
+			_profileFlags.Resize(length, Unity.Collections.NativeArrayOptions.ClearMemory);
+			_drawClasses.Resize(length, Unity.Collections.NativeArrayOptions.ClearMemory);
+			_drawProfiles.Resize(length, Unity.Collections.NativeArrayOptions.ClearMemory);
 			_remap.Resize(length, Unity.Collections.NativeArrayOptions.UninitializedMemory);
 			_boundKeys.Resize(length, Unity.Collections.NativeArrayOptions.ClearMemory);
+
 			_drawsGradients = false;
-			for (var profile = 0; profile < length; profile++)
+			_drawsProfiled = false;
+			for (var slot = 0; slot < length; slot++)
 			{
-				var entry = ProfileEntry(profile);
-				var table = entry != null && entry.HasTwoColorGradient ? _coloredTable : _chordTable;
-				var key = SliceKeyOf(entry);
-				var slice = table != null ? table.SliceOf(key) : -1;
-				if (slice >= 0)
-					_boundKeys[profile] = new BoundKey { Key = key, Valid = true };
-				else if (table != null && _boundKeys[profile].Valid && CanDrawInstead(_boundKeys[profile].Key, key))
-					slice = table.SliceOf(_boundKeys[profile].Key);
+				var previousRemap = slot < oldLength ? _remap[slot] : (short)-1;
+				var used = slot == 0 || store.IsPointLightProfileUsed(slot);
+				var stored = slot > 0 && used ? store.ProfileOfSlot(slot) : null;
+				var storedId = UnityObjectId.Of(stored);
+				var drawClass = DrawClass.Unprofiled;
+				var remap = previousRemap;
+				if (used)
+				{
+					var entry = _profilesEnabled ? stored : null;
+					drawClass = entry == null ? DrawClass.Unprofiled : DrawsTwoColor(entry) ? DrawClass.TwoColor : DrawClass.Profiled;
+					var previousClass = (DrawClass)_drawClasses[slot];
+					var drawable = TryGetSlice(slot, drawClass, entry, out var slice);
+					if (drawable == false && drawClass != previousClass && slot > 0 && _drawProfiles[slot].Equals(storedId) &&
+					    TryGetSlice(slot, previousClass, previousClass == DrawClass.Unprofiled ? null : stored, out var previousSlice))
+					{
+						drawClass = previousClass;
+						slice = previousSlice;
+					}
 
-				_remap[profile] = (short)slice;
-				_drawsGradients |= table == _coloredTable && slice >= 0;
+					remap = (short)slice;
+					_drawsGradients |= drawClass == DrawClass.TwoColor && slice >= 0;
+					_drawsProfiled |= _closedForm && drawClass == DrawClass.Profiled && slice >= 0;
+				}
+
+				var flag = (byte)(drawClass == DrawClass.TwoColor ? LightClasses.PointTwoColor
+					: drawClass == DrawClass.Profiled && _closedForm ? LightClasses.PointProfiled : 0);
+				flagsChanged |= flag != _profileFlags[slot];
+				_remapChanged |= remap != previousRemap;
+				_profileFlags[slot] = flag;
+				_drawClasses[slot] = (byte)drawClass;
+				_drawProfiles[slot] = storedId;
+				_remap[slot] = remap;
 			}
+
+			if (flagsChanged)
+				_profileFlagsVersion++;
+
+			_profileColorsDirty = true;
 		}
 
 		/// <summary>
-		/// Per profile index, whether it draws with its two-color gradient (the culling partition's input), for every index
-		/// a light may hold.
+		/// The slice slot <paramref name="slot"/> draws with in draw class <paramref name="drawClass"/> for
+		/// <paramref name="profile"/> (null: the Scattering settings): with the closed form none for unprofiled lights
+		/// (always drawable); else the slice of its key, or of the key the slot last drew with if that one differs only in
+		/// anisotropy and is still kept.
 		/// </summary>
-		private void UpdateColoredProfiles()
+		/// <returns>Whether the class can draw now.</returns>
+		private bool TryGetSlice(int slot, DrawClass drawClass, LightProfile profile, out int slice)
 		{
-			var range = math.max(_mirror?.Store != null ? _mirror.Store.PointLightProfileRange : 0, _lookupProfiles.Length + 1);
-			var changed = range != _coloredProfiles.Length;
-			_coloredProfiles.Resize(range, Unity.Collections.NativeArrayOptions.UninitializedMemory);
-			for (var profile = 0; profile < range; profile++)
-			{
-				var colored = ProfileEntry(profile) is { HasTwoColorGradient: true } ? (byte)1 : (byte)0;
-				changed |= changed == false && _coloredProfiles[profile] != colored;
-				_coloredProfiles[profile] = colored;
-			}
+			slice = -1;
+			if (drawClass == DrawClass.Unprofiled && _closedForm)
+				return true;
 
-			if (changed)
-				_coloredProfilesVersion++;
+			var table = drawClass == DrawClass.TwoColor ? _coloredTable : _chordTable;
+			if (table == null)
+				return false;
+
+			var key = SliceKeyOf(profile);
+			slice = table.SliceOf(key);
+			if (slice >= 0)
+				_boundKeys[slot] = new BoundKey { Key = key, Valid = true };
+			else if (_boundKeys[slot].Valid && CanDrawInstead(_boundKeys[slot].Key, key))
+				slice = table.SliceOf(_boundKeys[slot].Key);
+
+			return slice >= 0;
 		}
 
 		/// <summary>
-		/// The per-profile colors (<see cref="_profileColors"/>), written when they changed: as many
-		/// texels as the remap, recreated when it outgrows them.
+		/// The per-profile colors (<see cref="_profileColors"/>, <see cref="ProfileRemapLayout"/> with two rows per row of
+		/// slots), written where they changed: white unless the slot draws its two-color gradient; recreated when the slot
+		/// range outgrows it.
 		/// </summary>
 		/// <returns>Whether the texture was recreated (the materials need it bound).</returns>
 		private bool UploadProfileColors()
 		{
 			var length = math.max(_remap.Length, 1);
-			var width = math.ceilpow2(length);
-			var recreated = false;
-			if (_profileColors == null || _profileColors.width < width)
-			{
-				CoreUtils.Destroy(_profileColors);
-				_profileColors = new Texture2D(width, 2, UnityEngine.Experimental.Rendering.GraphicsFormat.R16G16B16A16_SFloat,
-					UnityEngine.Experimental.Rendering.TextureCreationFlags.None)
-				{
-					name = "Fuluma Point Light Profile Colors",
-					hideFlags = HideFlags.HideAndDontSave,
-					filterMode = FilterMode.Point,
-					wrapMode = TextureWrapMode.Clamp
-				};
-				recreated = true;
-			}
+			var recreated = ProfileRemapLayout.Ensure(ref _profileColors, length, 2,
+				UnityEngine.Experimental.Rendering.GraphicsFormat.R16G16B16A16_SFloat, "Fuluma Point Light Profile Colors");
 
 			var texels = _profileColors.GetPixelData<half4>(0);
+			var width = _profileColors.width;
 			var linear = QualitySettings.activeColorSpace == ColorSpace.Linear;
+			var store = _mirror.Store;
 			var changed = recreated;
-			for (var profile = 0; profile < _profileColors.width; profile++)
+			for (var slot = 0; slot < length; slot++)
 			{
 				var core = new float4(1f, 1f, 1f, 0f);
 				var edge = new float4(1f, 1f, 1f, 0f);
-				if (profile < length && ProfileEntry(profile) is { HasTwoColorGradient: true } entry)
+				var entry = slot < _drawClasses.Length && _drawClasses[slot] == (byte)DrawClass.TwoColor
+					? store.ProfileOfSlot(slot)
+					: null;
+				if (entry != null)
 				{
 					var coreColor = linear ? entry.CoreColor.linear : entry.CoreColor;
 					var edgeColor = linear ? entry.EdgeColor.linear : entry.EdgeColor;
@@ -1676,8 +2035,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					edge = new float4(edgeColor.r, edgeColor.g, edgeColor.b, 0f);
 				}
 
-				changed |= Write(texels, profile, new half4(core));
-				changed |= Write(texels, _profileColors.width + profile, new half4(edge));
+				changed |= Write(texels, ProfileRemapLayout.TexelOf(slot, width, 2, 0), new half4(core));
+				changed |= Write(texels, ProfileRemapLayout.TexelOf(slot, width, 2, 1), new half4(edge));
 			}
 
 			if (changed)
@@ -1722,13 +2081,17 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// At every settle: how this pass's tables are baked, and a slice for every profile index some point light of the
-		/// store uses (the Scattering settings for index 0, empty entries and indices past the list), or a colored slice for
-		/// each such profile drawn with a two-color gradient. The role is the profile index.
+		/// At every settle: how this pass's tables are baked, and a slice for every profile slot some point light of the
+		/// store uses (the Scattering settings for slot 0, a destroyed profile, or every slot with profiles off), or a
+		/// colored slice for each such profile drawn with a two-color gradient. The role is the profile slot.
 		/// </summary>
 		public void CollectLookupRequests(LookupRequestList requests)
 		{
-			if (IsCreated == false || _chordTable == null || OwnerDraws == false)
+			if (IsCreated == false || OwnerDraws == false)
+				return;
+
+			RefreshProfileHold();
+			if (_chordTable == null)
 				return;
 
 			// Pending new tables get the slices, and the current ones keep being asked for theirs until the switch (drawn
@@ -1766,8 +2129,14 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_profileRemap = null;
 			CoreUtils.Destroy(_profileColors);
 			_profileColors = null;
-			if (_coloredProfiles.IsCreated)
-				_coloredProfiles.Dispose();
+			if (_profileFlags.IsCreated)
+				_profileFlags.Dispose();
+
+			if (_drawClasses.IsCreated)
+				_drawClasses.Dispose();
+
+			if (_drawProfiles.IsCreated)
+				_drawProfiles.Dispose();
 
 			LightGpuMirror.UntraceHolder(this);
 			_mirror?.Release();
@@ -1797,7 +2166,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				_lowResolutionMaterial = null;
 			}
 
-			// The static sets' [0] (Accurate, no boxes) are the holders destroyed above; every other entry is a copy.
+			// The static sets' [0] (Accurate, no boxes, no flag) are the holders destroyed above; every other entry is a copy.
 			for (var i = 0; i < MaterialSetSize; i++)
 			{
 				if (i > 0)
@@ -1870,13 +2239,28 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			public int LodCount;
 
 			/// <summary>
-			/// Each pool's materials by class (<see cref="LightClasses.Key"/>; bound per camera,
-			/// <see cref="BindMaterials"/>), and the clip classes (1: without boxes) and colors (1: monochrome only) drawn.
+			/// Each pool's materials by quality and class (<see cref="MaterialIndex"/>; bound per camera,
+			/// <see cref="BindMaterials"/>), and the clip classes (1: without boxes) and profile flags (1: monochrome only)
+			/// drawn.
 			/// </summary>
 			public Material[] StaticMaterials;
 			public Material[] DynamicMaterials;
 			public int ClipClassCount;
-			public int ColorCount;
+			public int FlagCount;
+
+			/// <summary>
+			/// Unprofiled lights draw with the closed form, each LOD with its own quality (<see cref="FastShading"/>,
+			/// <see cref="LodQualities"/>); lights drawn through the tables draw only while they are ready.
+			/// </summary>
+			public bool ClosedForm;
+			public bool FastShading;
+			public bool TableReady;
+			public LightQuality[] LodQualities;
+
+			/// <summary>
+			/// Whether colored lights (flag <see cref="LightClasses.PointTwoColor"/>) draw: some colored slice exists.
+			/// </summary>
+			public bool DrawsGradients;
 
 			/// <summary>
 			/// The per-draw block: the first light, the visible-index buffer, the buffer's low-resolution depth.
@@ -1890,7 +2274,18 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// A slice key a profile index drew with (<see cref="_boundKeys"/>); not valid before its first slice.
+		/// How a profile slot's lights draw: like unprofiled lights (the Scattering slice, or the closed form), through
+		/// their profile's chord slice, or with its two-color gradient (its colored slice).
+		/// </summary>
+		private enum DrawClass : byte
+		{
+			Unprofiled,
+			Profiled,
+			TwoColor
+		}
+
+		/// <summary>
+		/// A slice key a profile slot drew with (<see cref="_boundKeys"/>); not valid before its first slice.
 		/// </summary>
 		private struct BoundKey
 		{

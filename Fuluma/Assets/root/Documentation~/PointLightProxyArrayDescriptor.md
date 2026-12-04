@@ -5,6 +5,8 @@ Asset (`ScriptableObject`): `PointLightProxyArrayDescriptor`, created from **Ass
 The proxy mesh LODs a render feature draws point lights with, picked per light by its size on screen, and how
 accurately each LOD's lights are shaded. When the feature has none, a built-in set is used.
 
+![A Point Light Proxy Array: the LOD bar (LOD 0 to 3 from 100% screen size down to 6%), LOD 0 open with its screen size, quality and octahedron mesh, and in the Scene view the ring of screen sizes LOD 1 covers](https://raw.githubusercontent.com/Saesentsessis/Fuluma/main/resources/images/PointLightProxyArrayInspector.png)
+
 ## Overview
 
 Each fake point light is drawn as a proxy mesh: a closed sphere that encloses the light's range. The shader computes
@@ -23,8 +25,11 @@ sphere, not how the glow looks.
   that miss the sphere.
 - **Screen sizes.** A light uses the first LOD whose screen size it reaches (its diameter over the screen height); the
   last LOD takes every smaller light. Screen sizes must not increase from one LOD to the next.
-- **Quality.** Each LOD picks **Accurate** or **Fast**, but point lights don't use it for now: every point light draws
-  through the lookup table, whatever its LOD. It is kept for a cheaper table mode later.
+- **Quality.** Each LOD picks **Accurate** or **Fast**. Only point lights drawn in closed form with Henyey-Greenstein
+  scattering read it (no profile, and the render feature's **Point Light Lookup Table** fidelity feature off): Accurate
+  samples the phase in a variable that keeps it within about 1% at any anisotropy, Fast samples it in the angle, about a
+  fifth cheaper on Mali phones and about 10% off from an anisotropy of 0.8. Lights drawn through the lookup table,
+  and isotropic scattering, ignore it ([Lookup Tables](LookupTables.md#point-lights-in-closed-form)).
 
 Assign the asset to the render feature's **Point Light Descriptor**. Without one, the feature uses a built-in set of
 three LODs:
@@ -36,7 +41,9 @@ three LODs:
 | 2   | Octahedron | 1          | the rest    | Accurate |
 
 A new asset starts with four octahedron LODs (resolutions 3, 2, 1 and 0 at screen sizes 0.3, 0.15, 0.06 and 0). The
-inspector has the same LOD bar as the spot light asset and shows only the chosen mesh's fields.
+inspector has the same LOD bar as the spot light asset and shows only the chosen mesh's fields. Selecting a LOD in the bar
+draws its range of screen sizes in the Scene view: a ring between the circles a light fills on screen at
+that LOD's largest and smallest size.
 
 > [!NOTE]
 > **Point Light LODs off.** With the Point Light LODs fidelity feature off, every light uses LOD0 only. Render
@@ -48,7 +55,7 @@ inspector has the same LOD bar as the spot light asset and shows only the chosen
 |-------------------------|---------------------------------------------------------------------------------|-----------------|-----------------|-------------------------------------------------------------|
 | LODs                    | Proxy LODs, finest first, with non-increasing screen sizes. At most 8 are used. | None (built-in) | 1 to 8          | Applies when a feature's pass is next recreated (see below) |
 | LODs > Screen Size      | Smallest screen size drawn with this LOD; smaller lights use the next one.      | Per LOD         | ≥ 0             | As above                                                    |
-| LODs > Quality          | Accurate or Fast; unused by point lights for now (see Quality above).           | Accurate        | -               | As above                                                    |
+| LODs > Quality          | Accurate or Fast; read only by the closed form (see Quality above).             | Accurate        | -               | As above                                                    |
 | LODs > Mesh             | Octahedron or Banded.                                                           | Octahedron      | -               | As above                                                    |
 | LODs > Resolution       | Octahedron: vertices added inside each edge.                                    | Per LOD         | 0 to 32         | As above                                                    |
 | LODs > Mapping          | Octahedron: Cubic Warp or Equal Area.                                           | Cubic Warp      | -               | As above                                                    |

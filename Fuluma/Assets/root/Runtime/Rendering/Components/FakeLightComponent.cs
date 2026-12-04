@@ -1,6 +1,7 @@
 using System;
 using Saesentsessis.Fuluma.Core;
 using Saesentsessis.Fuluma.Core.Lifecycle;
+using Saesentsessis.Fuluma.Rendering.Lookup;
 using UnityEngine;
 
 namespace Saesentsessis.Fuluma.Rendering.Components
@@ -21,9 +22,18 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 	/// as the light; the light applies its boxes again whenever it or one of them (re)registers, so the order they are
 	/// enabled in doesn't matter.
 	/// </para>
+	/// <para>
+	/// <see cref="Profile"/> is the light's <see cref="LightProfile"/> (<see cref="LightStore.SetProfile(in LightHandle, LightProfile)"/>),
+	/// applied whenever the light (re)registers.
+	/// </para>
 	/// </remarks>
 	public abstract class FakeLightComponent : MonoBehaviour, ILightStoreClient
 	{
+		/// <summary>
+		/// The serialized profile field's name (the Inspector draws it with its own row).
+		/// </summary>
+		internal const string ProfileFieldName = nameof(profile);
+
 		[Tooltip("Light store to register the light in. When empty, the default store (LightStore.Default) is used.")]
 		[SerializeField] private LightStore overrideStore;
 
@@ -32,6 +42,9 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 
 		[Tooltip("Four slots for boxes limiting where the light glows: Keep boxes (the light exists only inside them, e.g. its room) and Subtract boxes (the light is removed inside them, e.g. a neighbouring room). A slot without a box is unused. Boxes cast no shadows.")]
 		[SerializeField] private ClipBoxSlots clipBoxes;
+
+		[Tooltip("Light profile: how its haze scatters and fades (a Spot Light Profile also shapes a spot light's penumbra; point lights ignore that). None: the render feature's Scattering settings.")]
+		[SerializeField] private LightProfile profile;
 
 		private LightStore _registeredStore;
 		private LightHandle _handle = LightHandle.Null;
@@ -107,6 +120,24 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 
 				SubscribeToClipBoxes();
 				ApplyClipBoxes();
+			}
+		}
+
+		/// <summary>
+		/// The light profile it draws with (<see cref="LightStore.SetProfile(in LightHandle, LightProfile)"/>), whatever its
+		/// light type; null for the render feature's Scattering settings. Setting it pushes only the profile to the store,
+		/// right away (while the light is registered; else when it registers).
+		/// </summary>
+		public LightProfile Profile
+		{
+			get => profile;
+			set
+			{
+				if (ReferenceEquals(profile, value))
+					return;
+
+				profile = value;
+				ApplyProfile();
 			}
 		}
 
@@ -259,7 +290,22 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 			_registeredStore = store;
 			_handle = Register(store, DesiredMode);
 			ApplyClipBoxes(freshRegistration: true);
+			ApplyProfile(freshRegistration: true);
 			return true;
+		}
+
+		/// <summary>
+		/// Pushes <see cref="Profile"/> to the store while the light is registered.
+		/// </summary>
+		/// <param name="freshRegistration">The light was just added: it has no profile yet, so without one there is nothing
+		/// to set.</param>
+		private void ApplyProfile(bool freshRegistration = false)
+		{
+			if (freshRegistration && profile == null)
+				return;
+
+			if (IsRegistered())
+				_registeredStore.SetProfile(_handle, profile);
 		}
 
 		/// <summary>
@@ -403,8 +449,8 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 
 #if UNITY_EDITOR
 		/// <summary>
-		/// Editor only: pushes Inspector changes (store, mode, data, placement, clip boxes) to the store. Overrides must
-		/// call the base method.
+		/// Editor only: pushes Inspector changes (store, mode, data, placement, clip boxes, profile) to the store. Overrides
+		/// must call the base method.
 		/// </summary>
 		protected virtual void OnValidate()
 		{
@@ -423,6 +469,7 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 				UpdateTransform(_registeredStore, _handle);
 
 			ApplyClipBoxes();
+			ApplyProfile();
 		}
 #endif
 

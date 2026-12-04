@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using NUnit.Framework;
 using Saesentsessis.Fuluma.Core;
 using Saesentsessis.Fuluma.Data;
+using Saesentsessis.Fuluma.Rendering.Lookup;
 using Unity.Collections;
 using Unity.Mathematics;
 using UnityEngine;
@@ -424,47 +425,61 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		[Test]
 		public void ProfileUsage_CountsLightsPerProfile_InBothPools()
 		{
+			var profile = Track(ScriptableObject.CreateInstance<LightProfile>());
+			var lights = new[]
+			{
+				_store.AddPointLight(float3.zero, PointData(1f)), _store.AddPointLight(float3.zero, PointData(1f)),
+				_store.AddPointLight(float3.zero, PointData(1f))
+			};
 			var key = _store.PointLightProfileUsageKey;
-			AddWithProfile(2);
-			Assert.IsTrue(_store.IsPointLightProfileUsed(2));
-			Assert.IsFalse(_store.IsPointLightProfileUsed(0));
-			Assert.AreEqual(3, _store.PointLightProfileRange);
+			Assert.IsTrue(_store.SetProfile(lights[0], profile));
+			var slot = _store.ProfileSlotOf(profile);
+			Assert.Greater(slot, 0);
+			Assert.IsTrue(_store.IsPointLightProfileUsed(slot));
+			Assert.IsTrue(_store.IsPointLightProfileUsed(0), "Two lights without a profile left.");
+			Assert.AreEqual(slot + 1, _store.PointLightProfileRange);
 			Assert.AreNotEqual(key, _store.PointLightProfileUsageKey, "A first light of a profile changes the key.");
 
 			key = _store.PointLightProfileUsageKey;
-			AddWithProfile(2);
+			Assert.IsTrue(_store.SetProfile(lights[1], profile));
 			Assert.AreEqual(key, _store.PointLightProfileUsageKey, "A second light of a used profile changes nothing.");
 
 			_store.ClearPointLights();
-			var dynamicLight = AddWithProfile(2, dynamic: true);
-			Assert.IsTrue(_store.IsPointLightProfileUsed(2), "A dynamic light counts too.");
+			var dynamicLight = AddWithProfile(profile, dynamic: true);
+			Assert.AreEqual(slot, _store.ProfileSlotOf(profile), "Freed only at the next upload: the same slot.");
+			Assert.IsTrue(_store.IsPointLightProfileUsed(slot), "A dynamic light counts too.");
 			Assert.IsTrue(_store.Remove(dynamicLight));
-			Assert.IsFalse(_store.IsPointLightProfileUsed(2));
+			Assert.IsFalse(_store.IsPointLightProfileUsed(slot));
 			Assert.AreEqual(0, _store.PointLightProfileRange);
 		}
 
 		[Test]
-		public void ProfileUsage_SetPointLight_MovesTheCount()
+		public void ProfileUsage_SetProfile_MovesTheCount_AndSetPointLightKeepsIt()
 		{
-			var handle = AddWithProfile(1);
-			var data = PointData(1f);
-			data.Profile = 4;
-			Assert.IsTrue(_store.SetPointLight(handle, data));
+			var first = Track(ScriptableObject.CreateInstance<LightProfile>());
+			var second = Track(ScriptableObject.CreateInstance<LightProfile>());
+			var handle = AddWithProfile(first);
+			Assert.IsTrue(_store.SetProfile(handle, second));
 
-			Assert.IsFalse(_store.IsPointLightProfileUsed(1));
-			Assert.IsTrue(_store.IsPointLightProfileUsed(4));
+			Assert.IsFalse(_store.IsPointLightProfileUsed(_store.ProfileSlotOf(first)));
+			Assert.IsTrue(_store.IsPointLightProfileUsed(_store.ProfileSlotOf(second)));
+
+			Assert.IsTrue(_store.SetPointLight(handle, PointData(3f)));
+			Assert.IsTrue(_store.TryGetProfile(handle, out var kept));
+			Assert.AreSame(second, kept, "New data keeps the light's profile.");
 
 			_store.ClearPointLights();
-			Assert.IsFalse(_store.IsPointLightProfileUsed(4));
+			Assert.IsFalse(_store.IsPointLightProfileUsed(_store.ProfileSlotOf(second)));
 		}
 
 		// ---------- Helpers ----------
 
-		private LightHandle AddWithProfile(ushort profile, bool dynamic = false)
+		private LightHandle AddWithProfile(LightProfile profile, bool dynamic = false)
 		{
 			var data = PointData(1f);
-			data.Profile = profile;
-			return dynamic ? _store.AddPointLight(CreateTransform(Vector3.zero), data) : _store.AddPointLight(float3.zero, data);
+			var handle = dynamic ? _store.AddPointLight(CreateTransform(Vector3.zero), data) : _store.AddPointLight(float3.zero, data);
+			Assert.IsTrue(_store.SetProfile(handle, profile));
+			return handle;
 		}
 
 		private T Track<T>(T obj) where T : Object

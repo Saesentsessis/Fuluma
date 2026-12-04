@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Shader keyword `_FULUMA_ONE_SAMPLE` (the Fast variants). Automatic stripping keeps them only for features whose
   descriptor has a Fast LOD among the LODs it draws; Project Settings > Fuluma lists them as "Spot Light Quality".
 - **Fake point lights**: glowing spheres drawn next to spot lights by the same render feature, with every spot light
-  feature except cone-specific ones (wide cone precision). Not done yet: performance numbers measured on devices. What they have:
+  feature except cone-specific ones (wide cone precision). What they have:
   - Component `FakePointLight` (GameObject > Light > Volumetric > Fake Point Light): color, intensity and range around
     its Transform's position, static or following the Transform (Sync Transform), clip box slots like Fake Spot Light.
     Its Scene view gizmo is three circles at the range, in the light's color, with six handles on the axes to drag
@@ -34,7 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     same offset; no type tag, the caller knows the type). `LinkedFakeLight` keeps the values it pushed in one.
   - `PointLightProxyArrayDescriptor` (Create > Saesentsessis > Fuluma > Point Light Proxy Array Descriptor): up to 8
     LODs, each a sphere mesh (`PointLightProxyMesh`: Octahedron with a resolution and mapping, or Banded with ring
-    resolutions), with a screen size and a `LightQuality`. Defaults: octahedron resolutions 3, 2, 1 and 0; without an
+    resolutions), with a screen size and a `LightQuality` (read only by the closed form, below: its Henyey-Greenstein
+    samples). Defaults: octahedron resolutions 3, 2, 1 and 0; without an
     asset a built-in set of three. Each LOD's mesh is scaled exactly as far as its flat faces need to enclose the
     light's sphere. The Inspector has the spot descriptor's LOD bar and shows only the chosen mesh's fields. Documented
     on its own page (`PointLightProxyArrayDescriptor.md`).
@@ -49,16 +50,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     downsampled light buffer (All or Large Only, either Light Buffer Timing).
   - CPU culling of point lights (frustum, LOD by screen size, inside/outside pass, the light buffer's large-light split):
     about 0.06-0.08 ms for 65536 lights with worker threads on a desktop CPU, 10-25% below spot lights.
-  - Shader `Hidden/Fuluma/Analytical/PointLight`. Isotropic scattering is integrated exactly in closed form (no samples,
-    so Accurate and Fast are the same); Henyey-Greenstein adds a 5-point (Accurate) or 3-point (Fast) estimate of its
-    deviation from isotropic; with isotropic scattering Fast LODs draw with the Accurate variant (the same result), so
-    only Henyey-Greenstein keeps Fast variants. Shares the feature's Scattering settings, depth sources and near-plane fade with spot
-    lights, and their clip boxes: each clipped piece of a view ray is integrated exactly, with the spot lights' six clip
-    classes (no boxes, one box, keep minus subtract, two keeps, two subtracts, general) and piece limit.
+  - Shader `Hidden/Fuluma/Analytical/PointLight`: point lights draw through the point light lookup table (next
+    section), whatever their phase or profile, or, without a profile and with the fidelity feature Point Light Lookup
+    Table off, in closed form. Shares the feature's Scattering settings, depth sources and near-plane fade
+    with spot lights, and their clip boxes: each clipped piece of a view ray is read from the table, with the spot
+    lights' six clip classes (no boxes, one box, keep minus subtract, two keeps, two subtracts, general) and piece limit.
   - OpenGL ES 3 (and every device where Fuluma uses constant buffers): point lights draw through constant buffers like
     spot lights, two 16 B rows per visible light, clip boxes through the camera's box table.
-  - Automatic shader stripping covers the point light shader (Project Settings > Fuluma: "Point Light Shader", with its
-    own "Point Light Quality" group).
+  - Automatic shader stripping covers the point light shader (Project Settings > Fuluma: "Point Light Shader").
 - Profiler markers `Fuluma.PointLights.CullingJob`, `CullingSchedule`, `MaterialBinding`, `CullingWait` and
   `CullingUpload`; samplers "Fuluma Draw PointLightPass (Instanced)" and its Low Resolution twin
   (`FulumaProfiling.PointDrawName`, `PointDrawLowResolutionName`); last-camera statistics `LastVisiblePointLights`,
@@ -69,32 +68,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The render feature's Inspector folds:** each settings group (Lights, Scattering, Fidelity, Memory, Spot Lights, Point
+  Lights, Lookup Table, Clip Boxes, Light Buffer) is a foldable header. Lights starts open and the others folded; each
+  header remembers its state per user, across features and projects.
 - **Culling is reused while nothing it reads changed:** a light pass skips its culling job and visible-light upload
   for a camera whose position, rotation and projection are exactly those of the last camera it culled, while no light
   or clip box changed (every store call counts, and stores with dynamic lights or boxes sync every frame) and its
   culling settings are the same. A still camera over static lights costs almost no culling time.
-- **Point light records take two rows instead of three on the constant-buffer path** (OpenGL ES 3, WebGL): the light's
-  profile moved next to its intensity, so the clip box references fit in the light data row. A 16 KB window holds 512
-  point lights (was 341), 64 KB 2048 (was 1365), and each visible light uploads a third less.
-- The spot and point shaders' per-material constants pack into 48 and 32 B (were 64 and 48).
-- **Near Plane Fade, Lamp Glare and the point lights' Distance Falloff are material values, no longer shader keywords:**
-  `_FULUMA_NEAR_FADE` and `_FULUMA_POINT_LAMP` are gone, and `_FULUMA_FALLOFF_UNITY` stays only in the spot shader (its
-  fragment stage reads it at every sample). Off, the inside pass's fade scale is huge, so the glow stays whole; the lamp's
-  padding and the point light's scale are constants on the materials. Spot shader 17,280 variants in all (was 51,840),
-  point 720 (was 4,320); the stripping groups Near Plane Fade and Lamp Glare are gone, Distance Falloff is spot-only.
-- **A light profile's colors and color mode no longer rebake its lookup slices:** the profile keeps a version per kind of
-  input (table: source, anisotropy, radial profile, raw table; gradient: Blend curve, raw gradient table; colors), and
-  an Inspector edit bumps only the versions whose fields changed. Recoloring a profile only rewrites its colors; a Blend
-  edit rebakes only its colored slice; a spot light profile's angular curve only refits its rows.
-- **Scripting names follow .NET acronym casing:** `LookupTableBaking.PreferGpuCompute`, `GpuRaster`, `Cpu` (were
-  `PreferGPUCompute`, `GPURaster`, `CPU`); the values and the Inspector labels are unchanged, so saved settings keep
-  working.
-- **Colored profiles draw through one RGBA16F table** (`LookupTableKind.PointColored`, replacing the gradient table): each
-  colored profile takes one slice holding the chord integral (RG) and its Blend-weighted part (BA), baked together
-  (compute kernel `BakeColored`, raster keyword `FULUMA_BAKE_COLORED`, CPU and raw tables alike) and no chord slice, so a
-  colored light reads both in one fetch instead of two. Memory per colored profile is unchanged (8 bytes per texel).
-  Phones (Mali-G52 / G77): colored point lights 6-8% and colored spot lights 3-4% less GPU time; spot lights' colors are
-  exact at every Simpson read again. RGBA16F is a core, filterable format on OpenGL ES 3.0, like RG16F.
+- **Near Plane Fade and Lamp Glare are material values, no longer shader keywords:** the spot shader's
+  `_FULUMA_NEAR_FADE` and `_FULUMA_POINT_LAMP` are gone (the point shader never had them). Off, the inside pass's fade
+  scale is huge, so the glow stays whole; the lamp's padding is a constant on the materials. The stripping group Lamp
+  Glare is gone.
+- **The build's stripping check covers every keyword group:** before a player build, a Custom selection that strips any
+  value a render feature draws with (a lookup table switch, a profile kind, a quality, the phase, a depth source...)
+  logs a warning naming the value, the group, the shader and the feature, as GPU buffer types already did; a selection
+  that strips a whole shader warns once. Excluded combinations that cover a feature's variants warn too, in both modes.
 - `LightStore.SetClipBoxes(light, boxes)` returns false, and changes nothing, for a list that names the same box twice
   (with either role). A component's clip box slots still count a repeated box once (the first slot's role).
 - Shader keywords `_DEPTH_AS_INPUT_ATTACHMENT` and `_DEPTH_AS_INPUT_ATTACHMENT_MSAA` are renamed
@@ -103,11 +91,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   old names need updating.
 - The menu item GameObject > Light > Volumetric > Fake Light (Linked) is now **Fake Spot Light (Linked)** (next to
   Fake Point Light (Linked)); the component's Add Component name stays Fake Light (Linked).
+- The fidelity flag `SpotLightLods` shows as **Spot Light LODs** in the Inspector (was "Spot Light Lods"), next to
+  **Point Light LODs**.
 - Spot light pixels without any glow (the ray misses the light's volume, or the scene hides it) are discarded
   instead of blending zero. No visual change; GPU cost unchanged within measurement noise on desktop and Mali.
 - Requires `com.saesentsessis.unity-meshgen` 0.3.0 (was 0.2.0): its sphere meshes build the point light proxies.
-- The proxy LOD quality enum is `LightQuality`, shared by every light type (it was `SpotLightQuality` before this
-  release; the shader stripping group keeps its name, "Spot Light Quality").
 - The store's GPU copy holds every light type (spot lights, point lights, clip boxes). Spot lights draw, upload and
   cost the same as before.
 - Spot lights with clip boxes compute the view ray's length once per pixel instead of twice (one `rsqrt` less on
@@ -117,8 +105,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at the start of the next frame's rendering, so a script changing several such settings in a row pays for one
   rebuild. Values are corrected at once, and reading state that depends on the passes (`ActiveGpuBufferType`) rebuilds
   them first.
-- Point lights with one clip box keep the box's role in the box's own varying row: one varying row and two fragment
-  instructions fewer.
 
 ### Fixed
 
@@ -127,7 +113,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and hard seams appeared where light volumes met geometry. URP's build stripper removed the depth input attachment
   shader variants, because Fuluma used URP's own keyword names, and players fell back to a variant without scene depth.
   The Editor was not affected.
-- Light removal (`Remove`, `ClearSpotLights`, `ClearPointLights`, `Clear`) while a frame is being drawn: the light was
+- Light removal (`Remove`, `ClearSpotLights`, `Clear`) while a frame is being drawn: the light was
   removed from the store at once, so the frame's culling results (light indices) and GPU copy pointed past the end or at
   other lights: on OpenGL ES 3 (constant buffers) the record upload read past the light list, elsewhere later cameras
   of that frame drew some lights with another's data or a dynamic light at another's position. Once the frame's upload
@@ -143,11 +129,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Intensities above 65504 packed to an infinite half and made NaN pixels; they are clamped (NaN packs as dark).
 - Zero-range (or NaN-range) lights counted as visible: they cost an instance and drew nothing. Culling now skips them.
 - A spot light proxy descriptor with an empty LOD entry threw from the render pass instead of falling back to the
-  built-in LODs (the point light descriptor already did).
+  built-in LODs.
 - The renderer feature's setters kept values `Create` corrects (infinite intensity or fade distance, undefined enum
   values, unknown fidelity bits); they now guard their input the same way.
-- `ActiveGpuBufferType` reported None when only the spot light shader was missing, while point lights drew; the
-  feature now resolves the buffer type once for every light type.
 - Spot light proxy LODs with a 3-segment rim (like the last LOD of a new Spot Light Proxy Array Descriptor asset):
   cones wider than about 176° (full angle) got a negative cap inflation, so the proxy turned inside out, and with an
   orthographic camera such lights never switched to the inside pass, so their glow was cut where the near plane crossed
@@ -167,14 +151,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Point light lookup table**: every point light draws through a pre-integrated chord table, two texture fetches per
+- **Point light lookup table**: point lights draw through a pre-integrated chord table, two texture fetches per
   light and ray, whatever the phase, the falloff's window or the light's profile. It holds the phase and the window, so
   its accuracy doesn't depend on the anisotropy: within 1% of a brute-force integral where few phase samples are 20% or
-  more off (g 0.8 and above). The falloff and lamp keywords stay (the light's scale and the ray's padding); the point
-  shader has no phase or quality keyword.
+  more off (g 0.8 and above). The table path has no phase, quality, falloff or lamp keyword (the light's scale and
+  the ray's padding are material values).
   - The table has two 16-bit channels (RG16F), accumulated from either end of the view ray's angle; the shader
     subtracts in the one with the smaller values, so dim rays keep their precision (a camera inside a
     forward-scattering light, looking away from the lamp).
+  - Renderer feature settings under **Lookup Table**, for every table the feature asks for: Rows, Baking, Accuracy,
+    Release Delay, Strategy and the bake shaders (below).
   - **Lookup Table Rows** (`LookupTableRows`, 8 to 512, default 128): the table is always twice as wide, 8 bytes per row squared
     and slice (128 KB at 128 rows).
   - **Lookup Table Baking** (`LookupTableBaking`): PreferGpuCompute (default), GpuRaster (a full-screen triangle)
@@ -182,55 +168,100 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     bake). Bakes are deferred to the first camera that draws and redo only the slices that changed; a GPU table that
     loses its content is rebaked. The CPU bake keeps no CPU copy of the table where the device copies textures on the
     GPU.
+  - **Lookup Table Accuracy** (`LookupTableAccuracy`, enum `PointLightLookupAccuracy`): every row of the table spans
+    its own chord through the light, so a camera inside a light looking away from the lamp, or a surface inside a
+    light, shows no rings. **Sqrt Chord Columns** (default: uniform in `sqrt(|u| / u_edge)`, `u = s / H`; the
+    cheapest, 0.5% off there) or **Accurate Chord Columns** (uniform in `asinh(4u)`, keyword
+    `_FULUMA_ACCURATE_CHORD_COLUMNS`, stripping group Point Light Lookup Accuracy: denser at the ray's closest point,
+    so rays passing very close to a Point lamp glare are 0.1% of the brightest ray off instead of 0.7%, for about a
+    fifth more point light shading). Raw tables must be authored for the feature's layout (Light Profile manual page).
   - The bake shaders (`FulumaPointChordTableBake` compute shader, `Hidden/Fuluma/PointChordTableBake`) are filled in
     by the Editor, like the light shaders.
   - Verified on D3D12, Vulkan and OpenGL ES 3.2 (Mali-G77, Mali-G52) and WebGL 2 (Chromium). Henyey-Greenstein g 0.8,
-    1024 point lights, Mali GPU cycles per frame: 17.5 M (table) vs 39.1 M (closed form, Accurate) on a Mali-G77,
-    53.5 M vs 112.5 M on a Mali-G52.
+    1024 point lights over 300 occluders at full resolution, Vulkan, Mali GPU cycles per frame: 16.4 M on a Mali-G77,
+    51.7 M on a Mali-G52.
 - **Light profiles** (`LightProfile`, Create > Saesentsessis > Fuluma > Light Profile): how a light's haze scatters
-  and fades, shared by every light type (point lights use them through the lookup table). Sources: Model (an
+  and fades, shared by every light type (point and spot lights use them through the lookup table). Sources: Model (an
   anisotropy), Curve (an anisotropy and a radial profile that replaces the falloff's window) and Raw Table (a texture
-  holding the table itself; format in the manual's Light Profile page). The feature's **Point Light Profiles** list
-  them, one table slice each; a point light picks one with `PointLightData.Profile` (0: the feature's Scattering
-  settings; 1 and up: the list's entries; past the list: 0). Editing a profile rebakes its slice.
-- Fake Point Light's Inspector: a **Profile** field, a searchable list of the profiles of the feature that draws the
-  light's store, each with a preview of its table, the chosen one's preview next to the field and a line saying what
-  the light draws with (or why the profile is unused). An **E** button next to it opens the chosen profile (or, for
-  profile 0, the render feature) in a Properties window.
+  holding the table itself; format in the manual's Light Profile page). Editing a profile rebakes only what the edit
+  changed: its slice for the source, anisotropy, radial profile or raw table; its colored slice for the Blend curve or
+  raw gradient table; nothing for its colors or color mode.
+- **Profiles are set on lights and kept by their store**, so a light looks the same whichever render feature draws
+  it: `LightStore.SetProfile(light, profile)` (any light type; null: the feature's Scattering settings; false for a
+  dead handle or a full table, warned once per store), `SetProfile(lights, profile)` for a `NativeArray<LightHandle>`
+  (returns how many were set), `ReplaceProfile(from, to)` (restyles every light of a profile; cheap when `to` isn't
+  in the store yet), `TryGetProfile(light, out profile)` and `ProfileCount`; `FakeLightComponent.Profile` on every
+  component (a serialized `LightProfile`; setting it pushes only the profile, applied whenever the light registers;
+  the linked light keeps it when the Light's type changes). The store gives each profile its lights use a 16-bit slot
+  (up to `LightStore.MaxProfiles`, 65535, at once, every one addressable on every graphics API) in the light's GPU
+  data, counts its users per light type, and frees it at the upload after its last light is removed or cleared (or at
+  once, before the frame's upload, when the table is full); a destroyed profile reads as none. A profile change made
+  after the frame's lights were sent to the GPU applies from the next frame, like a removal. `SetSpotLight` /
+  `SetPointLight` keep the light's profile. Adding a light takes no profile: set it after adding.
+- Fake Point Light, Fake Spot Light and Fake Light (Linked) Inspectors: a **Profile** object field with a **…** button
+  listing the project's profile assets (Spot Light Profiles for spot lights only), each with a preview of its table,
+  the chosen one's preview next to the field and a line saying what the light draws with. An **E** button opens the
+  chosen profile (or, without one, the render feature drawing the store) in a Properties window. The registration
+  status box warns when a render feature drawing the store has the light type's Profiles (or, for a two-color profile,
+  Profile Colors) fidelity feature off.
+- **Fidelity features for the lookup tables and light profiles**, all on for new render features and applied from
+  the next frame without rebuilding the passes: **Spot Light Lookup Table**, **Point Light Lookup Table** (below),
+  **Spot Light Profiles**, **Spot Light Profile Colors**, **Point Light Profiles**, **Point Light Profile Colors**
+  (`FidelityFeatures.SpotLightLookupTable` ... `PointLightProfileColors`; properties `UseSpotLightLookupTable`,
+  `UsePointLightLookupTable`, `UseSpotLightProfiles`, `UseSpotLightProfileColors`, `UsePointLightProfiles`,
+  `UsePointLightProfileColors`). A feature off degrades and never draws with a variant it lets builds strip: Profiles
+  off, a type's profiled lights draw like unprofiled ones; Profile Colors off, two-color profiles draw monochrome (the
+  profile's own integral, in the light's color). Toggled at runtime, lights keep drawing as they did until the slice
+  they now need exists (no blink). Automatic stripping keeps a light type's profiled and two-color variants only with
+  its features on, whatever profiles the lights use: untick the features a project doesn't use (each keeps up to three
+  times the spot light variants and twice the point light variants); a build with Automatic stripping notes a feature
+  with them on when the project has no Light Profile asset. Features saved before this release keep their
+  saved flags, so these are off on them: tick them.
+- **Point light closed form** (fidelity feature **Point Light Lookup Table** off): point lights without a profile draw
+  in closed form instead of through the table, and take no slice. Exact with isotropic scattering, at about the table's
+  cost; Henyey-Greenstein adds three samples of the phase per ray (`PointLightProxyDescriptor.Quality`): on Accurate
+  LODs in a variable that flattens the phase's forward peak (within about 1% on average at any anisotropy, about 2.2
+  times the table's GPU time on Mali phones), on Fast LODs Gauss-Legendre in the airlight angle (about 10% off on
+  average from an anisotropy of 0.8, 1.75-1.85 times the table). Profiled point lights always draw through the table.
+  Shader keywords `_FULUMA_POINT_CLOSED_FORM`, `_FULUMA_PHASE_HG` and `_FULUMA_ONE_SAMPLE` on the point shader
+  (stripping groups Point Light Lookup Table, Scattering Phase, Point Light Quality: kept only for features with the
+  table off, with their phase and the qualities their point LODs use).
+- Light Profile's Inspector previews the profile's table slice (Model and Curve sources: a 96-row CPU bake, cached
+  until the profile changes, tinted by a two-color gradient's colors).
 - Light Profile's Inspector shows only the chosen source's fields, and warns about raw tables that draw wrong: smaller
   than 8 x 16 texels, 8 bits per channel or block-compressed, normalized (0 to 1 only) or sRGB.
 - **Lazy profile slices:** the table holds one slice per profile some light of the store uses (the Scattering settings
-  count as one; no point lights, no table), keyed by the profile itself so reordering the list moves no slice; a
-  light's profile reaches its slice through a remap texture (R16_SFloat, one texel per profile index, read once per
-  vertex). A slice no light uses stays for **Lookup Table Release Delay** (`LookupTableReleaseDelay`, 15 s) and is
-  then freed; `ReleaseUnusedLookupSlices()` frees them at once. **Lookup Table Strategy** (`LookupTableStrategy`):
+  count as one while unprofiled lights read the table; no lights reading it, no table), keyed by the profile itself; a
+  light's profile slot reaches its slice through a remap texture (R16_SFloat, one texel per profile slot of the store,
+  read once per vertex). A slice no light uses stays for **Lookup Table Release Delay** (`LookupTableReleaseDelay`,
+  15 s) and is then freed; `ReleaseUnusedLookupSlices()` frees them at once. **Lookup Table Strategy** (`LookupTableStrategy`):
   FewerRebuilds (default: doubles when full, reuses freed slices, shrinks at a quarter use) or LeastMemory (exactly the
   slices in use). When the slice count changes, kept slices are copied on the GPU instead of rebaked. Measured on a
   Mali-G52 and G77: the remap costs nothing measurable (a material-array remap measured the same and is archived).
 - **Colored light profiles:** a profile's **Color Mode** Two-Color Gradient mixes a **Core Color** into an **Edge
   Color** by a **Blend** curve over the distance from the lamp (`LightProfileColorMode`, `LightProfile.CoreColor`,
-  `EdgeColor`, `ColorBlend`, `RawGradientTable`). Exact along every ray: a second lookup table array holds the
-  Blend-weighted integral (one slice per colored profile in use, baked by every baking type; Raw Table profiles provide
-  it as a second texture). Culling orders each region monochrome before colored (`LightClassJob`, which also takes
-  over the clip classes), so colored lights draw with their own variant (`_FULUMA_2COLOR_GRADIENT_PROFILE`,
-  stripping group Point Light Profile Color: kept only when a feature's profile is colored) and every other light draws
-  as before. Within 0.31% of a per-channel brute force on every baking type.
-- **Spot light profiles:** `SpotLightData.Profile` picks one of the render feature's new **Spot Light Profiles** (0: the
-  Scattering settings, as before). A profiled spot light draws through the lookup table with its profile's scattering
-  and falloff (any source: Model, Curve, Raw Table), whatever Spot Light Lookup Table says: the inner cone exactly, the
+  `EdgeColor`, `ColorBlend`, `RawGradientTable`). Exact along every ray: an RGBA16F lookup table array holds the chord
+  integral and its Blend-weighted part together (one slice per colored profile in use, instead of a chord slice;
+  baked by every baking type; Raw Table profiles provide the Blend-weighted part as a second texture), so a colored
+  light reads both in one fetch. Culling orders each region monochrome before colored, so colored lights draw with their own variant (`_FULUMA_2COLOR_GRADIENT_PROFILE`,
+  stripping group Point Light Profile Color: kept only with the feature's Point Light Profiles and Point Light Profile
+  Colors on) and every other light draws as before. Within 0.31% of a per-channel brute force on every baking type.
+- **Spot light profiles:** spot lights take light profiles too (`LightStore.SetProfile`, `FakeSpotLight.Profile`;
+  without one, the Scattering settings as before). A profiled spot light draws through the lookup table with its
+  profile's scattering and falloff (any source: Model, Curve, Raw Table), whatever Spot Light Lookup Table says: the
+  inner cone exactly, the
   penumbra from table differences times Simpson's mean of the angular profile. New asset **Spot Light Profile** (Create > Saesentsessis >
   Fuluma > Spot Light Profile, `SpotLightProfile`): a light profile plus an **Angular Profile** curve, the penumbra's
   brightness from the inner cone (0) to the outer cone (1), default `(1 - x)^2` (the penumbra of spot lights without a
-  profile); a plain Light Profile in the list draws with that default. Fast LODs of profiled lights take one table
+  profile); a plain Light Profile on a spot light draws with that default. Fast LODs of profiled lights take one table
   difference times a weighted mean of the angular profile. A profile's two-color gradient colors spot lights as it does
-  point lights (the colored table's two integrals at every read, same estimate per channel).
+  point lights (the colored table's two integrals at every read, same estimate per channel). Editing the angular
+  curve rebakes nothing (it only refits the profile's rows).
   Culling orders each region unprofiled, profiled, then profiled two-color, so unprofiled lights draw as before; shader
   keywords `_FULUMA_SPOT_PROFILE`, `_FULUMA_SPOT_PROFILE_2COLOR` (stripping group Spot Light Profile: profiled kept only
-  when a feature has a spot light profile, two-color only when one is set to a two-color gradient).
-  `LinkedFakeLight` gets a **Profile** index, passed to its spot or point light. The spot light data drawer has the
-  point lights' profile dropdown.
+  with the feature's Spot Light Profiles on, two-color only with Spot Light Profile Colors too).
 - `PackedSpotLightData` stores `1 - cos(outer half-angle)` as a half (rounded toward zero, within 0.016 degrees), which
-  frees the 16 bits the profile index uses.
+  frees the 16 bits the light's profile slot uses.
 - **One lookup table registry for every feature** (`LookupTableRegistry`, internal): tables are shared by kind, rows and
   column layout, across passes and render features (like the light stores), with one slice per scattering model or
   light profile some consumer asks for, counted per request: two features with the same Scattering settings bake one
@@ -247,55 +278,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   frame has the new slices; a light whose profile has no slice at all yet (a setting changed between cameras) is skipped
   for that frame. With the spot table on, spot lights draw only through it (no quadrature fallback, which players
   don't keep), and they always use sqrt columns (their shader reads no other layout).
-- **Spot lights' inner cone from the lookup table** (feature setting **Spot Light Lookup Table**,
-  `UseSpotLightLookupTable`, **default on**): Accurate spot lights integrate the part of each ray inside the inner cone
+- **Spot lights' inner cone from the lookup table** (fidelity feature **Spot Light Lookup Table**,
+  `UseSpotLightLookupTable`, **on by default**): Accurate spot lights integrate the part of each ray inside the inner cone
   from the shared table's Scattering slice (two fetches, shader keyword `_FULUMA_SPOT_INNER_TABLE`, fragment only,
   stripping group Spot Light Lookup Table) instead of their quadrature; the penumbra keeps its quadrature and Fast its
-  one sample. Cheaper (Mali-G52 -5% isotropic, -7.5% at g 0.8; Mali-G77 -2.5% / -5.3%) and more accurate facing the
+  one sample. Cheaper (Mali-G52 -4.3% isotropic, -7.9% at g 0.8; Mali-G77 -2.6% / -5.8%) and more accurate facing the
   lamp at high anisotropy (g 0.9: 3.9% -> 0.2% worst pixel).
 - Profiler marker `Fuluma.PointLights.LookupBake`; samplers "Fuluma Bake PointLight Chord Table" and "Fuluma Bake
   PointLight Chord Segments" (`FulumaProfiling.PointLookupTableName`, `PointLookupSegmentsName`).
 
 ### Changed
 
-- Point lights no longer have the closed form with Henyey-Greenstein phase samples (archived in the dev project): the
-  table replaces it, isotropic scattering included (OpenGL ES 3.2, 1024 isotropic point lights: +4% GPU cycles on a
-  Mali-G77, +2% on a Mali-G52, within 0.5% of the brute force). The point shader keeps an eighth of its variants (the
-  phase, Fast and lookup keywords are gone); the stripping schema's Point Light Shader loses its Scattering Phase and Point Light
-  Quality groups.
-- The lookup table settings moved from Point Lights to their own **Lookup Table** header and lost their "Point Light"
-  prefix (Rows, Baking, Accuracy, Release Delay, Strategy and the bake shaders: `LookupTableRows`, `LookupTableBaking`,
-  `LookupTableAccuracy`, `LookupTableReleaseDelay`, `LookupTableStrategy`, `LookupTableComputeShader`,
-  `LookupTableRasterShader`); they apply to every table the feature asks for. No migration: features saved before keep
-  the defaults.
-- The light-buffer state a camera's passes share is kept per render feature, so two Fuluma features on one renderer no
-  longer read each other's light buffer decisions.
-- A point light proxy LOD's **Quality** is unused for now: every LOD draws through the table (kept for a cheaper table
-  mode later). The point pass draws one material set per pool (no per-quality materials).
-- Point light softness (an inner and an outer radius) is dropped from the plans: a Curve profile gives it, a flat core
-  to the inner radius and then the fade (Light Profile manual page). The point record's reserved half is plain spare.
-- `PointLightData` gains `Profile`. A point light's GPU data is 16 B (color, intensity, the profile and 8 spare bytes);
-  through constant buffers (OpenGL ES 3) a visible point light takes three 16 B rows (was two).
-- **Lookup Table Accuracy** (`LookupTableAccuracy`, enum `PointLightLookupAccuracy`, feature-wide): every row of the lookup table spans its
-  own chord through the light, so a camera inside a light looking away from the lamp, or a surface inside a light, shows
-  no rings (columns by the angle seen from the lamp crowded the outer half of rays passing near the lamp into 2-3
-  columns: 90% off at 128 rows, 490% at 32). **Sqrt Chord Columns** (default: uniform in `sqrt(|u| / u_edge)`,
-  `u = s / H`; the cheapest, 0.5% off there) or **Accurate Chord Columns** (uniform in `asinh(4u)`, keyword
-  `_FULUMA_ACCURATE_CHORD_COLUMNS`, stripping group Point Light Lookup Accuracy: denser at the ray's closest point, so
-  rays passing very close to a Point lamp glare are 0.1% of the brightest ray off instead of 0.7%, for about a fifth
-  more point light shading). The bakes integrate in the column coordinate: one Burst job per layout
-  (`PointLightSqrtColumnsBakeJob`, `PointLightAsinhColumnsBakeJob`) holds only its mapping and node walk, the
-  integration and the integrand are shared (`PointLightChordBake`, `PointLightChordIntegrand`). The angle and log
-  layouts measured against them are archived. Raw tables must be authored for the feature's layout (Light Profile
-  manual page).
-- Shader keywords only one stage reads are declared for that stage (`multi_compile_local_fragment` / `_vertex`): depth
-  sources, near fade, light model and wide cones (spot, point: fragment; point falloff: vertex), the light buffer's
-  checkerboard and depth texture (fragment). On Direct3D and Metal, before stripping, the spot shader compiles 8712
-  programs instead of 17280 and the point shader 2304 instead of 8640. Vulkan and OpenGL ES 3 declare fragment-only
-  keywords for the vertex stage too (Unity 2022.3 and 6000.7): there only the point shader's fragment stage drops
-  (Unity falloff is vertex-only), 8640 to 6480 programs; the spot and light buffer shaders are unchanged. The GPU buffer
-  type keeps both stages (it selects the shader target). Requires `com.saesentsessis.unity-shaderworks` **0.2.1**,
-  whose stripping preview (Project Settings > Fuluma) counts each shader stage on its own.
+- Shader keywords only one stage reads are declared for that stage (`multi_compile_local_fragment`): depth sources,
+  the spot light model, wide cones, the spot inner table, the point lights' chord columns, the light buffer's
+  checkerboard and depth texture. On Direct3D and Metal the vertex stage then compiles once for all of their values;
+  Vulkan and OpenGL ES 3 declare fragment-only keywords for the vertex stage too (Unity 2022.3 and 6000.7), so nothing
+  drops there. The GPU buffer type keeps both stages (it selects the shader target). Requires
+  `com.saesentsessis.unity-shaderworks` **0.2.1**, whose stripping preview (Project Settings > Fuluma) counts each
+  shader stage on its own.
 - The CPU bake reads a raw table straight from its pixel data in a Burst job: one, two or four channels in 32 or 16-bit
   float or 8 or 16-bit normalized formats; other formats (or an unreadable texture) bake the profile's model, with one
   warning.

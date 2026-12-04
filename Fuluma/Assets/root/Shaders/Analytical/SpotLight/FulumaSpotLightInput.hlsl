@@ -65,8 +65,9 @@ CBUFFER_END
 TEXTURE2D_ARRAY(_FulumaSpotChordTable);
 SAMPLER(sampler_FulumaSpotChordTable);
 
-// _FULUMA_SPOT_PROFILE: profile index to chord table slice (R16_SFloat, -1: no slice yet, the light is skipped for the
-// frame; FulumaSpotLightRenderPass.UpdateRemap), read with a load in the vertex stage.
+// _FULUMA_SPOT_PROFILE: profile slot to chord table slice (R16_SFloat, -1: no slice yet, the light is skipped for the
+// frame; FulumaSpotLightRenderPass.UpdateRemap), read with a load in the vertex stage. Laid out in rows of 256 slots
+// (FULUMA_PROFILE_REMAP_WIDTH): slot s at (s & 255, s >> 8), so every one of the store's 65535 slots stays addressable.
 Texture2D<float> _FulumaSpotProfileSlices;
 
 // _FULUMA_SPOT_PROFILE: rows per chord table slice (a slice belongs to one profile; FulumaSpotLightRenderPass
@@ -93,7 +94,7 @@ SAMPLER(sampler_FulumaSpotAngularTable);
 // The table slice of a profiled light's profile, or -1 while it has none (first used after this frame's settle).
 float FulumaSpotSliceOfProfile(uint profile)
 {
-    return profile < (uint)_FulumaSpotProfileParams.x ? round(_FulumaSpotProfileSlices.Load(int3(profile, 0, 0))) : -1.0;
+    return profile < (uint)_FulumaSpotProfileParams.x ? round(_FulumaSpotProfileSlices.Load(FulumaProfileRemapTexel(profile))) : -1.0;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -107,7 +108,7 @@ struct FulumaSpotLight
     float cosOuter;
     float angleScale;   // 1 / (cosInner - cosOuter)
     float3 radiance;    // linear color * intensity * alpha * material intensity
-    uint profile;       // index into the feature's Spot Light Profiles (0: unprofiled)
+    uint profile;       // the light's profile slot in its store (0: unprofiled)
     float slice;        // _FULUMA_SPOT_PROFILE: the profile's data row (fragment stage; 0 elsewhere): its chord table slice,
                         // or for _FULUMA_SPOT_PROFILE_2COLOR _FulumaSpotProfileParams.z plus its colored table slice
     float3 gradientRadiance; // _FULUMA_SPOT_PROFILE_2COLOR: (edge - core) times the radiance (radiance is core times it)

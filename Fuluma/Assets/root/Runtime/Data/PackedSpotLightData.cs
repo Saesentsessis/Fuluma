@@ -39,8 +39,8 @@ namespace Saesentsessis.Fuluma.Data
 		public half OneMinusCosOuter; //  2 B
 
 		/// <summary>
-		/// The light's profile: an index into the render feature's Spot Light Profiles, 0 for its Scattering settings
-		/// (<see cref="SpotLightData.Profile"/>).
+		/// The light's profile: its slot in the store's profile table (<c>LightStore.SetProfile</c>), 0 for none (the
+		/// Scattering settings).
 		/// </summary>
 		public ushort Profile;      //  2 B
 

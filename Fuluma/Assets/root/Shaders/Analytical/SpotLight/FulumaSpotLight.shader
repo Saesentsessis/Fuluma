@@ -100,7 +100,7 @@ Shader "Hidden/Fuluma/Analytical/SpotLight"
             // lookup table (two fetches) instead of its quadrature.
             #pragma multi_compile_local_fragment _ _FULUMA_SPOT_INNER_TABLE
 
-            // Profiled lights (SpotLightData.Profile naming one of the feature's Spot Light Profiles): the whole ray from the
+            // Profiled lights (a light whose store profile slot, LightStore.SetProfile, names a profile): the whole ray from the
             // chord table slice of the profile, the penumbra shaped by its angular profile; 2COLOR: a profile with a two-color
             // gradient (a second table, paired integrals). The vertex stage reads the slice (and the colors).
             #pragma multi_compile_local _ _FULUMA_SPOT_PROFILE _FULUMA_SPOT_PROFILE_2COLOR
@@ -161,7 +161,7 @@ Shader "Hidden/Fuluma/Analytical/SpotLight"
             // lookup table (two fetches) instead of its quadrature.
             #pragma multi_compile_local_fragment _ _FULUMA_SPOT_INNER_TABLE
 
-            // Profiled lights (SpotLightData.Profile naming one of the feature's Spot Light Profiles): the whole ray from the
+            // Profiled lights (a light whose store profile slot, LightStore.SetProfile, names a profile): the whole ray from the
             // chord table slice of the profile, the penumbra shaped by its angular profile; 2COLOR: a profile with a two-color
             // gradient (a second table, paired integrals). The vertex stage reads the slice (and the colors).
             #pragma multi_compile_local _ _FULUMA_SPOT_PROFILE _FULUMA_SPOT_PROFILE_2COLOR

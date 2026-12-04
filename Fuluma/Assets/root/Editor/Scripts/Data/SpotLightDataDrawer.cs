@@ -1,3 +1,4 @@
+using System;
 using Saesentsessis.Fuluma.Data;
 using Unity.Mathematics;
 using UnityEditor;
@@ -15,7 +16,7 @@ namespace Saesentsessis.Fuluma.Editor.Data
 	/// <summary>
 	/// Draws <see cref="SpotLightData"/>: color with a line explaining what its alpha does, intensity, range, both cone
 	/// angles as one min/max slider (inner = min, outer = max) with a number field at each end, limited to the
-	/// largest outer angle the shader supports, then the light profile from the render feature's Spot Light Profiles
+	/// largest outer angle the shader supports. The light's profile is the component's own field
 	/// (<see cref="LightProfileField"/>).
 	/// </summary>
 	/// <remarks>
@@ -34,9 +35,9 @@ namespace Saesentsessis.Fuluma.Editor.Data
 		private const float AngleFieldGap = 4f;
 
 		/// <summary>
-		/// Rows: header, color, alpha note, intensity, range, cone angles, then the profile's.
+		/// Rows: header, color, alpha note, intensity, range, cone angles.
 		/// </summary>
-		private const int RowCount = 6 + LightProfileField.RowCount;
+		private const int RowCount = 6;
 
 		private static readonly GUIContent AnglesLabel = new("Cone Angles",
 			"Full cone angles in degrees. Left: inner angle, where the angular falloff starts (full brightness inside it). "
@@ -117,7 +118,6 @@ namespace Saesentsessis.Fuluma.Editor.Data
 		}
 
 		private readonly GUIContent _alphaNote = new();
-		private readonly LightProfileField _profile = new("Spot Light Profiles", feature => feature.SpotLightProfiles);
 
 		private byte _noteAlpha;
 		private float _noteIntensity = float.NaN;
@@ -151,8 +151,6 @@ namespace Saesentsessis.Fuluma.Editor.Data
 					property.FindPropertyRelative(nameof(SpotLightData.InnerAngleDegrees)),
 					property.FindPropertyRelative(nameof(SpotLightData.OuterAngleDegrees)));
 
-				row.y += step;
-				_profile.Draw(row, step, property, property.FindPropertyRelative(nameof(SpotLightData.Profile)));
 			}
 		}
 
@@ -183,7 +181,8 @@ namespace Saesentsessis.Fuluma.Editor.Data
 				_noteIntensity = value;
 
 				var multiplier = alpha / 255f;
-				_alphaNote.text = $"Alpha multiplies the intensity: {value:0.###} × {multiplier:0.###} = {value * multiplier:0.###}";
+				_alphaNote.text = FormattableString.Invariant(
+					$"Alpha multiplies the intensity: {value:0.###} × {multiplier:0.###} = {value * multiplier:0.###}");
 				_alphaNote.tooltip = "The color's alpha is an extra 0..1 brightness multiplier (stored in 8 bits with the color), "
 				                     + "e.g. for fading a light without touching its intensity.";
 			}

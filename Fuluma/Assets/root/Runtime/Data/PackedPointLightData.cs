@@ -32,7 +32,7 @@ namespace Saesentsessis.Fuluma.Data
 		public half Intensity;      //  2 B
 
 		/// <summary>
-		/// The light's profile: its slice of the chord lookup table array (<see cref="PointLightData.Profile"/>). Next to
+		/// The light's profile: its slot in the store's profile table (<c>LightStore.SetProfile</c>), 0 for none. Next to
 		/// <see cref="Intensity"/>, so the last 8 B stay free in one piece.
 		/// </summary>
 		public ushort Profile;      //  2 B

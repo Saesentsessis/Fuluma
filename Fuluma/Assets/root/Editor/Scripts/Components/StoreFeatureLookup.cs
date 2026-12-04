@@ -141,6 +141,16 @@ namespace Saesentsessis.Fuluma.Editor.Components
 
 				if (fuluma.UseClipBoxes == false)
 					AddOnce(result.NoClipBoxRenderers, renderer.name);
+
+				if (fuluma.UseSpotLightProfiles == false)
+					AddOnce(result.NoSpotProfileRenderers, renderer.name);
+				else if (fuluma.UseSpotLightProfileColors == false)
+					AddOnce(result.NoSpotProfileColorRenderers, renderer.name);
+
+				if (fuluma.UsePointLightProfiles == false)
+					AddOnce(result.NoPointProfileRenderers, renderer.name);
+				else if (fuluma.UsePointLightProfileColors == false)
+					AddOnce(result.NoPointProfileColorRenderers, renderer.name);
 			}
 
 			return draws;

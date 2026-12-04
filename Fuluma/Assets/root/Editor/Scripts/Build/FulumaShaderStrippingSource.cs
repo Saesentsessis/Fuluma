@@ -55,8 +55,8 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			pattern = schema.WithValues(pattern, FulumaShaderKeywords.SpotLightQuality, Qualities(feature));
 			pattern = schema.WithValue(pattern, FulumaShaderKeywords.SpotLightLookupTable, feature.UseSpotLightLookupTable ? 1 : 0);
 
-			// The profiled variants only when one of the feature's spot light profiles is set, the two-color ones only when one
-			// is set to a two-color gradient (a profile set or colored only at runtime needs Custom stripping).
+			// The profiled variants only with the feature's Spot Light Profiles, the two-color ones only with its Spot Light
+			// Profile Colors too (the bits off draw such lights unprofiled or monochrome, never with a stripped variant).
 			pattern = schema.WithValues(pattern, FulumaShaderKeywords.SpotLightProfile, SpotProfileValues(feature));
 
 			return pattern;
@@ -64,66 +64,133 @@ namespace Saesentsessis.Fuluma.Editor.Build
 
 		/// <summary>
 		/// The point light variants <paramref name="feature"/> can draw with on <paramref name="context"/>'s platform (every
-		/// platform when it has none).
+		/// platform when it has none), as one pattern: with both paths (<see cref="PointLightPatterns"/>) their union group by
+		/// group, which also keeps combinations neither path draws with (Automatic stripping keeps the paths apart).
 		/// </summary>
 		internal static VariantBits PointLightPattern(FulumaRenderFeature feature, StrippingContext context)
 		{
+			var pattern = VariantBits.Empty;
+			if (UsesPointLightTable(feature))
+				pattern |= PointLightTablePattern(feature, context);
+
+			if (feature.UsePointLightLookupTable == false)
+				pattern |= PointLightClosedFormPattern(feature, context);
+
+			return pattern;
+		}
+
+		/// <summary>
+		/// The point light variants <paramref name="feature"/> can draw with, one pattern per path: the table's (lights drawn
+		/// through it: every one with <see cref="FulumaRenderFeature.UsePointLightLookupTable"/>, else the profiled ones,
+		/// kept with <see cref="FulumaRenderFeature.UsePointLightProfiles"/>) and the closed form's (unprofiled lights with the table off). Each
+		/// keeps only its own path's keywords, so no variant mixes them.
+		/// </summary>
+		internal static void PointLightPatterns(FulumaRenderFeature feature, StrippingContext context, List<VariantBits> patterns)
+		{
+			if (UsesPointLightTable(feature))
+				AddOnce(patterns, PointLightTablePattern(feature, context));
+
+			if (feature.UsePointLightLookupTable == false)
+				AddOnce(patterns, PointLightClosedFormPattern(feature, context));
+		}
+
+		/// <summary>
+		/// The point light variants drawn through the chord table: the table holds the phase and the window (no phase or
+		/// quality keyword); the colored variants when a profile has a two-color gradient, the feature's column layout.
+		/// </summary>
+		internal static VariantBits PointLightTablePattern(FulumaRenderFeature feature, StrippingContext context)
+		{
 			var schema = FulumaShaderKeywords.PointLight;
-			var pattern = schema.AllValues;
+			var pattern = PointLightCommonPattern(feature, context);
 
-			pattern = schema.WithValues(pattern, FulumaShaderKeywords.DepthSource, DepthSources(feature));
-			if (feature.UseClipBoxes == false)
-				pattern = schema.WithValue(pattern, FulumaShaderKeywords.ClipClass, 0);
-
-			// The chord table holds the phase and the window; the falloff and lamp keywords pick the scale and the padding.
-			pattern = schema.WithValues(pattern, FulumaShaderKeywords.GpuBufferType,
-				KeywordValues(ReachableVariants(feature, context)));
-
-			// The colored variants only when one of the feature's profiles is set to a two-color gradient (a profile colored
-			// only at runtime needs Custom stripping).
+			// The colored variants only with the feature's Point Light Profiles and Point Light Profile Colors (off, a two-color
+			// profile draws monochrome).
 			if (UsesTwoColorGradient(feature) == false)
 				pattern = schema.WithValue(pattern, FulumaShaderKeywords.PointLightProfileColor, 0);
 
 			// One column layout per feature (a runtime change of the setting needs Custom stripping).
 			pattern = schema.WithValue(pattern, FulumaShaderKeywords.PointLightLookupAccuracy,
 				(int)feature.LookupTableAccuracy);
-
+			pattern = schema.WithValue(pattern, FulumaShaderKeywords.PointLightLookupTable, FulumaShaderKeywords.PointTableLookup);
+			pattern = schema.WithValue(pattern, FulumaShaderKeywords.ScatteringPhase, 0);
+			pattern = schema.WithValue(pattern, FulumaShaderKeywords.PointLightQuality, FulumaShaderKeywords.QualityAccurate);
 			return pattern;
 		}
 
 		/// <summary>
-		/// The <see cref="FulumaShaderKeywords.SpotLightProfile"/> values <paramref name="feature"/> can draw with: unprofiled
-		/// always, profiled when some spot light profile is set, two-color when one is set to a two-color gradient.
+		/// The point light variants of the closed form (unprofiled lights with the table off): monochrome, without the
+		/// table's column keyword, with the feature's phase and the qualities its LODs use (<see cref="PointQualities"/>).
 		/// </summary>
-		internal static ulong SpotProfileValues(FulumaRenderFeature feature)
+		internal static VariantBits PointLightClosedFormPattern(FulumaRenderFeature feature, StrippingContext context)
 		{
-			var values = 1UL << FulumaShaderKeywords.SpotProfileNone;
-			foreach (var profile in feature.SpotLightProfiles)
-			{
-				if (profile == null)
-					continue;
+			var schema = FulumaShaderKeywords.PointLight;
+			var pattern = PointLightCommonPattern(feature, context);
+			pattern = schema.WithValue(pattern, FulumaShaderKeywords.PointLightProfileColor, 0);
+			pattern = schema.WithValue(pattern, FulumaShaderKeywords.PointLightLookupAccuracy,
+				(int)PointLightLookupAccuracy.SqrtChordColumns);
+			pattern = schema.WithValue(pattern, FulumaShaderKeywords.PointLightLookupTable, FulumaShaderKeywords.PointClosedForm);
+			pattern = schema.WithValue(pattern, FulumaShaderKeywords.ScatteringPhase,
+				feature.ScatteringPhase == ScatteringPhase.HenyeyGreenstein ? 1 : 0);
+			pattern = schema.WithValues(pattern, FulumaShaderKeywords.PointLightQuality, PointQualities(feature));
+			return pattern;
+		}
 
-				values |= profile.ColorMode == LightProfileColorMode.TwoColorGradient
-					? 1UL << FulumaShaderKeywords.SpotProfileTwoColor
-					: 1UL << FulumaShaderKeywords.SpotProfileMonochrome;
+		/// <summary>
+		/// Whether some point light of <paramref name="feature"/> may draw through the table: every one with
+		/// <see cref="FulumaRenderFeature.UsePointLightLookupTable"/>, else the profiled ones with
+		/// <see cref="FulumaRenderFeature.UsePointLightProfiles"/>.
+		/// </summary>
+		internal static bool UsesPointLightTable(FulumaRenderFeature feature)
+			=> feature.UsePointLightLookupTable || feature.UsePointLightProfiles;
+
+		/// <summary>
+		/// The <see cref="FulumaShaderKeywords.PointLightQuality"/> values <paramref name="feature"/>'s closed form can draw
+		/// with: Accurate always (the built-in point LODs, which an invalid descriptor falls back to, are all Accurate), and
+		/// Fast with Henyey-Greenstein scattering when one of the point LODs it draws uses it (isotropic point lights draw
+		/// every LOD with the Accurate variant: Fast would be the same code).
+		/// </summary>
+		internal static ulong PointQualities(FulumaRenderFeature feature)
+		{
+			var descriptor = feature.PointLightDescriptor;
+			if (descriptor == null || descriptor.LodCount == 0 || feature.ScatteringPhase != ScatteringPhase.HenyeyGreenstein)
+				return 1UL << FulumaShaderKeywords.QualityAccurate;
+
+			var lods = descriptor.Lods;
+			var count = feature.UsePointLightLods ? System.Math.Min(lods.Length, PointLightProxyArrayDescriptor.MaxLodCount) : 1;
+			var values = 1UL << FulumaShaderKeywords.QualityAccurate;
+			for (var i = 0; i < count; i++)
+			{
+				if (lods[i] != null && lods[i].Quality == LightQuality.Fast)
+					values |= 1UL << FulumaShaderKeywords.QualityFast;
 			}
 
 			return values;
 		}
 
 		/// <summary>
-		/// Whether one of <paramref name="feature"/>'s point light profiles is set to a two-color gradient.
+		/// The <see cref="FulumaShaderKeywords.SpotLightProfile"/> values <paramref name="feature"/> can draw with: unprofiled
+		/// always, profiled with <see cref="FulumaRenderFeature.UseSpotLightProfiles"/>, two-color with
+		/// <see cref="FulumaRenderFeature.UseSpotLightProfileColors"/> too.
+		/// </summary>
+		internal static ulong SpotProfileValues(FulumaRenderFeature feature)
+		{
+			var values = 1UL << FulumaShaderKeywords.SpotProfileNone;
+			if (feature.UseSpotLightProfiles == false)
+				return values;
+
+			values |= 1UL << FulumaShaderKeywords.SpotProfileMonochrome;
+			if (feature.UseSpotLightProfileColors)
+				values |= 1UL << FulumaShaderKeywords.SpotProfileTwoColor;
+
+			return values;
+		}
+
+		/// <summary>
+		/// Whether <paramref name="feature"/>'s point lights may draw a two-color gradient: with
+		/// <see cref="FulumaRenderFeature.UsePointLightProfiles"/> and <see cref="FulumaRenderFeature.UsePointLightProfileColors"/>.
 		/// </summary>
 		internal static bool UsesTwoColorGradient(FulumaRenderFeature feature)
-		{
-			foreach (var profile in feature.PointLightProfiles)
-			{
-				if (profile != null && profile.ColorMode == LightProfileColorMode.TwoColorGradient)
-					return true;
-			}
-
-			return false;
-		}
+			=> feature.UsePointLightProfiles && feature.UsePointLightProfileColors;
 
 		/// <summary>
 		/// The <see cref="FulumaShaderKeywords.SpotLightQuality"/> values <paramref name="feature"/> can draw with: Accurate
@@ -258,6 +325,28 @@ namespace Saesentsessis.Fuluma.Editor.Build
 		}
 
 		/// <summary>
+		/// What every point light path keeps alike: the depth sources, the clip classes and the GPU buffer types; the table
+		/// and the closed form both read the falloff and the lamp from material values.
+		/// </summary>
+		private static VariantBits PointLightCommonPattern(FulumaRenderFeature feature, StrippingContext context)
+		{
+			var schema = FulumaShaderKeywords.PointLight;
+			var pattern = schema.AllValues;
+
+			pattern = schema.WithValues(pattern, FulumaShaderKeywords.DepthSource, DepthSources(feature));
+			if (feature.UseClipBoxes == false)
+				pattern = schema.WithValue(pattern, FulumaShaderKeywords.ClipClass, 0);
+
+			return schema.WithValues(pattern, FulumaShaderKeywords.GpuBufferType, KeywordValues(ReachableVariants(feature, context)));
+		}
+
+		private static void AddOnce(List<VariantBits> patterns, VariantBits pattern)
+		{
+			if (patterns.Contains(pattern) == false)
+				patterns.Add(pattern);
+		}
+
+		/// <summary>
 		/// Without scene depth: none. With it: the depth texture and the downsampled depth, plus both input attachment
 		/// variants where Unity supports them (6000.6+; whether a device does is only known at runtime, and the MSAA one
 		/// depends on the camera's target, which builds can't see).
@@ -305,11 +394,12 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			CollectFeatures(context, features);
 			foreach (var used in features)
 			{
-				var pattern = spotLight ? SpotLightPattern(used.Feature, context)
-					: pointLight ? PointLightPattern(used.Feature, context)
-					: LightBufferPattern(used.Feature);
-				if (patterns.Contains(pattern) == false)
-					patterns.Add(pattern);
+				// Point lights: one pattern per path the feature draws with, so no variant mixes the table's keywords with
+				// the closed form's.
+				if (pointLight)
+					PointLightPatterns(used.Feature, context, patterns);
+				else
+					AddOnce(patterns, spotLight ? SpotLightPattern(used.Feature, context) : LightBufferPattern(used.Feature));
 
 				if (sourceNames.Contains(used.Name) == false)
 					sourceNames.Add(used.Name);

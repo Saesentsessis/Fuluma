@@ -83,18 +83,17 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				scene.UseSpotLightProfiles(profiles);
 
 				var data = RenderScene.DefaultTestLight();
-				data.Profile = profile;
 				var rotation = Quaternion.LookRotation(LightDirection);
 				var at = position ?? LightPosition;
 				if (keepBox)
 				{
 					var box = scene.AddClipBox(Matrix4x4.Translate(at), new ClipBoxData { Size = Vector3.one * (2.5f * data.Range) });
 					scene.UseClipBoxes(true, FulumaSpotLightRenderPass.MinClipBoxPieces);
-					scene.AddLight(at, rotation, data, ClipBoxReference.Keep(box));
+					scene.AddLight(at, rotation, data, profile, ClipBoxReference.Keep(box));
 				}
 				else
 				{
-					scene.AddLight(at, rotation, data);
+					scene.AddLight(at, rotation, data, profile);
 				}
 
 				extraLights?.Invoke(scene);
@@ -254,7 +253,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				var rendered = Render(new LightProfile[] { profile }, 1, out var rays, afterLitRender: pass =>
 				{
 					Assert.IsTrue(pass.ProfilesDrawing);
-					Assert.GreaterOrEqual(pass.ColoredSliceOfProfile(1), 0, "The profile has a gradient slice.");
+					Assert.GreaterOrEqual(pass.ColoredSliceOfProfile(profile), 0, "The profile has a gradient slice.");
 					var material = pass.StaticMaterial(LightQuality.Accurate, ClipClasses.NoBoxes, LightClasses.ProfiledTwoColor);
 					Assert.IsNotNull(material, "No two-color material drew.");
 					Assert.IsTrue(material.IsKeywordEnabled("_FULUMA_SPOT_PROFILE_2COLOR"));
@@ -334,9 +333,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 			void AddOthers(RenderScene scene)
 			{
-				var data = RenderScene.DefaultTestLight();
-				data.Profile = 2;
-				scene.AddLight(second, Quaternion.LookRotation(LightDirection), data);
+				scene.AddLight(second, Quaternion.LookRotation(LightDirection), RenderScene.DefaultTestLight(), 2);
 				scene.AddLight(third, Quaternion.LookRotation(LightDirection), RenderScene.DefaultTestLight());
 			}
 

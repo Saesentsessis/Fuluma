@@ -87,8 +87,27 @@ Fuluma (`FulumaShaderStrippingTests`): each schema equals its shader's local key
 to a shader but not the schema), per-pass counts (4320 / 14 variants, one per pass with one value per group), and the
 patterns a feature keeps. `GpuBufferStrippingTests`: the reachable variants per API and setting (the design's table),
 this machine's pick against the table, the source's pattern per platform (Direct3D 11 / 12 and their union, OpenGL ES,
-WebGL), the feature walk, and the Custom-mode build check (`FulumaBufferTypeBuildCheck`: warnings per API, per-API
+WebGL), the feature walk, and the Custom-mode build check (`FulumaStrippingBuildCheck`: warnings per API, per-API
 overrides, nothing in Automatic).
+
+## The build check covers every group (user, 2026-12-04)
+
+`FulumaStrippingBuildCheck` (was `FulumaBufferTypeBuildCheck`) warns before a player build about anything the settings
+strip that a feature of the build draws with. A feature's needs are its Automatic pattern (`SpotLightPattern`,
+`PointLightPattern`, `LightBufferPattern` of `FulumaShaderStrippingSource`), so the check costs no second description
+of the settings:
+
+- **Custom mode**, per compiler platform (the selection can differ per platform override): every group but the GPU
+  buffer type (still checked per graphics API with `GpuBufferTypes.Reachable`), warning per feature, shader and group
+  with the stripped values' names. A selection that keeps no value of some group strips the whole shader: one warning
+  per shader instead of one per group.
+- **Excluded combinations**, in both modes: an exclusion warns when every group it constrains holds a value the feature
+  draws with (in Custom mode: and the selection keeps), naming the combination.
+
+Why: a stripped value isn't detectable at runtime. Unity draws with the closest variant left, which can be another
+path reading unbound data (a feature with Spot Light Lookup Table off and every quadrature variant stripped draws the
+table variant with no table: wrong glow), or the error shader with strict variant matching. Tests:
+`GpuBufferStrippingTests.BuildCheck_*`.
 
 ## What a variant costs in a player (measured 2026-12-04)
 

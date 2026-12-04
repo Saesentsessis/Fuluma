@@ -76,7 +76,8 @@ namespace Saesentsessis.Fuluma.Core
 		}
 
 		/// <summary>
-		/// Replaces the color, intensity, range and angles of a spot light in either pool.
+		/// Replaces the color, intensity, range and angles of a spot light in either pool (its profile stays: see
+		/// <see cref="SetProfile"/>).
 		/// </summary>
 		/// <returns>False if the handle is dead.</returns>
 		public bool SetSpotLight(in LightHandle handle, in SpotLightData light)
@@ -168,6 +169,7 @@ namespace Saesentsessis.Fuluma.Core
 			_staticSpotLights.Clear();
 			_dynamicSpotLights.Clear();
 			ClearTransforms(_dynamicSpotLightTransforms);
+			NoteProfileUsersRemoved();
 		}
 
 		/// <summary>
@@ -193,6 +195,7 @@ namespace Saesentsessis.Fuluma.Core
 		{
 			CompleteSpotLightJobs(handle.Mode);
 			PoolOf(handle.Mode).Remove(handle.Slot, out var removedDense);
+			NoteProfileUsersRemoved();
 
 			if (handle.Mode == LightTransformMode.Dynamic)
 				_dynamicSpotLightTransforms.RemoveAtSwapBack(removedDense);

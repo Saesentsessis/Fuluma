@@ -1,0 +1,21 @@
+   range  falloff    lamp   iso now   iso new  HG 0.8 now 5  HG 0.8 new 4  non-finite
+    0.01    range  padded    0.0221    0.0221         29.69          3.34           0
+    0.01    range   point    0.0732    0.0733         24.29          1.24           0
+    0.01    Unity  padded    0.0201    0.0201         28.62          2.38           0
+    0.01    Unity   point    0.0732    0.0732         24.30          1.54           0
+     0.3    range  padded    0.0219    0.0219         29.70          3.34           0
+     0.3    range   point    0.0746    0.0746         24.34          1.35           0
+     0.3    Unity  padded    0.0200    0.0200         28.62          2.38           0
+     0.3    Unity   point    0.0746    0.0746         24.35          1.54           0
+      30    range  padded    0.0221    0.0220         29.68          3.35           0
+      30    range   point    0.0831    0.0831         24.48          1.36           0
+      30    Unity  padded    0.0200    0.0200         28.61          2.38           0
+      30    Unity   point    0.0831    0.0831         24.49          1.54           0
+    1000    range  padded    0.0220    0.0219         29.69          3.35           0
+    1000    range   point    0.0582    0.0582         24.52          1.37           0
+    1000    Unity  padded    0.0202    0.0202         28.62          2.38           0
+    1000    Unity   point    0.0582    0.0582         24.53          1.54           0
+   10000    range  padded    0.0220    0.0220         29.69          3.35           0
+   10000    range   point    0.0620    0.0620         24.41          1.27           0
+   10000    Unity  padded    0.0203    0.0203         28.61          2.38           0
+   10000    Unity   point    0.0620    0.0620         24.42          1.54           0

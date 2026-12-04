@@ -1,4 +1,6 @@
 using Saesentsessis.Fuluma.Data;
+using Saesentsessis.Fuluma.Rendering.Lookup;
+using Saesentsessis.Fuluma.Utils;
 using Saesentsessis.Rendering.Buffers;
 using Unity.Collections;
 using Unity.Jobs;
@@ -6,7 +8,8 @@ using Unity.Mathematics;
 
 namespace Saesentsessis.Fuluma.Core
 {
-	// What the GPU mirror and the culler read: the pools' arrays and dirty ranges, the boxes and the references.
+	// What the GPU mirror, the culler and the light passes read: the pools' arrays and dirty ranges, the boxes and the
+	// references, the profile table.
 	public partial class LightStore
 	{
 		/// <summary>
@@ -25,6 +28,42 @@ namespace Saesentsessis.Fuluma.Core
 		internal int PendingClipBoxRemovals => _allocated ? _removedClipBoxes.Length : 0;
 
 		/// <summary>
+		/// One past the largest profile slot any spot light uses (0 without spot lights; 1 when none is profiled).
+		/// </summary>
+		internal int SpotLightProfileRange => _allocated
+			? math.max(_staticSpotLights.ProfileUsers.Length, _dynamicSpotLights.ProfileUsers.Length)
+			: 0;
+
+		/// <summary>
+		/// One past the largest profile slot any point light uses (0 without point lights; 1 when none is profiled).
+		/// </summary>
+		internal int PointLightProfileRange => _allocated
+			? math.max(_staticPointLights.ProfileUsers.Length, _dynamicPointLights.ProfileUsers.Length)
+			: 0;
+
+		/// <summary>
+		/// Whether some spot light has a profile.
+		/// </summary>
+		internal bool HasSpotLightProfiles => SpotLightProfileRange > 1;
+
+		/// <summary>
+		/// Whether some point light has a profile.
+		/// </summary>
+		internal bool HasPointLightProfiles => PointLightProfileRange > 1;
+
+		/// <summary>
+		/// One past the largest allocated profile slot (1 without any): every slot a light's data may name until the next
+		/// upload.
+		/// </summary>
+		internal int ProfileSlotRange => _allocated ? _profileSlotRange : 1;
+
+		/// <summary>
+		/// Changes whenever a profile slot is taken or freed, or the object a slot holds changes (an undone destroy brought
+		/// its identity back, <see cref="ReplaceProfile"/>), and when the store is allocated or released.
+		/// </summary>
+		internal int ProfileTableVersion => _profileTableVersion;
+
+		/// <summary>
 		/// <see cref="PointLightProfileUsageKey"/> for spot lights.
 		/// </summary>
 		internal long SpotLightProfileUsageKey => _allocated
@@ -32,14 +71,7 @@ namespace Saesentsessis.Fuluma.Core
 			: (long)_epoch << 32;
 
 		/// <summary>
-		/// One past the largest profile index any spot light uses (0 without spot lights).
-		/// </summary>
-		internal int SpotLightProfileRange => _allocated
-			? Unity.Mathematics.math.max(_staticSpotLights.ProfileUsers.Length, _dynamicSpotLights.ProfileUsers.Length)
-			: 0;
-
-		/// <summary>
-		/// Changes whenever the set of profiles point lights use changes (a profile gains its first light or loses its
+		/// Changes whenever the set of profile slots point lights use changes (a slot gains its first light or loses its
 		/// last one, in either pool) or the store is reallocated or released.
 		/// </summary>
 		internal long PointLightProfileUsageKey => _allocated
@@ -47,11 +79,47 @@ namespace Saesentsessis.Fuluma.Core
 			: (long)_epoch << 32;
 
 		/// <summary>
-		/// One past the largest profile index any point light uses (0 without point lights).
+		/// The profile of slot <paramref name="slot"/>: null for 0, a free slot or a destroyed profile.
 		/// </summary>
-		internal int PointLightProfileRange => _allocated
-			? Unity.Mathematics.math.max(_staticPointLights.ProfileUsers.Length, _dynamicPointLights.ProfileUsers.Length)
-			: 0;
+		internal LightProfile ProfileOfSlot(int slot)
+		{
+			if (slot <= 0 || slot >= _profiles.Length)
+				return null;
+
+			var profile = _profiles[slot];
+			return profile != null ? profile : null;
+		}
+
+		/// <summary>
+		/// The slot <paramref name="profile"/> holds in the table, or 0 when it holds none (tests).
+		/// </summary>
+		internal int ProfileSlotOf(LightProfile profile)
+		{
+			var id = UnityObjectId.Of(profile);
+			return _allocated && id.IsNone == false && _profileSlotsById.TryGetValue(id, out var slot) ? slot : 0;
+		}
+
+		/// <summary>
+		/// Spot lights (both pools) of profile slot <paramref name="slot"/>.
+		/// </summary>
+		internal int SpotLightProfileUsers(int slot)
+			=> _allocated ? _staticSpotLights.UsersOf(slot) + _dynamicSpotLights.UsersOf(slot) : 0;
+
+		/// <summary>
+		/// Point lights (both pools) of profile slot <paramref name="slot"/>.
+		/// </summary>
+		internal int PointLightProfileUsers(int slot)
+			=> _allocated ? _staticPointLights.UsersOf(slot) + _dynamicPointLights.UsersOf(slot) : 0;
+
+		/// <summary>
+		/// Whether some spot light (static or dynamic) uses profile slot <paramref name="slot"/>.
+		/// </summary>
+		internal bool IsSpotLightProfileUsed(int slot) => SpotLightProfileUsers(slot) > 0;
+
+		/// <summary>
+		/// Whether some point light (static or dynamic) uses profile slot <paramref name="slot"/>.
+		/// </summary>
+		internal bool IsPointLightProfileUsed(int slot) => PointLightProfileUsers(slot) > 0;
 
 		/// <summary>
 		/// Packed boxes by box index (holes included). Complete <see cref="CompleteClipBoxJobs"/> first.
@@ -129,18 +197,6 @@ namespace Saesentsessis.Fuluma.Core
 		/// </summary>
 		internal NativeArray<PackedPointLightData> GetPointLights(LightTransformMode mode)
 			=> _allocated ? PointPoolOf(mode).Lights.AsArray() : default;
-
-		/// <summary>
-		/// Whether some spot light (static or dynamic) uses profile <paramref name="profile"/>.
-		/// </summary>
-		internal bool IsSpotLightProfileUsed(int profile)
-			=> _allocated && (_staticSpotLights.UsersOf(profile) > 0 || _dynamicSpotLights.UsersOf(profile) > 0);
-
-		/// <summary>
-		/// Whether some point light (static or dynamic) uses profile <paramref name="profile"/>.
-		/// </summary>
-		internal bool IsPointLightProfileUsed(int profile)
-			=> _allocated && (_staticPointLights.UsersOf(profile) > 0 || _dynamicPointLights.UsersOf(profile) > 0);
 
 		/// <summary>
 		/// <see cref="ConsumeSpotLightDirtyRanges"/> for a point pool.

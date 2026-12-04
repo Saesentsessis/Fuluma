@@ -554,12 +554,13 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 		/// <summary>
 		/// The shared chord table (<see cref="LookupTableRegistry"/>), held for the feature's Lookup Table settings while
-		/// unprofiled Accurate lights read the inner cone's segment from it (<see cref="SetInnerTable"/>) or the feature has
-		/// spot light profiles (<see cref="SetLightProfiles"/>); null otherwise. With the inner cone table on, this pass asks
+		/// unprofiled Accurate lights read the inner cone's segment from it (<see cref="SetInnerTable"/>) or profiled spot
+		/// lights draw (<see cref="SetProfileDrawing"/>, held from the first settle that finds one in the store); null
+		/// otherwise. With the inner cone table on, this pass asks
 		/// for the slice of the Scattering settings (<see cref="_innerTableKey"/>, role 0) while the store has spot lights,
 		/// and binds it when a camera is prepared; the unprofiled lights then draw only through it: while it has no slice
 		/// for them (the key it last drew with included) they are skipped, like point lights (players keep only the table
-		/// variant). Every set profile some light uses gets the slice of its profile (role = its profile index); profiled
+		/// variant). Every profile some light uses gets the slice of its profile (role = its profile slot); profiled
 		/// lights always draw through the table, skipped while their slice or the texture is missing. Always sqrt columns:
 		/// the spot shader reads no other layout.
 		/// </summary>
@@ -592,28 +593,49 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private int _innerTableSlice = -1;
 
 		/// <summary>
-		/// The feature's Spot Light Profiles (a light's profile p is entry p - 1; 0, an empty entry or an index past the
-		/// list: unprofiled), and whether some entry is set.
+		/// Whether profiled lights draw with their profiles (the feature's Spot Light Profiles; off: like unprofiled ones)
+		/// and two-color profiles with their gradient (Spot Light Profile Colors; off: monochrome), and whether the store's
+		/// spot lights had a profile since then (<see cref="_holdsProfileTable"/>: the table is held for them from then on,
+		/// <see cref="RefreshProfileHold"/>).
 		/// </summary>
-		private LightProfile[] _lookupProfiles = Array.Empty<LightProfile>();
-		private bool _hasProfiles;
+		private bool _profilesEnabled;
+		private bool _profileColorsEnabled;
+		private bool _holdsProfileTable;
 
 		/// <summary>
-		/// Per profile index, 1 when its lights are profiled (the culling partition's input, <see cref="UpdateProfiledFlags"/>),
-		/// and a version bumped when that changes (culling reuse reads it).
+		/// Per profile slot its culling class flag (the culling partition's input, <see cref="UpdateProfileClasses"/>), the
+		/// identity of the store profile it was decided for (a slot keeps its class until the wanted one's slice exists, for
+		/// the same profile only), and a version bumped when the flags change (culling reuse reads it).
 		/// </summary>
 		private Unity.Collections.NativeList<byte> _profiledFlags;
+		private Unity.Collections.NativeList<UnityObjectId> _flagProfiles;
 		private int _profiledVersion;
 
 		/// <summary>
-		/// Profile index to chord table slice (-1: unprofiled, or no slice: the shader skips the light), uploaded as
-		/// <see cref="_profileRemap"/>; per index the key it last drew with (<see cref="UpdateRemap"/>), the table layout it
-		/// was built for, and whether it must be rebuilt (profiles or requested keys changed).
+		/// What <see cref="UpdateProfileClasses"/> last ran for: while a camera's key is the same, the flags and the remap
+		/// hold.
+		/// </summary>
+		private ProfileFlagsKey _flagsKey;
+		private bool _flagsKeyValid;
+
+		/// <summary>
+		/// Profile slot to profile data row (-1: unprofiled, or no slice: the shader skips the light), uploaded as
+		/// <see cref="_profileRemap"/>; per slot the key it last drew with (<see cref="UpdateProfileClasses"/>), the table
+		/// layout the bindings were made for, whether the remap must be rebuilt (the requested keys or settings changed)
+		/// and whether it changed since its upload.
 		/// </summary>
 		private Unity.Collections.NativeList<short> _remap;
 		private Unity.Collections.NativeList<BoundKey> _boundKeys;
 		private int _remapLayout = -1;
 		private bool _remapStale = true;
+		private bool _remapChanged = true;
+
+		/// <summary>
+		/// The remap length the holders' <c>_FulumaSpotProfileParams</c> were set for, and whether the profile rows may need
+		/// writing (the classes were recomputed).
+		/// </summary>
+		private int _boundRemapLength = -1;
+		private bool _profileRowsDirty = true;
 
 		/// <summary>
 		/// The profile keys this pass asked for at the last settle, hashed (<see cref="CollectLookupRequests"/>).
@@ -621,20 +643,27 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private int _requestedKeysHash;
 
 		/// <summary>
-		/// Profile index to slice, as the vertex stage reads it: an R16_SFloat texture, one texel per index (as the point
-		/// lights').
+		/// Profile slot to profile data row, as the vertex stage reads it: an R16_SFloat texture, one texel per slot in rows
+		/// of 256 (<see cref="ProfileRemapLayout"/>, as the point lights').
 		/// </summary>
 		private Texture2D _profileRemap;
 
 		/// <summary>
 		/// Per chord table slice a row of the weighted Fast path's data (<see cref="SpotLightProfileFit"/>: radial proxy,
 		/// phase; RGBA32F, <see cref="SpotLightProfileFit.RowsPerProfile"/> texels), bound as <c>_FulumaSpotProfileData</c>;
-		/// rewritten with the angular rows when the remap is rebuilt or a profile, its curves or the falloff change
-		/// (<see cref="_profileDataHash"/>). A slice belongs to one profile, so rows by slice need no profile index in the
-		/// shader; both textures have as many rows as the table has slices (rounded up to a power of two).
+		/// a row is refitted, with its angular row, only when its profile, the profile's curves or the falloff change, and
+		/// only its color texels are rewritten when only the colors do (<see cref="_rowVersions"/>). A slice belongs to one
+		/// profile, so rows by slice need no profile slot in the shader; both textures have as many rows as the table has
+		/// slices (rounded up to a power of two).
 		/// </summary>
 		private Texture2D _profileData;
-		private int _profileDataHash;
+
+		/// <summary>
+		/// Per profile data row what it was written from (<see cref="UploadProfileData"/>), and the settings every row
+		/// depends on (falloff, color space): a change of those rewrites every row.
+		/// </summary>
+		private Unity.Collections.NativeList<ProfileRow> _rowVersions;
+		private int _rowSettings = -1;
 
 		/// <summary>
 		/// Per chord table slice a row of <see cref="SpotLightProfileFit.AngularSamples"/> texels (RG16F): R the angular profile
@@ -814,8 +843,10 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				constantBuffers: BufferStorage == GpuBufferStorage.Constant, initialPointCapacity: initialPointCapacity);
 
 			_profiledFlags = new Unity.Collections.NativeList<byte>(16, Unity.Collections.Allocator.Persistent);
+			_flagProfiles = new Unity.Collections.NativeList<UnityObjectId>(16, Unity.Collections.Allocator.Persistent);
 			_remap = new Unity.Collections.NativeList<short>(16, Unity.Collections.Allocator.Persistent);
 			_boundKeys = new Unity.Collections.NativeList<BoundKey>(16, Unity.Collections.Allocator.Persistent);
+			_rowVersions = new Unity.Collections.NativeList<ProfileRow>(16, Unity.Collections.Allocator.Persistent);
 		}
 
 		/// <summary>
@@ -895,9 +926,20 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
+		/// Profile data rows fitted in full, and rows whose colors alone were rewritten, since the pass was created (tests).
+		/// </summary>
+		internal int ProfileRowFits { get; private set; }
+		internal int ProfileRowColorWrites { get; private set; }
+
+		/// <summary>
 		/// Whether profiled lights drew for the last prepared camera (tests).
 		/// </summary>
 		internal bool ProfilesDrawing => _profilesDrawing;
+
+		/// <summary>
+		/// Whether the last culling ordered the lights by profile flag (tests).
+		/// </summary>
+		internal bool LastCullingPartitionedByProfile => _culler != null && _culler.PartitionedByProfile;
 
 		internal SpotLightCuller Culler => _culler;
 
@@ -980,10 +1022,10 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		internal Texture InnerTable => _innerTableDrawing ? _chordTable?.Texture : null;
 
 		/// <summary>
-		/// Profile indices the remap covers: up to the list's length and the store's range.
+		/// Profile slots the remap covers: every slot of the store's table (only those spot lights use get an entry; the
+		/// others keep theirs).
 		/// </summary>
-		private int RemapLength
-			=> math.max(math.max(1, _mirror?.Store != null ? _mirror.Store.SpotLightProfileRange : 0), _lookupProfiles.Length + 1);
+		private int RemapLength => math.max(1, _mirror?.Store != null ? _mirror.Store.ProfileSlotRange : 0);
 
 		/// <summary>
 		/// Profiled classes per clip class: unprofiled and profiled, and colored while some profile has a two-color gradient.
@@ -1065,21 +1107,21 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// The feature's Spot Light Profiles (null: none): a light whose <see cref="Data.SpotLightData.Profile"/> p names
-		/// a set entry p - 1 is profiled, drawn through the chord table with that profile's slice (its scattering and
-		/// falloff) and angular profile (<see cref="SpotLightProfile.AngularProfile"/>; a plain <see cref="LightProfile"/>:
-		/// the default penumbra), whatever <see cref="SetInnerTable"/> says. The table is held while some entry is set.
-		/// Applies from the next settle (the slices) and camera (the bindings).
+		/// Whether lights with a profile (<see cref="LightStore.SetProfile"/>) draw with it: through the chord table with
+		/// that profile's slice (its scattering and falloff) and angular profile (<see cref="SpotLightProfile.AngularProfile"/>;
+		/// a plain <see cref="LightProfile"/>: the default penumbra), whatever <see cref="SetInnerTable"/> says; off, like
+		/// unprofiled lights. With <paramref name="colors"/> off, a two-color profile draws monochrome (its chord slice, no
+		/// gradient). Applies from the next settle (the slices) and camera (the bindings).
 		/// </summary>
-		public void SetLightProfiles(LightProfile[] profiles)
+		public void SetProfileDrawing(bool enabled, bool colors)
 		{
-			_lookupProfiles = profiles ?? Array.Empty<LightProfile>();
-			_hasProfiles = false;
-			foreach (var profile in _lookupProfiles)
-				_hasProfiles |= profile != null;
+			if (enabled == _profilesEnabled && colors == _profileColorsEnabled)
+				return;
 
+			_profilesEnabled = enabled;
+			_profileColorsEnabled = colors;
 			_remapStale = true;
-			HoldChordTable();
+			RefreshProfileHold();
 		}
 
 		/// <summary>
@@ -1152,17 +1194,27 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_staticMaterials[MaterialIndex(quality, LightClasses.Key(clipClass, flag))];
 
 		/// <summary>
-		/// The colored slice profile index <paramref name="profile"/> draws with, as of the last prepared camera (-1: none;
+		/// The colored slice profile slot <paramref name="profile"/> draws with, as of the last prepared camera (-1: none;
 		/// tests).
 		/// </summary>
 		internal int ColoredSliceOfProfile(int profile) => TryGetColoredSlice(profile, out var slice) ? slice : -1;
 
 		/// <summary>
-		/// The profile data row profile index <paramref name="profile"/> draws with, as of the last prepared camera (-1:
+		/// The profile data row profile slot <paramref name="profile"/> draws with, as of the last prepared camera (-1:
 		/// unprofiled or none; tests): its chord slice, or for a colored profile <see cref="ColoredRowOffset"/> plus its
 		/// colored slice.
 		/// </summary>
 		internal int SliceOfProfile(int profile) => profile < _remap.Length ? _remap[profile] : -1;
+
+		/// <summary>
+		/// <see cref="SliceOfProfile(int)"/> of the slot <paramref name="profile"/> holds in the store (tests).
+		/// </summary>
+		internal int SliceOfProfile(LightProfile profile) => SliceOfProfile(_mirror.Store.ProfileSlotOf(profile));
+
+		/// <summary>
+		/// <see cref="ColoredSliceOfProfile(int)"/> of the slot <paramref name="profile"/> holds in the store (tests).
+		/// </summary>
+		internal int ColoredSliceOfProfile(LightProfile profile) => ColoredSliceOfProfile(_mirror.Store.ProfileSlotOf(profile));
 
 		/// <summary>
 		/// The chord table's slices (test messages).
@@ -1184,7 +1236,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			if (IsCreated == false)
 				return;
 
-			var enabled = _innerTableEnabled || _hasProfiles;
+			var enabled = _innerTableEnabled || (_profilesEnabled && _holdsProfileTable);
 			var key = new LookupTableKey(LookupTableKind.PointChord, _tableSettings.Rows, PointLightLookupAccuracy.SqrtChordColumns);
 			var coloredKey = new LookupTableKey(LookupTableKind.PointColored, _tableSettings.Rows,
 				PointLightLookupAccuracy.SqrtChordColumns);
@@ -1298,7 +1350,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				requests.Add(table, 0, _innerTableKey, null, settings.ReleaseDelay);
 
 			var store = _mirror.Store;
-			var range = math.min(store.SpotLightProfileRange, _lookupProfiles.Length + 1);
+			var range = _profilesEnabled ? store.SpotLightProfileRange : 0;
 			var keysHash = 17;
 			for (var profile = 1; profile < range; profile++)
 			{
@@ -1307,7 +1359,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					continue;
 
 				var key = SliceKeyOf(entry);
-				var colored = coloredTable != null && entry.HasTwoColorGradient;
+				var colored = coloredTable != null && DrawsTwoColor(entry);
 				requests.Add(colored ? coloredTable : table, profile, key, entry, settings.ReleaseDelay);
 
 				keysHash = keysHash * 31 + profile;
@@ -1324,12 +1376,31 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// The set list entry profile index <paramref name="profile"/> stands for (entry p - 1), or null: unprofiled.
+		/// The profile of slot <paramref name="profile"/> in the store's table, or null: unprofiled (slot 0, a destroyed
+		/// profile, or profiles off).
 		/// </summary>
 		private LightProfile ProfileEntry(int profile)
+			=> _profilesEnabled && profile > 0 && _mirror?.Store != null ? _mirror.Store.ProfileOfSlot(profile) : null;
+
+		/// <summary>
+		/// Whether a profile's lights draw its two-color gradient (with Spot Light Profile Colors on); else monochrome.
+		/// </summary>
+		private bool DrawsTwoColor(LightProfile profile) => _profileColorsEnabled && profile.HasTwoColorGradient;
+
+		/// <summary>
+		/// Holds the table for profiled lights from the first time some spot light of the store has a profile (while
+		/// profiles are on): kept from then on, so their slices keep their release delay; let go when profiles are turned
+		/// off. Called at every settle, before the requests.
+		/// </summary>
+		private void RefreshProfileHold()
 		{
-			var entry = profile - 1;
-			return entry >= 0 && entry < _lookupProfiles.Length && _lookupProfiles[entry] != null ? _lookupProfiles[entry] : null;
+			var hasProfiles = _profilesEnabled && (_holdsProfileTable || (_mirror?.Store != null && _mirror.Store.HasSpotLightProfiles));
+			if (hasProfiles == _holdsProfileTable)
+				return;
+
+			_holdsProfileTable = hasProfiles;
+			_remapStale = true;
+			HoldChordTable();
 		}
 
 		/// <summary>
@@ -1339,41 +1410,126 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			=> new(UnityObjectId.Of(profile), profile.Anisotropy, _innerTableKey.Falloff, _innerTableKey.Glare);
 
 		/// <summary>
-		/// Per profile index its culling class flag: 0 unprofiled, <see cref="LightClasses.Profiled"/>, or
-		/// <see cref="LightClasses.ProfiledTwoColor"/> for a profile with a two-color gradient; bumps
-		/// <see cref="_profiledVersion"/> when that changes (an entry set, cleared, recolored or its asset destroyed).
+		/// Per profile slot its culling class flag and its remap entry, for every slot spot lights use: flag 0 unprofiled
+		/// (no profile, a destroyed one, or profiles off; remap -1), <see cref="LightClasses.Profiled"/> (the slot's chord
+		/// slice) or <see cref="LightClasses.ProfiledTwoColor"/> for a profile drawn with its two-color gradient
+		/// (<see cref="ColoredRowOffset"/> plus its colored slice). A slot whose wanted class has no slice yet keeps the class
+		/// it drew its profile with while that one's slice is kept (a profile feature toggled: no blink), else it is skipped
+		/// (remap -1) until the slice exists; slots no spot light uses keep their remap entry. Skipped while nothing it reads
+		/// changed (<see cref="ProfileFlagsKey"/>); bumps <see cref="_profiledVersion"/> when a flag changes.
 		/// </summary>
-		private void UpdateProfiledFlags()
+		private void UpdateProfileClasses()
 		{
-			var length = _lookupProfiles.Length + 1;
-			var changed = length != _profiledFlags.Length;
-			_profiledFlags.Resize(length, Unity.Collections.NativeArrayOptions.UninitializedMemory);
-			var gradients = false;
-			for (var profile = 0; profile < length; profile++)
+			var store = _mirror.Store;
+			var length = RemapLength;
+			var key = new ProfileFlagsKey
 			{
-				var entry = ProfileEntry(profile);
-				var flag = (byte)(entry == null ? 0
-					: entry.HasTwoColorGradient ? LightClasses.ProfiledTwoColor : LightClasses.Profiled);
+				Usage = store.SpotLightProfileUsageKey,
+				TableVersion = store.ProfileTableVersion,
+				SlotRange = length,
+				ProfileChanges = LightProfile.ChangeCount,
+				ChordLayout = _chordTable?.LayoutVersion ?? -1,
+				ColoredLayout = _coloredTable?.LayoutVersion ?? -1,
+				Settings = (_profilesEnabled ? 1 : 0) + (_profileColorsEnabled ? 2 : 0) + (_holdsProfileTable ? 4 : 0) +
+				           8 * (int)_innerTableKey.Falloff + 32 * (int)_innerTableKey.Glare + ColoredRowOffset * 128
+			};
+			if (_remapStale == false && _flagsKeyValid && key.Equals(_flagsKey))
+				return;
+
+			_flagsKey = key;
+			_flagsKeyValid = true;
+			_remapStale = false;
+
+			var oldLength = _remap.Length;
+			var flagsChanged = length != _profiledFlags.Length;
+			_remapChanged |= length != oldLength;
+			_profiledFlags.Resize(length, Unity.Collections.NativeArrayOptions.ClearMemory);
+			_flagProfiles.Resize(length, Unity.Collections.NativeArrayOptions.ClearMemory);
+			_remap.Resize(length, Unity.Collections.NativeArrayOptions.UninitializedMemory);
+			_boundKeys.Resize(length, Unity.Collections.NativeArrayOptions.ClearMemory);
+
+			var coloredOffset = ColoredRowOffset;
+			var gradients = false;
+			for (var slot = 0; slot < length; slot++)
+			{
+				var previousRemap = slot < oldLength ? _remap[slot] : (short)-1;
+				var previousFlag = _profiledFlags[slot];
+				byte flag = 0;
+				short remap = -1;
+				var used = slot > 0 && store.IsSpotLightProfileUsed(slot);
+				var stored = used ? store.ProfileOfSlot(slot) : null;
+				var storedId = UnityObjectId.Of(stored);
+				if (slot > 0 && used == false)
+				{
+					// No spot light names the slot (since the frame's upload neither: changes wait for the next one).
+					remap = previousRemap;
+				}
+				else if (stored != null)
+				{
+					var entry = _profilesEnabled ? stored : null;
+					flag = (byte)(entry == null ? 0 : DrawsTwoColor(entry) ? LightClasses.ProfiledTwoColor : LightClasses.Profiled);
+					var drawable = TryGetSlice(slot, flag, stored, out var slice);
+					if (drawable == false && flag != previousFlag && _flagProfiles[slot].Equals(storedId) &&
+					    TryGetSlice(slot, previousFlag, stored, out var previousSlice))
+					{
+						flag = previousFlag;
+						slice = previousSlice;
+					}
+
+					remap = (short)(slice >= 0 && flag == LightClasses.ProfiledTwoColor ? coloredOffset + slice : slice);
+				}
+
+				flagsChanged |= flag != previousFlag;
+				_remapChanged |= remap != previousRemap;
 				gradients |= flag == LightClasses.ProfiledTwoColor;
-				changed |= changed == false && _profiledFlags[profile] != flag;
-				_profiledFlags[profile] = flag;
+				_profiledFlags[slot] = flag;
+				_flagProfiles[slot] = storedId;
+				_remap[slot] = remap;
 			}
 
-			if (changed)
+			if (flagsChanged)
 				_profiledVersion++;
 
 			_drawsGradients = gradients;
+			_profileRowsDirty = true;
 		}
 
 		/// <summary>
-		/// The colored slice profile index <paramref name="profile"/> draws with, if its profile has a two-color gradient
+		/// The slice slot <paramref name="slot"/>'s profile <paramref name="profile"/> draws with in class
+		/// <paramref name="flag"/>: none for flag 0 (always drawable), else the slice of its key in the chord or colored table,
+		/// or of the key the slot last drew with if that one differs only in anisotropy (<see cref="CanDrawInstead"/>) and is
+		/// still kept.
+		/// </summary>
+		/// <returns>Whether the class can draw now.</returns>
+		private bool TryGetSlice(int slot, byte flag, LightProfile profile, out int slice)
+		{
+			slice = -1;
+			if (flag == 0)
+				return true;
+
+			var table = flag == LightClasses.ProfiledTwoColor ? _coloredTable : _chordTable;
+			if (table == null)
+				return false;
+
+			var key = SliceKeyOf(profile);
+			slice = table.SliceOf(key);
+			if (slice >= 0)
+				_boundKeys[slot] = new BoundKey { Key = key, Valid = true };
+			else if (_boundKeys[slot].Valid && CanDrawInstead(_boundKeys[slot].Key, key))
+				slice = table.SliceOf(_boundKeys[slot].Key);
+
+			return slice >= 0;
+		}
+
+		/// <summary>
+		/// The colored slice profile slot <paramref name="profile"/> draws with, if its profile has a two-color gradient
 		/// and the slice exists (or the slice of the key it last drew with, as for the chord table).
 		/// </summary>
 		private bool TryGetColoredSlice(int profile, out int slice)
 		{
 			slice = -1;
 			var entry = ProfileEntry(profile);
-			if (_coloredTable == null || entry == null || entry.HasTwoColorGradient == false)
+			if (_coloredTable == null || entry == null || DrawsTwoColor(entry) == false)
 				return false;
 
 			var key = SliceKeyOf(entry);
@@ -1558,7 +1714,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			var clipBoxes = _clipBoxesEnabled && _mirror.ClipBoxes.Active;
 			var partitionByClipClass = clipBoxes && ForceGeneralClipVariant == false;
 			var largeLightScreenSize = SplitsLargeLights ? _lightBufferPass.LargeLightScreenSize : 0f;
-			UpdateProfiledFlags();
+			UpdateProfileClasses();
 			var key = CullingReuseKeyFor(camera, view, projection, largeLightScreenSize, clipBoxes, partitionByClipClass,
 				_profiledVersion);
 
@@ -1890,124 +2046,81 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 		/// <summary>
 		/// Before a camera draws (after <see cref="RefreshInnerTableBinding"/>, which brought the table's texture up to
-		/// date): whether profiled lights draw, and when the table's layout, the profiles, the keys asked for, a profile's
-		/// curves or the falloff changed since, the remap and the profile rows, bound on the holders.
+		/// date): whether profiled lights draw, the classes and the remap (<see cref="UpdateProfileClasses"/>) and, where they
+		/// changed, the remap texture and the profile rows; bound on the holders when a texture or the table layout changed.
 		/// </summary>
 		private void RefreshProfileBindings()
 		{
 			// Colored profiles take no chord slice: the colored table alone may hold every profiled light's slice.
-			var drawing = _hasProfiles && _chordTable != null
-			                           && (_chordTable.Texture != null || (_coloredTable != null && _coloredTable.Texture != null));
+			var drawing = _holdsProfileTable && _chordTable != null
+			                                 && (_chordTable.Texture != null || (_coloredTable != null && _coloredTable.Texture != null));
 			var layout = drawing ? _chordTable.LayoutVersion : -1;
 			var coloredLayout = drawing && _coloredTable != null ? _coloredTable.LayoutVersion : -1;
-			var dataHash = drawing ? ProfileDataHash() : 0;
-			if (drawing == _profilesDrawing && _remapStale == false && layout == _remapLayout &&
-			    coloredLayout == _coloredLayout && dataHash == _profileDataHash &&
-			    (drawing == false || _remap.Length == RemapLength))
+			if (drawing)
+				UpdateProfileClasses();
+
+			if (drawing == _profilesDrawing && _remapChanged == false && _profileRowsDirty == false && layout == _remapLayout &&
+			    coloredLayout == _coloredLayout)
 				return;
 
+			var rebind = drawing != _profilesDrawing || layout != _remapLayout || coloredLayout != _coloredLayout;
 			_profilesDrawing = drawing;
-			_remapStale = false;
 			_remapLayout = layout;
 			_coloredLayout = coloredLayout;
-			_profileDataHash = dataHash;
 			if (drawing == false)
 				return;
 
-			UpdateRemap();
-			UploadProfileRemap();
-			UploadProfileData();
+			if (_remapChanged || _profileRemap == null)
+			{
+				rebind |= UploadProfileRemap();
+				_remapChanged = false;
+			}
+
+			rebind |= UploadProfileData();
+			if (rebind == false)
+				return;
+
 			BindProfiles(_material);
 			BindProfiles(_lowResolutionMaterial);
 			_holderVersion++;
 		}
 
 		/// <summary>
-		/// The set profiles' identities and versions (their own fields and the angular curve), the falloff and the color
-		/// space, hashed: their rows are refitted when it changes.
+		/// The remap where the vertex stage reads it: the R16_SFloat texture (<see cref="ProfileRemapLayout"/>), recreated
+		/// when the slot range outgrows it; slots past the remap read -1.
 		/// </summary>
-		private int ProfileDataHash()
+		/// <returns>Whether the texture was recreated or the remap's length changed (the holders need their bindings).</returns>
+		private bool UploadProfileRemap()
 		{
-			var hash = 17 + (int)_innerTableKey.Falloff + 4 * (int)QualitySettings.activeColorSpace;
-			foreach (var profile in _lookupProfiles)
-			{
-				hash = hash * 31 + UnityObjectId.Of(profile).GetHashCode();
-				hash = hash * 31 + (profile != null ? profile.TableVersion : -1);
-				hash = hash * 31 + (profile != null ? profile.ColorVersion : -1);
-				hash = hash * 31 + (profile is SpotLightProfile spot ? spot.AngularVersion : -1);
-			}
+			var recreated = ProfileRemapLayout.Ensure(ref _profileRemap, _remap.Length, 1,
+				UnityEngine.Experimental.Rendering.GraphicsFormat.R16_SFloat, "Fuluma Spot Light Profile Slices");
 
-			return hash;
-		}
-
-		/// <summary>
-		/// Profile index to profile data row for every index a light may hold: -1 when unprofiled; else its slice (in the
-		/// colored table, offset by <see cref="ColoredRowOffset"/>, for a profile with a two-color gradient): the slice of its
-		/// profile's key, or of the key it last drew with if that one differs only in anisotropy
-		/// (<see cref="CanDrawInstead"/>) and is still kept, else -1 (the shader skips its lights this frame).
-		/// </summary>
-		private void UpdateRemap()
-		{
-			var length = RemapLength;
-			var coloredOffset = ColoredRowOffset;
-			_remap.Resize(length, Unity.Collections.NativeArrayOptions.UninitializedMemory);
-			_boundKeys.Resize(length, Unity.Collections.NativeArrayOptions.ClearMemory);
-			for (var profile = 0; profile < length; profile++)
-			{
-				var entry = ProfileEntry(profile);
-				var slice = -1;
-				var colored = entry != null && entry.HasTwoColorGradient && _coloredTable != null;
-				var table = colored ? _coloredTable : _chordTable;
-				if (entry != null)
-				{
-					var key = SliceKeyOf(entry);
-					slice = table.SliceOf(key);
-					if (slice >= 0)
-						_boundKeys[profile] = new BoundKey { Key = key, Valid = true };
-					else if (_boundKeys[profile].Valid && CanDrawInstead(_boundKeys[profile].Key, key))
-						slice = table.SliceOf(_boundKeys[profile].Key);
-				}
-
-				_remap[profile] = (short)(slice >= 0 && colored ? coloredOffset + slice : slice);
-			}
-		}
-
-		/// <summary>
-		/// The remap where the vertex stage reads it: the R16_SFloat texture, recreated when the profile range outgrows it.
-		/// </summary>
-		private void UploadProfileRemap()
-		{
-			var width = math.ceilpow2(math.max(_remap.Length, 1));
-			if (_profileRemap == null || _profileRemap.width < width)
-			{
-				CoreUtils.Destroy(_profileRemap);
-				_profileRemap = new Texture2D(width, 1, UnityEngine.Experimental.Rendering.GraphicsFormat.R16_SFloat,
-					UnityEngine.Experimental.Rendering.TextureCreationFlags.None)
-				{
-					name = "Fuluma Spot Light Profile Slices",
-					hideFlags = HideFlags.HideAndDontSave,
-					filterMode = FilterMode.Point,
-					wrapMode = TextureWrapMode.Clamp
-				};
-			}
-
+			// Row-major, 256 slots per row: texel index = slot.
 			var texels = _profileRemap.GetPixelData<half>(0);
-			for (var profile = 0; profile < texels.Length; profile++)
-				texels[profile] = new half(profile < _remap.Length ? _remap[profile] : -1);
+			for (var slot = 0; slot < texels.Length; slot++)
+				texels[slot] = new half(slot < _remap.Length ? _remap[slot] : -1);
 
 			_profileRemap.Apply(false, false);
+			var lengthChanged = _remap.Length != _boundRemapLength;
+			_boundRemapLength = _remap.Length;
+			return recreated || lengthChanged;
 		}
 
 		/// <summary>
 		/// The rows the remap names, from their profiles (<see cref="SpotLightProfileFit"/>, fitted under the feature's
 		/// falloff): the chord slices' rows, then the colored slices' from <see cref="ColoredRowOffset"/>; the textures are
-		/// recreated when the tables have more slices than they have rows.
+		/// recreated when the tables have more slices than they have rows. Only rows spot lights use, and only those whose
+		/// profile, curves or colors changed since they were written (<see cref="_rowVersions"/>): a color change rewrites
+		/// the two color texels alone.
 		/// </summary>
-		private void UploadProfileData()
+		/// <returns>Whether the textures were recreated (the holders need their bindings).</returns>
+		private bool UploadProfileData()
 		{
 			const int samples = SpotLightProfileFit.AngularSamples;
 			const int dataTexels = SpotLightProfileFit.RowsPerProfile + ColorTexels;
+			_profileRowsDirty = false;
 			var rows = ColoredRowOffset + (_coloredTable != null ? math.ceilpow2(math.max(_coloredTable.Capacity, 1)) : 0);
+			var recreated = false;
 			if (_angularTable == null || _angularTable.height < rows)
 			{
 				CoreUtils.Destroy(_angularTable);
@@ -2016,28 +2129,80 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					UnityEngine.Experimental.Rendering.GraphicsFormat.R16G16_SFloat, FilterMode.Bilinear);
 				_profileData = CreateProfileTexture("Fuluma Spot Light Profile Data", dataTexels, rows,
 					UnityEngine.Experimental.Rendering.GraphicsFormat.R32G32B32A32_SFloat, FilterMode.Point);
+				_rowVersions.Clear();
+				recreated = true;
 			}
+
+			var falloff = _innerTableKey.Falloff;
+			var linear = QualitySettings.activeColorSpace == ColorSpace.Linear;
+			var rowSettings = (int)falloff * 2 + (linear ? 1 : 0);
+			if (rowSettings != _rowSettings)
+			{
+				_rowSettings = rowSettings;
+				_rowVersions.Clear();
+			}
+
+			_rowVersions.Resize(_angularTable.height, Unity.Collections.NativeArrayOptions.ClearMemory);
 
 			var texels = _angularTable.GetPixelData<half2>(0);
 			var data = _profileData.GetPixelData<Vector4>(0);
 			System.Span<float> angular = stackalloc float[samples];
 			System.Span<float> means = stackalloc float[samples];
 			System.Span<Vector4> dataRow = stackalloc Vector4[dataTexels];
-			var falloff = _innerTableKey.Falloff;
-			var linear = QualitySettings.activeColorSpace == ColorSpace.Linear;
-			for (var profile = 1; profile < _remap.Length; profile++)
+			var store = _mirror.Store;
+			var dataWritten = false;
+			var angularWritten = false;
+			for (var slot = 1; slot < _remap.Length; slot++)
 			{
-				var slice = _remap[profile];
-				var entry = ProfileEntry(profile);
-				if (slice < 0 || slice >= rows || entry == null)
+				int row = _remap[slot];
+				var flag = _profiledFlags[slot];
+				if (flag == 0 || row < 0 || row >= rows || store.IsSpotLightProfileUsed(slot) == false)
 					continue;
 
-				SpotLightProfileFit.WriteRows(entry, falloff, dataRow);
+				var entry = store.ProfileOfSlot(slot);
+				if (entry == null)
+					continue;
+
+				var colored = flag == LightClasses.ProfiledTwoColor;
+				var version = new ProfileRow
+				{
+					Profile = UnityObjectId.Of(entry),
+					TableVersion = entry.TableVersion,
+					AngularVersion = entry is SpotLightProfile spot ? spot.AngularVersion : -1,
+					ColorVersion = entry.ColorVersion,
+					Colored = colored,
+					Written = true
+				};
+				var previous = _rowVersions[row];
+				if (previous.Equals(version))
+					continue;
+
+				_rowVersions[row] = version;
+				var colorsOnly = previous.Written && previous.Profile.Equals(version.Profile) &&
+				                 previous.TableVersion == version.TableVersion && previous.AngularVersion == version.AngularVersion;
+				if (colorsOnly == false)
+				{
+					SpotLightProfileFit.WriteRows(entry, falloff, dataRow);
+					for (var i = 0; i < SpotLightProfileFit.RowsPerProfile; i++)
+						data[row * dataTexels + i] = dataRow[i];
+
+					SpotLightProfileFit.SampleAngular(entry as SpotLightProfile, angular);
+					SpotLightProfileFit.SampleAngularMean(angular, means);
+					for (var i = 0; i < samples; i++)
+						texels[row * samples + i] = new half2(new half(angular[i]), new half(means[i]));
+
+					angularWritten = true;
+					ProfileRowFits++;
+				}
+				else
+				{
+					ProfileRowColorWrites++;
+				}
 
 				// The colors (the vertex stage folds them into the radiance): white for monochrome profiles.
 				var core = new Vector4(1f, 1f, 1f, 0f);
 				var edge = new Vector4(1f, 1f, 1f, 0f);
-				if (entry.HasTwoColorGradient)
+				if (colored)
 				{
 					var coreColor = linear ? entry.CoreColor.linear : entry.CoreColor;
 					var edgeColor = linear ? entry.EdgeColor.linear : entry.EdgeColor;
@@ -2045,19 +2210,18 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					edge = new Vector4(edgeColor.r, edgeColor.g, edgeColor.b, 0f);
 				}
 
-				dataRow[SpotLightProfileFit.RowsPerProfile] = core;
-				dataRow[SpotLightProfileFit.RowsPerProfile + 1] = edge;
-				for (var i = 0; i < dataTexels; i++)
-					data[slice * dataTexels + i] = dataRow[i];
-
-				SpotLightProfileFit.SampleAngular(entry as SpotLightProfile, angular);
-				SpotLightProfileFit.SampleAngularMean(angular, means);
-				for (var i = 0; i < samples; i++)
-					texels[slice * samples + i] = new half2(new half(angular[i]), new half(means[i]));
+				data[row * dataTexels + SpotLightProfileFit.RowsPerProfile] = core;
+				data[row * dataTexels + SpotLightProfileFit.RowsPerProfile + 1] = edge;
+				dataWritten = true;
 			}
 
-			_angularTable.Apply(false, false);
-			_profileData.Apply(false, false);
+			if (angularWritten)
+				_angularTable.Apply(false, false);
+
+			if (dataWritten)
+				_profileData.Apply(false, false);
+
+			return recreated;
 		}
 
 		/// <summary>
@@ -2103,11 +2267,14 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 		/// <summary>
 		/// At every settle, while the table is held and the store has spot lights: how it is baked, the Scattering
-		/// settings' slice while the inner cone table is on (role 0), and the slice of every set profile some light uses
-		/// (role = its profile index).
+		/// settings' slice while the inner cone table is on (role 0), and with profiles on the slice of every profile some
+		/// light uses (role = its profile slot).
 		/// </summary>
 		public void CollectLookupRequests(LookupRequestList requests)
 		{
+			if (IsCreated && OwnerDraws)
+				RefreshProfileHold();
+
 			if (_chordTable == null || IsCreated == false || OwnerDraws == false || _mirror.Store == null ||
 			    _mirror.Store.SpotLightCount == 0)
 				return;
@@ -2145,6 +2312,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			if (_boundKeys.IsCreated)
 				_boundKeys.Dispose();
+
+			if (_flagProfiles.IsCreated)
+				_flagProfiles.Dispose();
+
+			if (_rowVersions.IsCreated)
+				_rowVersions.Dispose();
 
 			CoreUtils.Destroy(_profileRemap);
 			_profileRemap = null;
@@ -2285,12 +2458,34 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// A slice key a profile index drew with (<see cref="_boundKeys"/>); not valid before its first slice.
+		/// A slice key a profile slot drew with (<see cref="_boundKeys"/>); not valid before its first slice.
 		/// </summary>
 		private struct BoundKey
 		{
 			public LookupSliceKey Key;
 			public bool Valid;
+		}
+
+		/// <summary>
+		/// What a profile data row was written from (<see cref="_rowVersions"/>); not written while <see cref="Written"/> is
+		/// false.
+		/// </summary>
+		private struct ProfileRow : System.IEquatable<ProfileRow>
+		{
+			public UnityObjectId Profile;
+			public int TableVersion;
+			public int AngularVersion;
+			public int ColorVersion;
+			public bool Colored;
+			public bool Written;
+
+			public readonly bool Equals(ProfileRow other)
+				=> Written == other.Written && Profile.Equals(other.Profile) && TableVersion == other.TableVersion &&
+				   AngularVersion == other.AngularVersion && ColorVersion == other.ColorVersion && Colored == other.Colored;
+
+			public override readonly bool Equals(object obj) => obj is ProfileRow other && Equals(other);
+
+			public override readonly int GetHashCode() => System.HashCode.Combine(Profile, TableVersion, AngularVersion, ColorVersion);
 		}
 	}
 }

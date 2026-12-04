@@ -1,7 +1,9 @@
 using Saesentsessis.Fuluma.Core;
 using Saesentsessis.Fuluma.Data;
 using Saesentsessis.Fuluma.Utils;
+using Unity.Collections.LowLevel.Unsafe;
 using Unity.Collections.Specialized;
+using Unity.Mathematics;
 using UnityEditor;
 #if UNITY_6000_5_OR_NEWER
 using Unity.Scripting.LifecycleManagement;
@@ -24,7 +26,9 @@ namespace Saesentsessis.Fuluma.Editor.Core
 		private static readonly int PointLightSlotSize =
 			PackedPointTransformData.Size + PackedPointLightData.Size + UnsafeSlotAllocator.PackedElementSize;
 
-		private static readonly int ClipBoxSlotSize = PackedClipBoxData.Size;
+		// Per box index: packed box + shape + static placement + dynamic index + allocator metadata (the box array's lists).
+		private static readonly int ClipBoxSlotSize = PackedClipBoxData.Size + UnsafeUtility.SizeOf<ClipBoxData>()
+			+ UnsafeUtility.SizeOf<float4x4>() + sizeof(int) + UnsafeSlotAllocator.PackedElementSize;
 
 		/// <inheritdoc/>
 		public override void OnInspectorGUI()
@@ -44,7 +48,7 @@ namespace Saesentsessis.Fuluma.Editor.Core
 			var staticPointCapacity = store.StaticPointLightCapacity;
 			var dynamicPointCapacity = store.DynamicPointLightCapacity;
 
-			var clipBoxCapacity = store.ClipBoxIndexCount;
+			var clipBoxCapacity = store.ClipBoxCapacity;
 
 			var totalByteSize = (long)(staticSpotCapacity + dynamicSpotCapacity) * SpotLightSlotSize
 			                    + (long)(staticPointCapacity + dynamicPointCapacity) * PointLightSlotSize
@@ -61,7 +65,9 @@ namespace Saesentsessis.Fuluma.Editor.Core
 				string.Concat(store.StaticPointLightCount, "/", staticPointCapacity), EditorStyles.boldLabel);
 			EditorGUILayout.LabelField("Dynamic point lights (count/capacity):",
 				string.Concat(store.DynamicPointLightCount, "/", dynamicPointCapacity), EditorStyles.boldLabel);
-			EditorGUILayout.LabelField("Clip Box (count/capacity):", string.Concat(store.ClipBoxCount, "/", clipBoxCapacity), EditorStyles.boldLabel);
+			EditorGUILayout.LabelField("Clip boxes (count/capacity):", string.Concat(store.ClipBoxCount, "/", clipBoxCapacity), EditorStyles.boldLabel);
+			EditorGUILayout.LabelField("Light profiles (count/max):", string.Concat(store.ProfileCount, "/", LightStore.MaxProfiles),
+				EditorStyles.boldLabel);
 			EditorGUILayout.LabelField("CPU buffers memory usage:", FormatUtils.FormatByteSize(totalByteSize), EditorStyles.boldLabel);
 
 			EditorGUI.EndDisabledGroup();

@@ -33,6 +33,9 @@ namespace Saesentsessis.Fuluma.Editor.Build
 		public const int QualityAccurate = 0;
 		public const int QualityFast = 1;
 
+		public const int PointTableLookup = 0;
+		public const int PointClosedForm = 1;
+
 		public const int SpotProfileNone = 0;
 		public const int SpotProfileMonochrome = 1;
 		public const int SpotProfileTwoColor = 2;
@@ -117,8 +120,29 @@ namespace Saesentsessis.Fuluma.Editor.Build
 		});
 
 		/// <summary>
-		/// Profiled spot lights (<c>SpotLightData.Profile</c> naming one of <c>FulumaRenderFeature.SpotLightProfiles</c>),
-		/// drawn through the lookup table, and those whose profile has a two-color gradient.
+		/// The shading quality of a point light proxy LOD (<c>PointLightProxyDescriptor.Quality</c>): only the closed form
+		/// under Henyey-Greenstein scattering reads it.
+		/// </summary>
+		public static readonly KeywordGroup PointLightQuality = new("pointLightQuality", "Point Light Quality", new[]
+		{
+			KeywordValue.None("Accurate"),
+			KeywordValue.Of("_FULUMA_ONE_SAMPLE", "Fast")
+		});
+
+		/// <summary>
+		/// Unprofiled point lights through the shared lookup table or in closed form
+		/// (<c>FulumaRenderFeature.UsePointLightLookupTable</c> off).
+		/// </summary>
+		public static readonly KeywordGroup PointLightLookupTable = new("pointLightLookupTable", "Point Light Lookup Table", new[]
+		{
+			KeywordValue.None("Table"),
+			KeywordValue.Of("_FULUMA_POINT_CLOSED_FORM", "Closed Form")
+		});
+
+		/// <summary>
+		/// Profiled spot lights (<c>LightStore.SetProfile</c>, with <c>FulumaRenderFeature.UseSpotLightProfiles</c>), drawn
+		/// through the lookup table, and those whose profile has a two-color gradient (with
+		/// <c>FulumaRenderFeature.UseSpotLightProfileColors</c>).
 		/// </summary>
 		public static readonly KeywordGroup SpotLightProfile = new("spotLightProfile", "Spot Light Profile", new[]
 		{
@@ -148,11 +172,12 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			SpotLightQuality, SpotLightLookupTable, SpotLightProfile
 		});
 
+		// The phase and quality only matter for the closed form (the chord table holds the phase); the profile color and column
+		// layout only for the table (FulumaShaderStrippingSource.PointLightPatterns keeps each path's own combinations).
 		public static readonly ShaderKeywordSchema PointLight = new("pointLight", PointLightShaderName, "Point Light Shader", new[]
 		{
-			// No phase or quality: every point light draws through the chord table, which holds the phase.
 			DepthSource, ClipClass, GpuBufferType, PointLightProfileColor,
-			PointLightLookupAccuracy
+			PointLightLookupAccuracy, PointLightLookupTable, ScatteringPhase, PointLightQuality
 		});
 
 		public static readonly ShaderKeywordSchema LightBuffer = new("lightBuffer", LightBufferShaderName, "Light Buffer Shader", new[]

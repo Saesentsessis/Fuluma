@@ -1,17 +1,23 @@
+#if UNITY_6000_5_OR_NEWER
+using Unity.Scripting.LifecycleManagement;
+#endif
 using UnityEngine;
 
 namespace Saesentsessis.Fuluma.Rendering.Lookup
 {
 	/// <summary>
 	/// How a light's haze scatters and fades, for every light type: lights bake it into the chord lookup table (one slice
-	/// per profile). Lights pick a profile by its position in the render feature's profile list of their type
-	/// (<c>PointLightData.Profile</c>, <c>SpotLightData.Profile</c>: 1 for the first entry; 0 is the feature's own
-	/// Scattering settings).
+	/// per profile in use). A light takes a profile through its store (<c>LightStore.SetProfile</c>, or the components'
+	/// Profile); without one it draws with the render feature's own Scattering settings.
 	/// </summary>
 	/// <remarks>
 	/// Spot lights also take a <see cref="SpotLightProfile"/>, which adds the penumbra's shape. Changing a profile rebakes
 	/// its slices on the next frame, except for its colors (and color mode), which only rewrite the profile's colors.
 	/// </remarks>
+#if UNITY_6000_5_OR_NEWER
+	// ChangeCount only grows (the passes compare it for equality), so keeping it across play mode switches is harmless.
+	[NoAutoStaticsCleanup]
+#endif
 	[CreateAssetMenu(fileName = "New Light Profile", menuName = "Saesentsessis/Fuluma/Light Profile")]
 	public class LightProfile : ScriptableObject
 	{
@@ -19,6 +25,12 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		/// Samples of <see cref="RadialProfile"/> baked per profile, over the distance from the lamp 0 to the range.
 		/// </summary>
 		internal const int CurveSamples = 256;
+
+		/// <summary>
+		/// Changes whenever any profile's version changes or a profile is destroyed: the light passes skip their per-profile
+		/// loops while it, and their store's profile table, stay the same.
+		/// </summary>
+		internal static int ChangeCount { get; private set; }
 
 		/// <summary>
 		/// A curve's keys hashed (an Inspector edit changes the curve in place).
@@ -38,6 +50,11 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 
 			return hash;
 		}
+
+		/// <summary>
+		/// Advances <see cref="ChangeCount"/>.
+		/// </summary>
+		private protected static void CountChange() => ChangeCount++;
 
 		[Tooltip("What the lookup tables are baked from: the light model, the model with an authored radial profile, or a texture you provide.")]
 		[SerializeField] private LightProfileSource source = LightProfileSource.Model;
@@ -71,6 +88,10 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		[System.NonSerialized] private int _seenGradientHash;
 		[System.NonSerialized] private int _seenColorHash;
 		[System.NonSerialized] private bool _seen;
+
+		[System.NonSerialized] private int _tableVersion;
+		[System.NonSerialized] private int _gradientVersion;
+		[System.NonSerialized] private int _colorVersion;
 
 		/// <summary>
 		/// What the lookup tables are baked from.
@@ -196,19 +217,43 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		/// Bumped when what the chord table is baked from changes (source, anisotropy, radial profile, raw table;
 		/// <see cref="MarkChanged"/>): the profile's chord and gradient slices rebake.
 		/// </summary>
-		internal int TableVersion { get; private set; }
+		internal int TableVersion
+		{
+			get => _tableVersion;
+			private set
+			{
+				_tableVersion = value;
+				CountChange();
+			}
+		}
 
 		/// <summary>
 		/// Bumped when what only a colored slice adds changes (Blend curve, raw gradient table; <see cref="MarkChanged"/>): the
 		/// profile's colored slice rebakes (<see cref="LookupTableKind.PointColored"/>), a chord slice of it stays.
 		/// </summary>
-		internal int GradientVersion { get; private set; }
+		internal int GradientVersion
+		{
+			get => _gradientVersion;
+			private set
+			{
+				_gradientVersion = value;
+				CountChange();
+			}
+		}
 
 		/// <summary>
 		/// Bumped when the colors or the color mode change: no slice rebakes, the passes rewrite the profile's color texels
 		/// (and pick the colored draws by the mode).
 		/// </summary>
-		internal int ColorVersion { get; private set; }
+		internal int ColorVersion
+		{
+			get => _colorVersion;
+			private set
+			{
+				_colorVersion = value;
+				CountChange();
+			}
+		}
 
 		/// <summary>
 		/// Whether the profile draws with its two-color gradient: the mode is on, and a Raw Table profile has its gradient
@@ -216,6 +261,11 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		/// </summary>
 		internal bool HasTwoColorGradient
 			=> colorMode == LightProfileColorMode.TwoColorGradient && (source != LightProfileSource.RawTable || rawGradientTable != null);
+
+		/// <summary>
+		/// A destroyed profile reads as none: the passes look at their profiles again.
+		/// </summary>
+		protected virtual void OnDestroy() => CountChange();
 
 		/// <summary>
 		/// Has every pass rebake this profile, after changing its curves in place or its raw tables' pixels (colors need

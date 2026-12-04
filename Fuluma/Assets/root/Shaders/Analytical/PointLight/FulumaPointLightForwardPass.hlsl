@@ -19,6 +19,7 @@ struct Attributes
 //   in place of 1 / range^2 in the radiance row it cost 2.9% GPU time on a Mali-G77 (the per-pixel rcp), more than the
 //   row saved (docs/dev/LookupTextures.md, "Cost isolation"). That row also carries the lamp's padding times range^2
 //   (per pixel it cost 4% on the Mali-G77; with clip boxes it is computed per pixel, FulumaPointPaddingOf).
+// The closed form (FULUMA_POINT_CLOSED_FORM) reads no table: the slice is 0 wherever it rides (no row more or less).
 #if defined(_FULUMA_CLIP_BOX_SINGLE)
 #define FULUMA_POINT_ROLE_IN_BOX0
 #endif
@@ -73,7 +74,7 @@ struct Varyings
     float4 clipBoxRayB : TEXCOORD8;
     float4 clipBoxRayC : TEXCOORD9;
 #endif
-#if defined(_FULUMA_2COLOR_GRADIENT_PROFILE)
+#if defined(FULUMA_POINT_TWO_COLOR)
     // Two-color gradient: the edge minus the core color times the radiance (the core color is in radianceInverseRange2).
     // One row more: 12 of 15 at most (general clip boxes).
     nointerpolation float3 gradientRadiance : TEXCOORD10;
@@ -137,13 +138,18 @@ Varyings FulumaPointLightVertex(Attributes input)
     output.viewVectorWS = positionWS - cameraPosition;
     float range2 = light.range * light.range;
     output.lightToCameraRange2 = float4(cameraPosition - light.position, range2);
+#if defined(FULUMA_POINT_CLOSED_FORM)
+    // The closed form reads no table: no slice, no remap.
+    uint slice = 0u;
+#else
     // Only profiles some light uses have a slice: the remap gives it (FulumaPointLightRenderPass.UpdateRemap). A profile
     // without one yet (-1) puts every vertex outside the clip volume: the light draws nothing this frame.
     float sliceOrNone = FulumaPointSliceOfProfile(light.profile);
     uint slice = (uint)max(sliceOrNone, 0.0);
     output.positionCS = sliceOrNone < 0.0 ? float4(-2.0, -2.0, 0.0, 1.0) : output.positionCS;
+#endif
     float3 radiance = light.radiance * FulumaPointLightScale(light.range);
-#if defined(_FULUMA_2COLOR_GRADIENT_PROFILE)
+#if defined(FULUMA_POINT_TWO_COLOR)
     // glow = core * Q + (edge - core) * Q_blend: both colors scaled here, once per vertex.
     float3 core;
     float3 edge;
@@ -218,11 +224,18 @@ FULUMA_POINT_VALUE FulumaPointLightScatteringInRegion(FulumaPointRay ray, float 
 }
 #endif
 
+// The table without clip boxes fetches the chord's near end before the scene depth is read (see below).
+#if !defined(FULUMA_CLIPPING) && !defined(FULUMA_POINT_CLOSED_FORM)
+#define FULUMA_POINT_EARLY_FETCH
+#endif
+
 // The light's glow at this pixel; exactly 0 where the ray misses the sphere, the scene hides it or clip boxes cut it
 // away.
 half4 FulumaPointLightGlow(Varyings input)
 {
+#if !defined(FULUMA_POINT_CLOSED_FORM)
     s_FulumaPointChordSlice = FulumaPointChordSliceOf(input);
+#endif
 
     float inverseViewLength = rsqrt(dot(input.viewVectorWS, input.viewVectorWS));
     float3 rayToLight, rayDirection;
@@ -241,11 +254,11 @@ half4 FulumaPointLightGlow(Varyings input)
     float near = max(ray.tClosest - halfChord, 0.0);
     float far = ray.tClosest + halfChord;
 
-#if !defined(FULUMA_CLIPPING)
+#if defined(FULUMA_POINT_EARLY_FETCH)
     // Unclipped: the near end doesn't depend on the scene, so its fetch is issued now and overlaps the depth read below;
     // the far end follows once the depth is known, and the difference and the 1 / H scale come last.
     FulumaPointConstants constants = FulumaMakePointConstants(ray, range2, inverseRange2);
-#if defined(_FULUMA_2COLOR_GRADIENT_PROFILE)
+#if defined(FULUMA_POINT_TWO_COLOR)
     float4 tableNear = FulumaSamplePointTables(ray, constants, near);
 #else
     float2 tableNear = FulumaSamplePointChordTable(ray, constants, near);
@@ -254,7 +267,7 @@ half4 FulumaPointLightGlow(Varyings input)
 
     // Stop at the first opaque surface; a sphere behind the camera or behind the scene leaves here.
     far = min(far, FulumaSceneDistance(input.positionCS.xy, rayDirection));
-#if !defined(FULUMA_CLIPPING)
+#if defined(FULUMA_POINT_EARLY_FETCH)
     // No early return here: an empty chord (far == near) gives two equal fetches, a glow of exactly 0, and a branch would
     // let the compiler sink the near fetch below it, next to its use (measured in the DXBC).
     far = max(far, near);
@@ -270,7 +283,9 @@ half4 FulumaPointLightGlow(Varyings input)
         return half4(0.0, 0.0, 0.0, 0.0);
 
     FULUMA_POINT_VALUE scattering = FulumaPointLightScatteringInRegion(ray, range2, inverseRange2, region, near, far);
-#elif defined(_FULUMA_2COLOR_GRADIENT_PROFILE)
+#elif defined(FULUMA_POINT_CLOSED_FORM)
+    float scattering = FulumaPointLightScattering(ray, range2, inverseRange2, near, far);
+#elif defined(FULUMA_POINT_TWO_COLOR)
     float4 tableFar = FulumaSamplePointTables(ray, constants, far);
     float2 scattering = float2(FulumaPointChordDifference(tableNear.xy, tableFar.xy),
         FulumaPointChordDifference(tableNear.zw, tableFar.zw)) * constants.inverseH;
@@ -279,7 +294,7 @@ half4 FulumaPointLightGlow(Varyings input)
 #endif
 
     float fade = FulumaPointNearFade(input);
-#if defined(_FULUMA_2COLOR_GRADIENT_PROFILE)
+#if defined(FULUMA_POINT_TWO_COLOR)
     // The two colors' mix along the ray; never negative (the blend-weighted integral is at most the whole one, up to the
     // tables' rounding).
     float3 glow = input.radianceInverseRange2.xyz * scattering.x + input.gradientRadiance * scattering.y;

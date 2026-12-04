@@ -45,7 +45,7 @@ Code entry points for the usual suspects:
   `ClipBoxSlotsDrawer.cs`.
 - Variants: `Editor/Scripts/Build/FulumaShaderKeywords.cs` (schema; must match the shader's keywords),
   `FulumaShaderStrippingSource.cs` (Automatic rules; the GPU buffer type group per compiler platform from
-  `Runtime/Rendering/URP/GpuBufferApiSupport.cs`), `FulumaBufferTypeBuildCheck.cs` (the Custom-mode build warning).
+  `Runtime/Rendering/URP/GpuBufferApiSupport.cs`), `FulumaStrippingBuildCheck.cs` (the build warnings: Custom selections and excluded combinations that strip what a feature draws with).
 - Two URP paths: `FulumaSpotLightRenderPass.RenderGraph.cs` / `.Compatibility.cs` and the same pairs for
   `FulumaLightBufferPass` and `DownsampledLightBuffer`, sharing the draw loop. Which one compiles depends on the Editor
   (`FULUMA_RENDER_GRAPH` / `FULUMA_COMPATIBILITY_PATH`; design and measurements in `docs/dev/CompatibilityPath.md`).

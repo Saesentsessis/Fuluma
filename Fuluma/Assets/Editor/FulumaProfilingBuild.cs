@@ -73,7 +73,8 @@ public static class FulumaProfilingBuild
 	private static readonly (string group, int[] keep)[] RegistryPointVariants =
 	{
 		("depthSource", new[] { 0, 1 }), ("clipClass", new[] { 0 }), ("gpuBufferType", new[] { 0 }),
-		("pointLightProfileColor", new[] { 0 }), ("lookupTableAccuracy", new[] { 0 })
+		("pointLightProfileColor", new[] { 0 }), ("lookupTableAccuracy", new[] { 0 }),
+		("pointLightLookupTable", new[] { 0 }), ("scatteringPhase", new[] { 0 }), ("pointLightQuality", new[] { 0 })
 	};
 
 	private static readonly (string group, int[] keep)[] RegistryLightBufferVariants =
@@ -105,7 +106,8 @@ public static class FulumaProfilingBuild
 	private static readonly (string group, int[] keep)[] FastTablePointVariants =
 	{
 		("depthSource", new[] { 0 }), ("clipClass", new[] { 0 }), ("gpuBufferType", new[] { 0 }),
-		("pointLightProfileColor", new[] { 0 }), ("lookupTableAccuracy", new[] { 0 })
+		("pointLightProfileColor", new[] { 0 }), ("lookupTableAccuracy", new[] { 0 }),
+		("pointLightLookupTable", new[] { 0 }), ("scatteringPhase", new[] { 0 }), ("pointLightQuality", new[] { 0 })
 	};
 
 	// Spot variant combinations the Fast table build excludes: Accurate (quality 0) without the table (0).
@@ -114,8 +116,35 @@ public static class FulumaProfilingBuild
 		new[] { ("spotLightQuality", 0), ("spotLightLookupTable", 0) }
 	};
 
+	// What closedform_ab.sh draws (docs/dev/PointLightClosedFormStudy.md, "On device"): full resolution without MSAA, so the
+	// depth texture or the depth input attachment (whichever the phone's Vulkan driver gets), no clip boxes, structured
+	// buffers, range-scaled falloff. Spot lights: both phases, Accurate and Fast, the inner cone table on (Fast materials
+	// copy the holder's keyword), unprofiled.
+	private static readonly (string group, int[] keep)[] ClosedFormSpotVariants =
+	{
+		("depthSource", new[] { 0, 1 }), ("clipClass", new[] { 0 }),
+		("wideConePrecision", new[] { 0 }), ("scatteringPhase", new[] { 0, 1 }), ("distanceFalloff", new[] { 0 }),
+		("gpuBufferType", new[] { 0 }), ("spotLightQuality", new[] { 0, 1 }),
+		("spotLightLookupTable", new[] { 1 }), ("spotLightProfile", new[] { 0 })
+	};
+
+	// Point lights: the closed form only, both phases, Accurate and Fast (isotropic Fast LODs draw with the Accurate
+	// variant: ClosedFormPointExclusions).
+	private static readonly (string group, int[] keep)[] ClosedFormPointVariants =
+	{
+		("depthSource", new[] { 0, 1 }), ("clipClass", new[] { 0 }), ("gpuBufferType", new[] { 0 }),
+		("pointLightProfileColor", new[] { 0 }), ("lookupTableAccuracy", new[] { 0 }),
+		("pointLightLookupTable", new[] { 1 }), ("scatteringPhase", new[] { 0, 1 }), ("pointLightQuality", new[] { 0, 1 })
+	};
+
+	private static readonly (string group, int value)[][] ClosedFormPointExclusions =
+	{
+		new[] { ("scatteringPhase", 0), ("pointLightQuality", 1) }
+	};
+
 	private static readonly (string group, int keep)[] PointLutPointVariants =
 	{
+		// Both paths (the table and the closed form), both phases and qualities: the build compares them.
 		("clipClass", 0), ("gpuBufferType", 0)
 	};
 
@@ -142,11 +171,12 @@ public static class FulumaProfilingBuild
 	};
 
 	/// <summary>
-	/// Point shader groups <see cref="BuildAndroidVulkanEighthPlayer"/> pins (720 / 2 = 360 variants since near fade, falloff and lamp glare became material values; 540 when measured).
+	/// Point shader groups <see cref="BuildAndroidVulkanEighthPlayer"/> pins (360 variants: the table path without the
+	/// colored profiles, of 5760 since the closed form came back; 540 when measured).
 	/// </summary>
 	private static readonly (string group, int keep)[] EighthPointVariants =
 	{
-		("pointLightProfileColor", 0)
+		("pointLightProfileColor", 0), ("pointLightLookupTable", 0), ("scatteringPhase", 0), ("pointLightQuality", 0)
 	};
 
 	private static bool _matrixVariants;
@@ -177,6 +207,11 @@ public static class FulumaProfilingBuild
 	/// The spot light profile build (<see cref="BuildAndroidSpotProfilePlayer"/>).
 	/// </summary>
 	private static bool _spotProfileVariants;
+
+	/// <summary>
+	/// The point closed form build (<see cref="BuildAndroidClosedFormPlayer"/>).
+	/// </summary>
+	private static bool _closedFormVariants;
 
 	/// <summary>
 	/// <see cref="BuildAndroidVulkanAutomaticPlayer"/>.
@@ -418,6 +453,27 @@ public static class FulumaProfilingBuild
 	public static void BuildAndroidSpotProfileFromCommandLine() => RunFromCommandLine(BuildAndroidSpotProfilePlayer);
 
 	/// <summary>
+	/// The point closed form and spot atan measurement (<c>Builds/Profiling/closedform_ab.sh</c>): Vulkan only, the variants
+	/// it draws (<see cref="ClosedFormSpotVariants"/>, <see cref="ClosedFormPointVariants"/> without
+	/// <see cref="ClosedFormPointExclusions"/>, the light buffer pinned: unused at full resolution), at
+	/// <c>Builds/Profiling/Fuluma_closedform.apk</c>.
+	/// </summary>
+	public static bool BuildAndroidClosedFormPlayer()
+	{
+		_closedFormVariants = true;
+		try
+		{
+			return BuildAndroidPlayerWithApi(GraphicsDeviceType.Vulkan, "Builds/Profiling/Fuluma_closedform.apk");
+		}
+		finally
+		{
+			_closedFormVariants = false;
+		}
+	}
+
+	public static void BuildAndroidClosedFormFromCommandLine() => RunFromCommandLine(BuildAndroidClosedFormPlayer);
+
+	/// <summary>
 	/// The point light lookup table showcase: Vulkan only, the variants of <see cref="_pointLutVariants"/>, at
 	/// <c>Builds/Profiling/Fuluma_lut.apk</c> (same application id as the other profiling players).
 	/// </summary>
@@ -626,6 +682,21 @@ public static class FulumaProfilingBuild
 				DenyAllBut(stripping, pointSchema, FastTablePointVariants, pointChanged);
 				DenyAllBut(stripping, lightBufferSchema, RegistryLightBufferVariants, lightBufferChanged);
 				AssignPointLightShaders();
+			}
+
+			if (_closedFormVariants)
+			{
+				DenyAllBut(stripping, schema, ClosedFormSpotVariants, changed);
+				DenyAllBut(stripping, pointSchema, ClosedFormPointVariants, pointChanged);
+				DenyAllBut(stripping, lightBufferSchema, RegistryLightBufferVariants, lightBufferChanged);
+				foreach (var combination in ClosedFormPointExclusions)
+				{
+					var exclusion = stripping.AddExclusion(pointSchema);
+					foreach (var (groupId, value) in combination)
+						exclusion.SetValue(pointSchema, pointSchema.IndexOf(groupId), value);
+
+					exclusions.Add(exclusion);
+				}
 			}
 
 			if (_fastTableVariants)

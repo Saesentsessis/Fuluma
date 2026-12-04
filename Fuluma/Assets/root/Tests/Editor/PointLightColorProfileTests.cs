@@ -59,9 +59,10 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		private static LightContribution Render(LightProfile[] profiles, ushort profile, LookupTableBaking baking, out Ray[] rays,
 			Vector3? position = null, bool keepBox = false, Action<RenderScene> extraLights = null,
 			Action<FulumaPointLightRenderPass> afterLitRender = null,
-			PointLightLookupAccuracy accuracy = PointLightLookupAccuracy.SqrtChordColumns)
+			PointLightLookupAccuracy accuracy = PointLightLookupAccuracy.SqrtChordColumns, bool colors = true)
 		{
 			using var scene = new RenderScene(1, Size);
+			scene.UseProfileFeatures(true, true, true, colors);
 			scene.SetCamera(Vector3.zero, Vector3.forward);
 			scene.UseScattering(ScatteringPhase.Isotropic, 0f, DistanceFalloff.RangeScaled, LampGlare.None);
 			scene.UsePointLightLookupTable(PointLightChordTable.Rows, baking);
@@ -70,17 +71,16 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 			var data = RenderScene.DefaultTestPointLight();
 			data.Range = Range;
-			data.Profile = profile;
 			var at = position ?? LightPosition;
 			if (keepBox)
 			{
 				var box = scene.AddClipBox(Matrix4x4.Translate(at), new ClipBoxData { Size = Vector3.one * (2.5f * Range) });
 				scene.UseClipBoxes(true, FulumaSpotLightRenderPass.MinClipBoxPieces);
-				scene.AddPointLight(at, data, ClipBoxReference.Keep(box));
+				scene.AddPointLight(at, data, profile, ClipBoxReference.Keep(box));
 			}
 			else
 			{
-				scene.AddPointLight(at, data);
+				scene.AddPointLight(at, data, profile);
 			}
 
 			extraLights?.Invoke(scene);
@@ -226,9 +226,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				var rendered = Render(new[] { profile }, 1, baking, out var rays, afterLitRender: pass =>
 				{
 					Assert.IsNotNull(pass.ColoredTable, "A colored profile in use has a gradient table.");
-					Assert.GreaterOrEqual(pass.ColoredSliceOfProfile(1), 0, "The colored profile has a gradient slice.");
+					Assert.GreaterOrEqual(pass.ColoredSliceOfProfile(profile), 0, "The colored profile has a gradient slice.");
 					Assert.AreEqual(-1, pass.ColoredSliceOfProfile(0), "The Scattering settings never do.");
-					Assert.IsTrue(pass.LastCullingPartitionedByColor, "Culling orders the lights by color.");
+					Assert.IsTrue(pass.LastCullingPartitionedByProfile, "Culling orders the lights by color.");
 				});
 
 				AssertClose(rendered, (x, y) => BruteForce(rays[y * Size + x], profile), anisotropy > 0f ? 0.04 : 0.03, 0.015,
@@ -277,6 +277,36 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				var plain = Render(new[] { monochrome }, 1, LookupTableBaking.PreferGpuCompute);
 				var linear = Linear(tint);
 				AssertClose(coloredGlow, (x, y) => Rgb(plain.Pixel(x, y)) * linear, 0.005, 0.002, "same colors");
+			}
+			finally
+			{
+				Object.DestroyImmediate(colored);
+				Object.DestroyImmediate(monochrome);
+			}
+		}
+
+		/// <summary>
+		/// Point Light Profile Colors off: a two-color profile draws monochrome, its own chord integral in the light's color
+		/// (what the same profile without color draws), through the chord table, not ordered by color.
+		/// </summary>
+		[Test]
+		public void Render_ProfileColorsOff_TwoColorProfileDrawsMonochrome()
+		{
+			var colored = Profile(LightProfileSource.Model, 0.4f, new Color(1f, 0.45f, 0.1f), new Color(0.15f, 0.4f, 1f));
+			var monochrome = Profile(LightProfileSource.Model, 0.4f, Color.white, Color.white);
+			monochrome.ColorMode = LightProfileColorMode.None;
+			try
+			{
+				var degraded = Render(new[] { colored }, 1, LookupTableBaking.PreferGpuCompute, out _, colors: false,
+					afterLitRender: pass =>
+					{
+						Assert.AreEqual(-1, pass.ColoredSliceOfProfile(colored), "No gradient slice with the colors off.");
+						Assert.GreaterOrEqual(pass.SliceOfProfile(colored), 0, "Its chord slice.");
+						Assert.IsFalse(pass.LastCullingPartitionedByProfile, "Not ordered by color.");
+					});
+				var plain = Render(new[] { monochrome }, 1, LookupTableBaking.PreferGpuCompute);
+				Assert.Greater(plain.MaxLuminance, 0f);
+				AssertClose(degraded, (x, y) => Rgb(plain.Pixel(x, y)), 0.005, 0.002, "colors off");
 			}
 			finally
 			{
@@ -336,7 +366,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				var clipped = Render(new[] { profile }, 1, LookupTableBaking.PreferGpuCompute, keepBox: true, afterLitRender: pass =>
 				{
 					Assert.IsTrue(pass.LastCullingPartitionedByClipClass, "The light draws with a clip variant.");
-					Assert.IsTrue(pass.LastCullingPartitionedByColor, "The colored one.");
+					Assert.IsTrue(pass.LastCullingPartitionedByProfile, "The colored one.");
 				});
 				AssertClose(clipped, (x, y) => Rgb(unclipped.Pixel(x, y)), 0.005, 0.002, "keep box");
 			}
@@ -365,7 +395,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			try
 			{
 				var both = Render(new[] { colored }, 1, LookupTableBaking.PreferGpuCompute, extraLights: AddMonochrome,
-					afterLitRender: pass => Assert.IsTrue(pass.LastCullingPartitionedByColor));
+					afterLitRender: pass => Assert.IsTrue(pass.LastCullingPartitionedByProfile));
 				var coloredAlone = Render(new[] { colored }, 1, LookupTableBaking.PreferGpuCompute);
 				var monochromeAlone = Render(new[] { colored }, 0, LookupTableBaking.PreferGpuCompute, position: other);
 				AssertClose(both, (x, y) => Rgb(coloredAlone.Pixel(x, y)) + Rgb(monochromeAlone.Pixel(x, y)), 0.005, 0.002,
@@ -374,7 +404,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				// No profile with color: no ordering by color, no colored draws.
 				colored.ColorMode = LightProfileColorMode.None;
 				Render(new[] { colored }, 1, LookupTableBaking.PreferGpuCompute, extraLights: AddMonochrome,
-					afterLitRender: pass => Assert.IsFalse(pass.LastCullingPartitionedByColor));
+					afterLitRender: pass => Assert.IsFalse(pass.LastCullingPartitionedByProfile));
 			}
 			finally
 			{

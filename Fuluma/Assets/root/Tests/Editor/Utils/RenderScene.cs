@@ -80,10 +80,16 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		private readonly int _size;
 
 		private readonly List<Object> _objects = new();
-		private readonly List<(Vector3 position, Quaternion rotation, SpotLightData data)> _lightPlacements = new();
+		private readonly List<(Vector3 position, Quaternion rotation, SpotLightData data, int profile)> _lightPlacements = new();
 		private readonly List<LightHandle> _lights = new();
+
+		/// <summary>
+		/// Per light in <see cref="_lights"/>, its profile index into <see cref="_spotProfiles"/> or
+		/// <see cref="_pointProfiles"/> (1 for the first; 0: none).
+		/// </summary>
+		private readonly List<int> _lightProfiles = new();
 		private readonly List<ClipBoxReference[]> _lightBoxes = new();
-		private readonly List<(Vector3 position, PointLightData data, ClipBoxReference[] boxes, bool dynamic)> _pointLightPlacements = new();
+		private readonly List<(Vector3 position, PointLightData data, ClipBoxReference[] boxes, bool dynamic, int profile)> _pointLightPlacements = new();
 		private readonly List<GameObject> _lightObjects = new();
 		private readonly List<ClipBoxHandle> _boxes = new();
 		private readonly Camera _camera;
@@ -102,10 +108,14 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		private bool _pointLodsReplaced;
 		private bool _pointLookupReplaced;
 		private int _previousPointLookupRows;
-		private bool _pointProfilesReplaced;
-		private LightProfile[] _previousPointProfiles;
-		private bool _spotProfilesReplaced;
-		private LightProfile[] _previousSpotProfiles;
+
+		/// <summary>
+		/// The profiles the scene's lights name by index (<see cref="UseSpotLightProfiles"/>, <see cref="UsePointLightProfiles"/>).
+		/// </summary>
+		private LightProfile[] _spotProfiles = System.Array.Empty<LightProfile>();
+		private LightProfile[] _pointProfiles = System.Array.Empty<LightProfile>();
+		private bool _profileFeaturesReplaced;
+		private FidelityFeatures _previousProfileFeatures;
 		private LookupTableBaking _previousPointLookupBaking;
 		private bool _pointLookupAccuracyReplaced;
 		private PointLightLookupAccuracy _previousPointLookupAccuracy;
@@ -131,6 +141,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		private bool _previousWideCones;
 		private bool _spotLookupTableReplaced;
 		private bool _previousSpotLookupTable;
+		private bool _pointLookupTableReplaced;
+		private bool _previousPointLookupTable;
 		private bool _lightsReplaced;
 		private LightBufferLights _previousLights;
 		private float _previousLargeScreenSize;
@@ -198,6 +210,14 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			// The spot lights' default inner cone (the shared lookup table), whatever the renderer asset says (tests opt out to
 			// check the quadrature).
 			UseSpotLightLookupTable(true);
+
+			// Unprofiled point lights through the lookup table (the feature's default), whatever the renderer asset says (tests
+			// opt in to the closed form).
+			UsePointLightClosedForm(false);
+
+			// Profiles and their colors drawn for both light types (the feature's defaults), whatever the renderer asset says
+			// (tests opt out to check the degraded looks).
+			UseProfileFeatures(true, true, true, true);
 
 			// The spot lights' Accurate path at every LOD (the built-in LODs' meshes and screen sizes), whatever descriptor the
 			// renderer asset has (Fast LODs would leave the brute-force tests); tests opt in to theirs.
@@ -324,9 +344,17 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		public void AddLight(Vector3 position, Quaternion rotation) => AddLight(position, rotation, DefaultTestLight());
 
 		public void AddLight(Vector3 position, Quaternion rotation, SpotLightData data)
+			=> AddLight(position, rotation, data, 0);
+
+		/// <summary>
+		/// A spot light with the scene's spot light profile <paramref name="profile"/> (<see cref="UseSpotLightProfiles"/>: 1
+		/// for the first; 0 or an empty entry: none), set through <see cref="LightStore.SetProfile"/>, and optional clip
+		/// boxes.
+		/// </summary>
+		public void AddLight(Vector3 position, Quaternion rotation, SpotLightData data, int profile, params ClipBoxReference[] boxes)
 		{
-			_lightPlacements.Add((position, rotation, data));
-			_lightBoxes.Add(null);
+			_lightPlacements.Add((position, rotation, data, profile));
+			_lightBoxes.Add(boxes.Length > 0 ? boxes : null);
 		}
 
 		/// <summary>
@@ -334,20 +362,28 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		/// </summary>
 		public void AddPointLight(Vector3 position) => AddPointLight(position, DefaultTestPointLight());
 
-		public void AddPointLight(Vector3 position, PointLightData data) => _pointLightPlacements.Add((position, data, null, false));
+		public void AddPointLight(Vector3 position, PointLightData data) => _pointLightPlacements.Add((position, data, null, false, 0));
+
+		/// <summary>
+		/// A point light with the scene's point light profile <paramref name="profile"/> (<see cref="UsePointLightProfiles"/>:
+		/// 1 for the first; 0 or an empty entry: none), set through <see cref="LightStore.SetProfile"/>, and optional clip
+		/// boxes.
+		/// </summary>
+		public void AddPointLight(Vector3 position, PointLightData data, int profile, params ClipBoxReference[] boxes)
+			=> _pointLightPlacements.Add((position, data, boxes.Length > 0 ? boxes : null, false, profile));
 
 		/// <summary>
 		/// A point light in the dynamic pool (following its own GameObject) whatever <see cref="UseDynamicLights"/> says, so
 		/// one render can mix both pools.
 		/// </summary>
-		public void AddDynamicPointLight(Vector3 position, PointLightData data)
-			=> _pointLightPlacements.Add((position, data, null, true));
+		public void AddDynamicPointLight(Vector3 position, PointLightData data, int profile = 0)
+			=> _pointLightPlacements.Add((position, data, null, true, profile));
 
 		/// <summary>
 		/// A point light limited by clip boxes (added with <see cref="AddClipBox"/>).
 		/// </summary>
 		public void AddPointLight(Vector3 position, PointLightData data, params ClipBoxReference[] boxes)
-			=> _pointLightPlacements.Add((position, data, boxes, false));
+			=> _pointLightPlacements.Add((position, data, boxes, false, 0));
 
 		/// <summary>
 		/// The feature's point light proxy LODs until <see cref="Dispose"/> (null: the built-in set).
@@ -395,31 +431,64 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		}
 
 		/// <summary>
-		/// The feature's point light profiles until <see cref="Dispose"/> (none for every test unless set).
+		/// The profiles the scene's point lights name by index (<see cref="AddPointLight(Vector3, PointLightData, int, ClipBoxReference[])"/>: 1
+		/// for the first entry). Lights already in the store (a call from <see cref="OnNextCamera"/>) get their new entry at
+		/// once.
 		/// </summary>
 		public void UsePointLightProfiles(params LightProfile[] profiles)
 		{
-			if (_pointProfilesReplaced == false)
-			{
-				_previousPointProfiles = Feature.PointLightProfiles;
-				_pointProfilesReplaced = true;
-			}
-
-			Feature.PointLightProfiles = profiles;
+			_pointProfiles = profiles ?? System.Array.Empty<LightProfile>();
+			ApplyLiveProfiles(FakeLightType.Point);
 		}
 
 		/// <summary>
-		/// The feature's spot light profiles until <see cref="Dispose"/> (none for every test unless set).
+		/// The profiles the scene's spot lights name by index (<see cref="AddLight(Vector3, Quaternion, SpotLightData, int, ClipBoxReference[])"/>:
+		/// 1 for the first entry). Lights already in the store get their new entry at once.
 		/// </summary>
 		public void UseSpotLightProfiles(params LightProfile[] profiles)
 		{
-			if (_spotProfilesReplaced == false)
+			_spotProfiles = profiles ?? System.Array.Empty<LightProfile>();
+			ApplyLiveProfiles(FakeLightType.Spot);
+		}
+
+		/// <summary>
+		/// The feature's Spot / Point Light Profiles and Profile Colors fidelity features until <see cref="Dispose"/> (all on
+		/// unless set).
+		/// </summary>
+		public void UseProfileFeatures(bool spotProfiles, bool spotColors, bool pointProfiles, bool pointColors)
+		{
+			if (_profileFeaturesReplaced == false)
 			{
-				_previousSpotProfiles = Feature.SpotLightProfiles;
-				_spotProfilesReplaced = true;
+				_previousProfileFeatures = Feature.FidelityFeatures;
+				_profileFeaturesReplaced = true;
 			}
 
-			Feature.SpotLightProfiles = profiles;
+			Feature.UseSpotLightProfiles = spotProfiles;
+			Feature.UseSpotLightProfileColors = spotColors;
+			Feature.UsePointLightProfiles = pointProfiles;
+			Feature.UsePointLightProfileColors = pointColors;
+		}
+
+		/// <summary>
+		/// The scene profile of index <paramref name="index"/> for a light of <paramref name="type"/> (null for 0 or past the
+		/// list).
+		/// </summary>
+		private LightProfile ProfileAt(FakeLightType type, int index)
+		{
+			var profiles = type == FakeLightType.Point ? _pointProfiles : _spotProfiles;
+			return index > 0 && index <= profiles.Length ? profiles[index - 1] : null;
+		}
+
+		/// <summary>
+		/// Sets every live light of <paramref name="type"/> to its profile entry again.
+		/// </summary>
+		private void ApplyLiveProfiles(FakeLightType type)
+		{
+			for (var i = 0; i < _lights.Count; i++)
+			{
+				if (_lights[i].Type == type)
+					Feature.Store.SetProfile(_lights[i], ProfileAt(type, _lightProfiles[i]));
+			}
 		}
 
 		/// <summary>
@@ -457,7 +526,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		/// </summary>
 		public void AddLight(Vector3 position, Quaternion rotation, SpotLightData data, params ClipBoxReference[] boxes)
 		{
-			_lightPlacements.Add((position, rotation, data));
+			_lightPlacements.Add((position, rotation, data, 0));
 			_lightBoxes.Add(boxes);
 		}
 
@@ -574,6 +643,19 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 
 			_spotLookupTableReplaced = true;
 			Feature.UseSpotLightLookupTable = enabled;
+		}
+
+		/// <summary>
+		/// Unprofiled point lights in closed form (the feature's Point Light Lookup Table off) or through the lookup table
+		/// until <see cref="Dispose"/> (the table unless set, the feature's default).
+		/// </summary>
+		public void UsePointLightClosedForm(bool closedForm)
+		{
+			if (_pointLookupTableReplaced == false)
+				_previousPointLookupTable = Feature.UsePointLightLookupTable;
+
+			_pointLookupTableReplaced = true;
+			Feature.UsePointLightLookupTable = closedForm == false;
 		}
 
 		/// <summary>
@@ -766,6 +848,11 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			feature.LampGlare = Feature.LampGlare;
 			feature.UseNearPlaneFade = Feature.UseNearPlaneFade;
 			feature.UseSpotLightLookupTable = Feature.UseSpotLightLookupTable;
+			feature.UsePointLightLookupTable = Feature.UsePointLightLookupTable;
+			feature.UseSpotLightProfiles = Feature.UseSpotLightProfiles;
+			feature.UseSpotLightProfileColors = Feature.UseSpotLightProfileColors;
+			feature.UsePointLightProfiles = Feature.UsePointLightProfiles;
+			feature.UsePointLightProfileColors = Feature.UsePointLightProfileColors;
 
 			_rendererData.rendererFeatures.Add(feature);
 			_rendererData.SetDirty();
@@ -824,7 +911,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		{
 			for (var i = 0; i < _lightPlacements.Count; i++)
 			{
-				var (position, rotation, data) = _lightPlacements[i];
+				var (position, rotation, data, profile) = _lightPlacements[i];
 				LightHandle handle;
 				if (_dynamicLights)
 				{
@@ -838,12 +925,15 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 					handle = Feature.Store.AddSpotLight(new Placement { Position = position, Rotation = rotation }, data);
 				}
 				_lights.Add(handle);
+				_lightProfiles.Add(profile);
+				if (profile != 0)
+					Assert.IsTrue(Feature.Store.SetProfile(handle, ProfileAt(FakeLightType.Spot, profile)), "Profile of a test light.");
 
 				if (_lightBoxes[i] != null)
 					Assert.IsTrue(Feature.Store.SetClipBoxes(handle, _lightBoxes[i]), "Clip boxes of a test light.");
 			}
 
-			foreach (var (position, data, boxes, dynamic) in _pointLightPlacements)
+			foreach (var (position, data, boxes, dynamic, profile) in _pointLightPlacements)
 			{
 				LightHandle handle;
 				if (_dynamicLights || dynamic)
@@ -859,6 +949,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 				}
 
 				_lights.Add(handle);
+				_lightProfiles.Add(profile);
+				if (profile != 0)
+					Assert.IsTrue(Feature.Store.SetProfile(handle, ProfileAt(FakeLightType.Point, profile)), "Profile of a test point light.");
 
 				if (boxes != null)
 					Assert.IsTrue(Feature.Store.SetClipBoxes(handle, boxes), "Clip boxes of a test point light.");
@@ -871,6 +964,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 				Feature.Store.Remove(handle);
 
 			_lights.Clear();
+			_lightProfiles.Clear();
 
 			foreach (var go in _lightObjects)
 				Object.DestroyImmediate(go);
@@ -955,11 +1049,13 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			if (_pointLodsReplaced)
 				Feature.UsePointLightLods = _previousPointLods;
 
-			if (_pointProfilesReplaced)
-				Feature.PointLightProfiles = _previousPointProfiles;
-
-			if (_spotProfilesReplaced)
-				Feature.SpotLightProfiles = _previousSpotProfiles;
+			if (_profileFeaturesReplaced)
+			{
+				Feature.UseSpotLightProfiles = (_previousProfileFeatures & FidelityFeatures.SpotLightProfiles) != 0;
+				Feature.UseSpotLightProfileColors = (_previousProfileFeatures & FidelityFeatures.SpotLightProfileColors) != 0;
+				Feature.UsePointLightProfiles = (_previousProfileFeatures & FidelityFeatures.PointLightProfiles) != 0;
+				Feature.UsePointLightProfileColors = (_previousProfileFeatures & FidelityFeatures.PointLightProfileColors) != 0;
+			}
 
 			if (_profileSlotsReplaced)
 			{
@@ -993,6 +1089,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 
 			if (_spotLookupTableReplaced)
 				Feature.UseSpotLightLookupTable = _previousSpotLookupTable;
+
+			if (_pointLookupTableReplaced)
+				Feature.UsePointLightLookupTable = _previousPointLookupTable;
 
 			if (_lightsReplaced)
 			{
