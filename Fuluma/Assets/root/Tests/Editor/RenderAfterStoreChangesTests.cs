@@ -160,15 +160,15 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 			// Data changes.
 			var spot = lights[0];
-			spot.SpotData.Range = 5f;
-			spot.SpotData.Intensity = 2f;
-			spot.SpotData.Color = new Color32(255, 160, 80, 255);
-			Assert.IsTrue(store.SetSpotLight(spot.Handle, spot.SpotData));
+			spot.Data.Spot.Range = 5f;
+			spot.Data.Spot.Intensity = 2f;
+			spot.Data.Spot.Color = new Color32(255, 160, 80, 255);
+			Assert.IsTrue(store.SetSpotLight(spot.Handle, spot.Data.Spot));
 
 			var point = lights[4];
 			Assert.IsTrue(point.IsPoint && point.Dynamic == false, "The description's order changed: light 4 should be a static point light.");
-			point.PointData.Range = 4f;
-			Assert.IsTrue(store.SetPointLight(point.Handle, point.PointData));
+			point.Data.Point.Range = 4f;
+			Assert.IsTrue(store.SetPointLight(point.Handle, point.Data.Point));
 
 			// Moves: a static light through the store, a dynamic one through its Transform.
 			var moved = lights[1];
@@ -250,14 +250,14 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			if (light.IsPoint)
 			{
 				light.Handle = light.Dynamic
-					? store.AddPointLight(light.Object.transform, light.PointData)
-					: store.AddPointLight((float3)light.Position, light.PointData);
+					? store.AddPointLight(light.Object.transform, light.Data.Point)
+					: store.AddPointLight((float3)light.Position, light.Data.Point);
 			}
 			else
 			{
 				light.Handle = light.Dynamic
-					? store.AddSpotLight(light.Object.transform, light.SpotData)
-					: store.AddSpotLight(new Placement { Position = light.Position, Rotation = light.Rotation }, light.SpotData);
+					? store.AddSpotLight(light.Object.transform, light.Data.Spot)
+					: store.AddSpotLight(new Placement { Position = light.Position, Rotation = light.Rotation }, light.Data.Spot);
 			}
 
 			if (light.Boxes.Count > 0)
@@ -326,8 +326,10 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			public bool Dynamic;
 			public Vector3 Position;
 			public Quaternion Rotation = Quaternion.identity;
-			public SpotLightData SpotData;
-			public PointLightData PointData;
+			/// <summary>
+			/// The light's data, of its type (the point flag).
+			/// </summary>
+			public UnionLightData Data;
 			public readonly List<(TestBox box, ClipBoxRole role)> Boxes = new();
 			public LightHandle Handle;
 			public GameObject Object;
@@ -336,14 +338,14 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			{
 				var data = RenderScene.DefaultTestLight();
 				data.Range = range;
-				return new TestLight { Dynamic = dynamic, Position = position, Rotation = Quaternion.LookRotation(direction), SpotData = data };
+				return new TestLight { Dynamic = dynamic, Position = position, Rotation = Quaternion.LookRotation(direction), Data = data };
 			}
 
 			public static TestLight Point(bool dynamic, Vector3 position, float range)
 			{
 				var data = RenderScene.DefaultTestPointLight();
 				data.Range = range;
-				return new TestLight { IsPoint = true, Dynamic = dynamic, Position = position, PointData = data };
+				return new TestLight { IsPoint = true, Dynamic = dynamic, Position = position, Data = data };
 			}
 
 			public TestLight With(TestBox box, ClipBoxRole role)

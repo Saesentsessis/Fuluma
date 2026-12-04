@@ -98,6 +98,35 @@ public static class FulumaProfilingBuild
 		("upsample", new[] { 0 }), ("lightBufferDepth", new[] { 0 })
 	};
 
+	/// <summary>
+	/// The Fast spot table build (<see cref="BuildAndroidFastTablePlayer"/>).
+	/// </summary>
+	private static bool _fastTableVariants;
+
+	// What fasttable_matrix.sh draws: spot lights only (the point shader is never drawn: one variant), Fast with and
+	// without the table and Accurate with it (Accurate without the table is excluded), both phases; the rest as the
+	// registry build.
+	private static readonly (string group, int[] keep)[] FastTableSpotVariants =
+	{
+		("depthSource", new[] { 0, 1 }), ("nearPlaneFade", new[] { 1 }), ("clipClass", new[] { 0 }),
+		("wideConePrecision", new[] { 0 }), ("scatteringPhase", new[] { 0, 1 }), ("distanceFalloff", new[] { 0 }),
+		("lampGlare", new[] { 0 }), ("gpuBufferType", new[] { 0 }), ("spotLightQuality", new[] { 0, 1 }),
+		("spotLightLookupTable", new[] { 0, 1 })
+	};
+
+	private static readonly (string group, int[] keep)[] FastTablePointVariants =
+	{
+		("depthSource", new[] { 0 }), ("nearPlaneFade", new[] { 1 }), ("clipClass", new[] { 0 }),
+		("distanceFalloff", new[] { 0 }), ("lampGlare", new[] { 0 }), ("gpuBufferType", new[] { 0 }),
+		("pointLightProfileColor", new[] { 0 }), ("lookupTableAccuracy", new[] { 0 })
+	};
+
+	// Spot variant combinations the Fast table build excludes: Accurate (quality 0) without the table (0).
+	private static readonly (string group, int value)[][] FastTableSpotExclusions =
+	{
+		new[] { ("spotLightQuality", 0), ("spotLightLookupTable", 0) }
+	};
+
 	private static readonly (string group, int keep)[] PointLutPointVariants =
 	{
 		("clipClass", 0), ("distanceFalloff", 0), ("lampGlare", 0), ("gpuBufferType", 0)
@@ -210,6 +239,151 @@ public static class FulumaProfilingBuild
 	public static bool BuildAndroidVulkanPlayer() => BuildAndroidPlayerWithApi(GraphicsDeviceType.Vulkan, AndroidVulkanPlayerPath);
 
 	/// <summary>
+	/// <see cref="BuildAndroidVulkanPlayer"/> with Automatic stripping (the variants the renderer's features can draw, what
+	/// a user's build keeps) instead of every variant, at <c>Builds/Profiling/Fuluma_vulkan_auto.apk</c>.
+	/// </summary>
+	public static bool BuildAndroidVulkanAutomaticPlayer()
+	{
+		_automaticStripping = true;
+		try
+		{
+			return BuildAndroidPlayerWithApi(GraphicsDeviceType.Vulkan, "Builds/Profiling/Fuluma_vulkan_auto.apk");
+		}
+		finally
+		{
+			_automaticStripping = false;
+		}
+	}
+
+	public static void BuildAndroidVulkanAutomaticFromCommandLine() => RunFromCommandLine(BuildAndroidVulkanAutomaticPlayer);
+
+	/// <summary>
+	/// <see cref="BuildAndroidVulkanAutomaticPlayer"/>.
+	/// </summary>
+	private static bool _automaticStripping;
+
+	/// <summary>
+	/// <see cref="BuildAndroidVulkanPlayer"/> with an eighth of every variant, at <c>Builds/Profiling/Fuluma_vulkan_eighth.apk</c>:
+	/// three two-value groups of each light shader pinned to their defaults (<see cref="EighthSpotVariants"/>,
+	/// <see cref="EighthPointVariants"/>), every clip class, depth source and GPU buffer type kept. Shader memory
+	/// against the variant count without compiling every variant (hours).
+	/// </summary>
+	public static bool BuildAndroidVulkanEighthPlayer()
+	{
+		_eighthVariants = true;
+		try
+		{
+			return BuildAndroidPlayerWithApi(GraphicsDeviceType.Vulkan, "Builds/Profiling/Fuluma_vulkan_eighth.apk");
+		}
+		finally
+		{
+			_eighthVariants = false;
+		}
+	}
+
+	public static void BuildAndroidVulkanEighthFromCommandLine() => RunFromCommandLine(BuildAndroidVulkanEighthPlayer);
+
+	/// <summary>
+	/// The clip box measurement (vertex cost of the clip box loops): Vulkan, every clip class in every GPU buffer type
+	/// (<see cref="ClipLoopSpotVariants"/>), the point shader and light buffer pinned, at
+	/// <c>Builds/Profiling/Fuluma_cliploop.apk</c>.
+	/// </summary>
+	public static bool BuildAndroidClipLoopPlayer()
+	{
+		_clipLoopVariants = true;
+		try
+		{
+			return BuildAndroidPlayerWithApi(GraphicsDeviceType.Vulkan, "Builds/Profiling/Fuluma_cliploop.apk");
+		}
+		finally
+		{
+			_clipLoopVariants = false;
+		}
+	}
+
+	public static void BuildAndroidClipLoopFromCommandLine() => RunFromCommandLine(BuildAndroidClipLoopPlayer);
+
+	/// <summary>
+	/// <see cref="BuildAndroidClipLoopPlayer"/>.
+	/// </summary>
+	private static bool _clipLoopVariants;
+
+	/// <summary>
+	/// Spot variants <see cref="BuildAndroidClipLoopPlayer"/> keeps, only what <c>cliploop_matrix.sh</c> draws (24): both
+	/// depth sources (which one a phone uses isn't logged), the one-box, pair and general clip classes (every light is in a
+	/// room), structured and 64 KB constant buffers (Mali's Vulkan drivers bind 64 KB), the inner cone table on (the
+	/// renderer's setting); Accurate, isotropic, default falloff and glare. A development player logs a missing variant.
+	/// </summary>
+	private static readonly (string group, int[] keep)[] ClipLoopSpotVariants =
+	{
+		("depthSource", new[] { 0, 1 }), ("nearPlaneFade", new[] { 1 }), ("clipClass", new[] { 1, 2, 5 }),
+		("wideConePrecision", new[] { 0 }), ("scatteringPhase", new[] { 0 }), ("distanceFalloff", new[] { 0 }),
+		("lampGlare", new[] { 0 }), ("gpuBufferType", new[] { 0, 2 }), ("spotLightQuality", new[] { 0 }),
+		("spotLightLookupTable", new[] { 1 })
+	};
+
+	/// <summary>
+	/// <see cref="BuildAndroidVulkanEighthPlayer"/> with Android's Shader Variant Loading settings overridden for this build
+	/// only (<c>-fulumaShaderChunkSize &lt;MB&gt; -fulumaShaderChunkCount &lt;n&gt;</c>; count 0 = unlimited), at
+	/// <c>Builds/Profiling/Fuluma_vulkan_eighth_c{size}x{count}.apk</c>. The previous override, size and count are
+	/// restored afterwards (the project's Player settings are the user's).
+	/// </summary>
+	public static void BuildAndroidVulkanEighthChunkedFromCommandLine() => RunFromCommandLine(() =>
+	{
+		var arguments = Environment.GetCommandLineArgs();
+		int Argument(string name)
+		{
+			var index = Array.IndexOf(arguments, name);
+			return index >= 0 && index + 1 < arguments.Length && int.TryParse(arguments[index + 1], out var value)
+				? value
+				: throw new ArgumentException($"{name} <int> is required.");
+		}
+
+		var size = Argument("-fulumaShaderChunkSize");
+		var count = Argument("-fulumaShaderChunkCount");
+		var overridden = PlayerSettings.GetOverrideShaderChunkSettingsForPlatform(BuildTarget.Android);
+		var previousSize = PlayerSettings.GetShaderChunkSizeInMBForPlatform(BuildTarget.Android);
+		var previousCount = PlayerSettings.GetShaderChunkCountForPlatform(BuildTarget.Android);
+		_eighthVariants = true;
+		try
+		{
+			PlayerSettings.SetOverrideShaderChunkSettingsForPlatform(BuildTarget.Android, true);
+			PlayerSettings.SetShaderChunkSizeInMBForPlatform(BuildTarget.Android, size);
+			PlayerSettings.SetShaderChunkCountForPlatform(BuildTarget.Android, count);
+			Debug.Log($"[Fuluma] Shader variant loading for this build: chunk size {size} MB, chunk count {count}.");
+			return BuildAndroidPlayerWithApi(GraphicsDeviceType.Vulkan, $"Builds/Profiling/Fuluma_vulkan_eighth_c{size}x{count}.apk");
+		}
+		finally
+		{
+			_eighthVariants = false;
+			PlayerSettings.SetShaderChunkSizeInMBForPlatform(BuildTarget.Android, previousSize);
+			PlayerSettings.SetShaderChunkCountForPlatform(BuildTarget.Android, previousCount);
+			PlayerSettings.SetOverrideShaderChunkSettingsForPlatform(BuildTarget.Android, overridden);
+		}
+	});
+
+	/// <summary>
+	/// <see cref="BuildAndroidVulkanEighthPlayer"/>.
+	/// </summary>
+	private static bool _eighthVariants;
+
+	/// <summary>
+	/// Spot shader groups <see cref="BuildAndroidVulkanEighthPlayer"/> pins (17280 / 8 = 2160 variants).
+	/// </summary>
+	private static readonly (string group, int keep)[] EighthSpotVariants =
+	{
+		("distanceFalloff", 0), ("lampGlare", 0), ("wideConePrecision", 0)
+	};
+
+	/// <summary>
+	/// Point shader groups <see cref="BuildAndroidVulkanEighthPlayer"/> pins (4320 / 8 = 540 variants).
+	/// </summary>
+	private static readonly (string group, int keep)[] EighthPointVariants =
+	{
+		("distanceFalloff", 0), ("lampGlare", 0), ("pointLightProfileColor", 0)
+	};
+
+	/// <summary>
 	/// The lookup table registry measurement (<c>Builds/Profiling/registry_matrix.sh</c>): Vulkan only, exactly the variants
 	/// it draws (<see cref="RegistrySpotVariants"/>, <see cref="RegistryPointVariants"/>, the light buffer pinned: unused at
 	/// full resolution), at <c>Builds/Profiling/Fuluma_lut.apk</c> (the script installs it).
@@ -229,6 +403,26 @@ public static class FulumaProfilingBuild
 	}
 
 	public static void BuildAndroidRegistryFromCommandLine() => RunFromCommandLine(BuildAndroidRegistryPlayer);
+
+	/// <summary>
+	/// The Fast spot table measurement (<c>Builds/Profiling/fasttable_matrix.sh</c>): Vulkan only, the variants it draws
+	/// (<see cref="FastTableSpotVariants"/> without <see cref="FastTableSpotExclusions"/>, the point shader and light buffer
+	/// pinned to one variant), at <c>Builds/Profiling/Fuluma_lut.apk</c>.
+	/// </summary>
+	public static bool BuildAndroidFastTablePlayer()
+	{
+		_fastTableVariants = true;
+		try
+		{
+			return BuildAndroidPlayerWithApi(GraphicsDeviceType.Vulkan, AndroidLutPlayerPath);
+		}
+		finally
+		{
+			_fastTableVariants = false;
+		}
+	}
+
+	public static void BuildAndroidFastTableFromCommandLine() => RunFromCommandLine(BuildAndroidFastTablePlayer);
 
 	/// <summary>
 	/// The point light lookup table showcase: Vulkan only, the variants of <see cref="_pointLutVariants"/>, at
@@ -330,9 +524,12 @@ public static class FulumaProfilingBuild
 			locationPathName = path,
 			target = target,
 			targetGroup = group,
-			// A variant selection that differs from the last build's needs the shaders compiled again: an incremental build
-			// reuses its cached shader programs without running the stripper.
-			options = BuildOptions.Development | (_registryVariants ? BuildOptions.CleanBuildCache : BuildOptions.None)
+			// Never a clean build (user, 2026-12-04: it throws away hours of compiled shader variants). If an incremental
+			// build ever keeps stale variants because the stripper didn't run, ask the user before cleaning.
+			// -fulumaNonDevelopment: a release player (compile-time experiments; the stats overlay and markers need Development).
+			options = Array.IndexOf(Environment.GetCommandLineArgs(), "-fulumaNonDevelopment") >= 0
+				? BuildOptions.None
+				: BuildOptions.Development
 		};
 
 		// The stress test switches variant settings at run time: keep every Fuluma shader variant (Custom stripping with
@@ -346,18 +543,50 @@ public static class FulumaProfilingBuild
 		var pointChanged = new System.Collections.Generic.List<(int group, int value)>();
 		var lightBufferSchema = Schema("LightBuffer");
 		var lightBufferChanged = new System.Collections.Generic.List<(int group, int value)>();
+		var exclusions = new System.Collections.Generic.List<ExcludedCombination>();
 		BuildReport report;
 		try
 		{
-			stripping.Mode = StrippingMode.Custom;
+			// Automatic: what a user's build keeps for the renderer's features (no denial below applies to it).
+			stripping.Mode = _automaticStripping ? StrippingMode.Automatic : StrippingMode.Custom;
 			if (_matrixVariants)
 				DenyAllBut(stripping, schema, MatrixVariants, changed);
+
+			if (_clipLoopVariants)
+			{
+				DenyAllBut(stripping, schema, ClipLoopSpotVariants, changed);
+				DenyAllBut(stripping, pointSchema, FastTablePointVariants, pointChanged);
+				DenyAllBut(stripping, lightBufferSchema, RegistryLightBufferVariants, lightBufferChanged);
+			}
+
+			if (_eighthVariants)
+			{
+				DenyAllBut(stripping, schema, EighthSpotVariants, changed);
+				DenyAllBut(stripping, pointSchema, EighthPointVariants, pointChanged);
+			}
 
 			if (_registryVariants)
 			{
 				DenyAllBut(stripping, schema, RegistrySpotVariants, changed);
 				DenyAllBut(stripping, pointSchema, RegistryPointVariants, pointChanged);
 				DenyAllBut(stripping, lightBufferSchema, RegistryLightBufferVariants, lightBufferChanged);
+				AssignPointLightShaders();
+			}
+
+			if (_fastTableVariants)
+			{
+				DenyAllBut(stripping, schema, FastTableSpotVariants, changed);
+				DenyAllBut(stripping, pointSchema, FastTablePointVariants, pointChanged);
+				DenyAllBut(stripping, lightBufferSchema, RegistryLightBufferVariants, lightBufferChanged);
+				foreach (var combination in FastTableSpotExclusions)
+				{
+					var exclusion = stripping.AddExclusion(schema);
+					foreach (var (groupId, value) in combination)
+						exclusion.SetValue(schema, schema.IndexOf(groupId), value);
+
+					exclusions.Add(exclusion);
+				}
+
 				AssignPointLightShaders();
 			}
 
@@ -374,6 +603,8 @@ public static class FulumaProfilingBuild
 				AssignPointLightShaders();
 			}
 
+			// Every profiling player references the point light and lookup bake shaders (the renderer asset may predate them).
+			AssignPointLightShaders();
 			report = BuildPipeline.BuildPlayer(options);
 		}
 		finally
@@ -386,6 +617,9 @@ public static class FulumaProfilingBuild
 
 			foreach (var (deniedGroup, deniedValue) in lightBufferChanged)
 				stripping.SetDenied(lightBufferSchema, deniedGroup, deniedValue, false);
+
+			foreach (var exclusion in exclusions)
+				stripping.Exclusions.Remove(exclusion);
 
 			stripping.Mode = mode;
 		}
@@ -400,7 +634,35 @@ public static class FulumaProfilingBuild
 
 		Debug.Log($"[Fuluma] Profiling build at {Path.GetFullPath(path)} " +
 		          $"({summary.totalSize / (1024f * 1024f):F1} MB, {summary.totalTime.TotalSeconds:F0} s).");
+		LogShaderSizes(report, path);
 		return true;
+	}
+
+	/// <summary>
+	/// Logs the packed size of every Fuluma shader in the build (the build report's packed assets) and the player file's
+	/// size: what the kept variants cost on disk.
+	/// </summary>
+	private static void LogShaderSizes(BuildReport report, string path)
+	{
+		var text = new System.Text.StringBuilder("[Fuluma] Packed shader sizes:");
+		ulong total = 0;
+		foreach (var packed in report.packedAssets)
+		{
+			foreach (var content in packed.contents)
+			{
+				if (content.sourceAssetPath.Contains("com.saesentsessis.fuluma") == false && content.sourceAssetPath.Contains("Assets/root/") == false)
+					continue;
+
+				if (content.type != typeof(Shader) && content.type != typeof(ComputeShader))
+					continue;
+
+				total += content.packedSize;
+				text.Append($" {Path.GetFileNameWithoutExtension(content.sourceAssetPath)} {content.packedSize / 1024f:F0} KB;");
+			}
+		}
+
+		var playerSize = File.Exists(path) ? new FileInfo(path).Length : 0;
+		Debug.Log($"{text} total {total / 1024f:F0} KB; player file {playerSize / (1024f * 1024f):F2} MB");
 	}
 
 	public static void BuildAndroidFromCommandLine() => RunFromCommandLine(BuildAndroidPlayer);

@@ -91,6 +91,77 @@ this machine's pick against the table, the source's pattern per platform (Direct
 WebGL), the feature walk, and the Custom-mode build check (`FulumaBufferTypeBuildCheck`: warnings per API, per-API
 overrides, nothing in Automatic).
 
+## What a variant costs in a player (measured 2026-12-04)
+
+Vulkan development players of the stress scene (1024 spot + 256 point lights) on a Xiaomi 15C (Mali-G52). Packed: the
+shaders' size in the build (`BuildReport.packedAssets`, `FulumaProfilingBuild.LogShaderSizes`). Runtime:
+`Profiler.GetRuntimeMemorySizeLong` of each shader object (the stress test's "Fuluma shader memory" line), checked
+against `dumpsys meminfo` (app PSS).
+
+| Player | Spot variants | Point variants | Packed | Runtime | App PSS |
+|---|---|---|---|---|---|
+| Trimmed (`BuildAndroidFastTablePlayer`) | 24 | 2 | 152 KB | 608 KB | |
+| Automatic stripping (the dev renderer's features) | 144 | 144 | 1.7 MB | 6.5 MB | 381 MB |
+| One eighth of every variant (`BuildAndroidVulkanEighthPlayer`) | 2160 | 540 | 6.1 MB | 59.5 MB | 443 MB |
+| Every variant (extrapolated from the eighth) | 17280 | 4320 | ~48 MB | ~475 MB | |
+
+- **Every variant in the build stays resident, decompressed:** runtime memory grows linearly with the variant count
+  (spot ~24 KB per variant at runtime, ~2.5 KB packed; point ~14 KB / ~0.9 KB; the Automatic set's spot variants ~29 KB,
+  more of them clip variants). The PSS difference (+62 MB, almost all "Unknown" native) confirms it. Unity's Shader
+  Variant Loading Settings were at their defaults (chunk count 0 = unlimited).
+- So Automatic stripping is what keeps a game's shader memory small; each extra variant costs 14-30 KB. Not measured
+  yet: fewer multipliers in the Automatic set (GPU buffer types 3x on Android, clip classes, `dynamic_branch` for cheap
+  keywords).
+- **Shader Variant Loading settings** (a game's Player setting, per platform; Fuluma can only document them), the
+  one-eighth player rebuilt with Android overrides (`BuildAndroidVulkanEighthChunkedFromCommandLine`):
+
+  | Chunk size x count | Packed | Runtime | App PSS |
+  |---|---|---|---|
+  | 16 MB x unlimited (Unity's default) | 6.1 MB | 59.5 MB | 443 MB |
+  | 16 MB x 1 | 6.1 MB | 34.2 MB | 425 MB |
+  | 1 MB x 1 | 6.5 MB | 14.1 MB | 385 MB |
+
+  With 1 MB x 1 the 2700-variant player is about as large as the 288-variant Automatic one (381 MB PSS); smaller
+  chunks compress 6% worse. The stress scene's frame times didn't change (CPU 60-67 ms, GPU 48-59 ms in every player,
+  within the run-to-run noise), but it draws few distinct variants: a scene switching between many variants that live in
+  different chunks may decompress chunks every frame. Not measured.
+- **Compile cost** (same day, i5-11400F, 6 cores / 12 threads): the full builds reported ~4.2-4.8 s CPU per point
+  variant and ~5.7-5.9 s per spot variant on Vulkan (12 compiler processes; every variant ~2.5 hours). Not the build
+  pipeline: the trimmed build's 24 plain spot variants compiled fresh cost 0.44-0.49 s each (Development or not) against
+  0.20 s one at a time in the Editor (`ShaderCompileTimer`, a throwaway define in `FulumaLightCommon.hlsl` for fresh
+  compiles). It's the variant mix: clip boxes multiply with the constant-buffer layouts. Spot outside pass, single fresh
+  compile:
+
+  | | No clip | One box | General clip |
+  |---|---|---|---|
+  | Structured buffers | 0.28 s | 0.35 s | 0.46 s |
+  | Constant buffers 16 KB | 0.37 s | 0.79 s | 1.21 s |
+  | Constant buffers 64 KB | 0.89 s | 2.71 s | 4.41 s |
+
+  Every fragment feature on top adds 5-20%. **The slow stage is FXC on the vertex stage** (general clip, vertex: D3D11
+  0.10 / 0.95 / 4.31 s for structured / 16 KB / 64 KB; GLES 3 and Vulkan, which go through FXC first, 0.39-0.42 / 1.03-1.10
+  / 3.70-3.75 s; fragment stages flat): its time grows with the dynamically indexed constant array's size times the
+  dynamic reads (four boxes x three rows of `_FulumaClipBoxRecords`). The output doesn't: the 16 KB and 64 KB variants
+  are identical but for the two array declarations (DXBC, GLSL and SPIR-V; fragment stages byte-identical). The 64 KB x
+  clip variants, ~28% of all, dominate a full build.
+- **Fewer dynamic read sites (user, 2026-12-04, implemented):** FXC's cost is per dynamically indexed read site, the
+  first being the most expensive. The general variant loads its four boxes in a `[loop]` (one site instead of four), the
+  pair / union / exclude variants their two, and the constant-buffer box loaders read the three rows in a `[loop]`
+  (`ClipBoxVaryings.hlsl`, `Fuluma{Spot,Point}LightStorage.hlsl`). FXC alone, spot outside vertex: 64 KB general 4.46 ->
+  2.00 s, one box 2.74 -> 2.11 s, 16 KB general 0.91 -> 0.38 s (row-loading the light's records too, or a `float3x4`
+  box layout, gained nothing). About 2 s per 64 KB clip variant is left: ~1 s per remaining read site (the box and the
+  light's records). One-eighth build: spot passes 8203 -> 6106 s and 4180 -> 3016 s CPU (-26%, -28%), point outside
+  759 -> 604 s (-20%). Programs (every clip class x buffer type x pass, both lights, D3D11 / Vulkan / GLES 3): all 216
+  fragment stages byte-identical; 48 of 216 vertex stages identical (no clip boxes, structured one box); the others are
+  smaller statically (spot general constant buffers DXBC 364 -> 285, SPIR-V 2511 -> 1784) except one box with constant
+  buffers (232 -> 245), but execute more (the loop body per slot plus selects; GLSL keeps a real `for`).
+  **On the phones it costs nothing measurable** (`cliploop_matrix.sh`, `BuildAndroidClipLoopPlayer`: 24 spot variants,
+  before / after players, 1024 lights in `-fulumaClipRooms 12` rooms, 2 rounds, new stress switch
+  `-fulumaGpuBufferType`): total GPU Mcycles within the ~0.5% noise everywhere (15C one box 38.24 -> 37.83 structured,
+  37.74 -> 37.77 constant; general 62.91 -> 62.12 / 62.40 -> 62.61; 11T general 17.18 -> 17.16 / 17.09 -> 17.24, the
+  last one round). Mali's non-fragment queue (vertex + tiling) shows it only in the 15C's constant-buffer general scene:
+  1.32 -> 1.47 Mcycles (+11%, 0.2% of the frame); the 11T 0.61 -> 0.62.
+
 ## Limits and follow-ups
 
 - Asset bundles / Addressables: changing stripping settings doesn't change a bundle's hash; rebuild bundles cleanly

@@ -101,10 +101,20 @@ void FulumaLoadDrawPointLight(uint instanceID, out FulumaPackedPointTransformDat
 FulumaPackedClipBox FulumaLoadClipBox(uint index)
 {
 #if defined(FULUMA_CONSTANT_BUFFERS)
+    // One read in a loop, not three: FXC's time grows with every dynamically indexed read of the large records array
+    // (docs/dev/VariantStripping.md).
     FulumaPackedClipBox box;
-    box.row0 = _FulumaClipBoxRecords[index * 3];
-    box.row1 = _FulumaClipBoxRecords[index * 3 + 1];
-    box.row2 = _FulumaClipBoxRecords[index * 3 + 2];
+    box.row0 = 0.0;
+    box.row1 = 0.0;
+    box.row2 = 0.0;
+    UNITY_LOOP
+    for (uint r = 0; r < 3; r++)
+    {
+        float4 value = _FulumaClipBoxRecords[index * 3 + r];
+        box.row0 = r == 0 ? value : box.row0;
+        box.row1 = r == 1 ? value : box.row1;
+        box.row2 = r == 2 ? value : box.row2;
+    }
     return box;
 #else
     return _FulumaClipBoxes[index];

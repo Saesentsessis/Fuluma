@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `Transform` to follow), `SetPointLight`, `SetPointLightPosition`, batched `SetPointLightPositions`,
     `ClearPointLights`, `PointLightCount` / `StaticPointLightCount` / `DynamicPointLightCount`; `Contains`, `Remove`,
     `SetClipBoxes`, `TryGetClipBoxes` and `Clear` accept point light handles.
+  - `UnionLightData`: the data of a light of any type in one struct as large as the largest (`Spot`, `Point` at the
+    same offset; no type tag, the caller knows the type). `LinkedFakeLight` keeps the values it pushed in one.
   - `PointLightProxyArrayDescriptor` (Create > Saesentsessis > Fuluma > Point Light Proxy Array Descriptor): up to 8
     LODs, each a sphere mesh (`PointLightProxyMesh`: Octahedron with a resolution and mapping, or Banded with ring
     resolutions), with a screen size and a `LightQuality`. Defaults: octahedron resolutions 3, 2, 1 and 0; without an

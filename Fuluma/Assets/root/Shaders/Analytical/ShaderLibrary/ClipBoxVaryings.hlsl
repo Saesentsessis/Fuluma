@@ -114,11 +114,25 @@ void FulumaSetClipBoxVaryings(inout Varyings output, uint2 clipBoxReferences, fl
 #endif
 #if defined(FULUMA_CLIP_BOX_PACKED_VARYINGS)
     {
-        float3 flat0, flat1, flat2, flat3, ray0, ray1, ray2, ray3;
-        FulumaClipBoxVaryings(clipBoxReferences.x & 0xFFFFu, cameraPosition, output.viewVectorWS, flat0, ray0);
-        FulumaClipBoxVaryings(clipBoxReferences.x >> 16, cameraPosition, output.viewVectorWS, flat1, ray1);
-        FulumaClipBoxVaryings(clipBoxReferences.y & 0xFFFFu, cameraPosition, output.viewVectorWS, flat2, ray2);
-        FulumaClipBoxVaryings(clipBoxReferences.y >> 16, cameraPosition, output.viewVectorWS, flat3, ray3);
+        // One box load in a real loop, not four inlined: FXC's time grows with every dynamically indexed read of a large
+        // constant array (constant buffer variants), so four copies took it 2x as long (docs/dev/VariantStripping.md).
+        float3 flat0 = 0.0, flat1 = 0.0, flat2 = 0.0, flat3 = 0.0, ray0 = 0.0, ray1 = 0.0, ray2 = 0.0, ray3 = 0.0;
+        UNITY_LOOP
+        for (uint slot = 0; slot < 4; slot++)
+        {
+            uint packed = slot < 2 ? clipBoxReferences.x : clipBoxReferences.y;
+            uint reference = (slot & 1u) != 0 ? packed >> 16 : packed & 0xFFFFu;
+            float3 flat, ray;
+            FulumaClipBoxVaryings(reference, cameraPosition, output.viewVectorWS, flat, ray);
+            flat0 = slot == 0 ? flat : flat0;
+            flat1 = slot == 1 ? flat : flat1;
+            flat2 = slot == 2 ? flat : flat2;
+            flat3 = slot == 3 ? flat : flat3;
+            ray0 = slot == 0 ? ray : ray0;
+            ray1 = slot == 1 ? ray : ray1;
+            ray2 = slot == 2 ? ray : ray2;
+            ray3 = slot == 3 ? ray : ray3;
+        }
         FulumaPackClipBoxTerms(flat0, flat1, flat2, flat3, output.clipBoxFlatA, output.clipBoxFlatB, output.clipBoxFlatC);
         FulumaPackClipBoxTerms(ray0, ray1, ray2, ray3, output.clipBoxRayA, output.clipBoxRayB, output.clipBoxRayC);
     }
@@ -136,9 +150,25 @@ void FulumaSetClipBoxVaryings(inout Varyings output, uint2 clipBoxReferences, fl
         firstBox = keepBox;
     }
 #endif
-    FulumaClipBoxVaryings(secondBox, cameraPosition, output.viewVectorWS, output.clipBox1Flat, output.clipBox1Ray);
-#endif
+    // Both boxes through one load in a loop (see the general variant above).
+    float3 firstFlat = 0.0, firstRay = 0.0, secondFlat = 0.0, secondRay = 0.0;
+    UNITY_LOOP
+    for (uint slot = 0; slot < 2; slot++)
+    {
+        float3 flat, ray;
+        FulumaClipBoxVaryings(slot == 0 ? firstBox : secondBox, cameraPosition, output.viewVectorWS, flat, ray);
+        firstFlat = slot == 0 ? flat : firstFlat;
+        firstRay = slot == 0 ? ray : firstRay;
+        secondFlat = slot == 1 ? flat : secondFlat;
+        secondRay = slot == 1 ? ray : secondRay;
+    }
+    output.clipBox1Flat = secondFlat;
+    output.clipBox1Ray = secondRay;
+    FULUMA_CLIP_BOX0_FLAT(output) = firstFlat;
+    output.clipBox0Ray = firstRay;
+#else
     FulumaClipBoxVaryings(firstBox, cameraPosition, output.viewVectorWS, FULUMA_CLIP_BOX0_FLAT(output), output.clipBox0Ray);
+#endif
 #endif
 }
 

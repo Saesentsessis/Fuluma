@@ -46,9 +46,10 @@ namespace Saesentsessis.Fuluma.Data
 		internal readonly float4x4 ToMatrix() => float4x4.TRS(Position, UnitRotation, new float3(1f));
 
 		/// <summary>
-		/// <see cref="Rotation"/> as the store uses it: normalized while <c>ENABLE_FULUMA_ROTATION_NORMALIZATION</c> is
-		/// defined (a zero rotation becomes the identity, +z), else as given (the caller guarantees unit length). One
-		/// rsqrt per placement written to the store, never per frame.
+		/// <see cref="Rotation"/> as the store uses it, for the GPU and for culling alike: normalized while
+		/// <c>ENABLE_FULUMA_ROTATION_NORMALIZATION</c> is defined (a zero rotation becomes the identity, +z), else as given
+		/// (the caller guarantees unit length). One rsqrt per placement written to the store, and per dynamic spot light per
+		/// frame (<c>PackDynamicTransformsJob</c>).
 		/// </summary>
 		internal readonly quaternion UnitRotation
 		{

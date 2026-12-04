@@ -252,17 +252,17 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 
 			if (point)
 			{
-				light.PointData = RandomPointData();
+				light.Data = RandomPointData();
 				light.Handle = dynamic
-					? _store.AddPointLight(light.Transform, light.PointData)
-					: _store.AddPointLight((float3)light.Position, light.PointData);
+					? _store.AddPointLight(light.Transform, light.Data.Point)
+					: _store.AddPointLight((float3)light.Position, light.Data.Point);
 			}
 			else
 			{
-				light.SpotData = RandomSpotData();
+				light.Data = RandomSpotData();
 				light.Handle = dynamic
-					? _store.AddSpotLight(light.Transform, light.SpotData)
-					: _store.AddSpotLight(new Placement { Position = light.Position, Rotation = light.Rotation }, light.SpotData);
+					? _store.AddSpotLight(light.Transform, light.Data.Spot)
+					: _store.AddSpotLight(new Placement { Position = light.Position, Rotation = light.Rotation }, light.Data.Spot);
 			}
 
 			Assert.AreEqual(point ? FakeLightType.Point : FakeLightType.Spot, light.Handle.Type, _context);
@@ -293,14 +293,14 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			var light = _lights[_random.Next(_lights.Count)];
 			if (light.Point)
 			{
-				light.PointData = RandomPointData();
-				Assert.IsTrue(_store.SetPointLight(light.Handle, light.PointData), _context);
+				light.Data = RandomPointData();
+				Assert.IsTrue(_store.SetPointLight(light.Handle, light.Data.Point), _context);
 				Assert.IsFalse(_store.SetSpotLight(light.Handle, SpotLightData.Default), $"{_context}: a point handle as a spot light.");
 			}
 			else
 			{
-				light.SpotData = RandomSpotData();
-				Assert.IsTrue(_store.SetSpotLight(light.Handle, light.SpotData), _context);
+				light.Data = RandomSpotData();
+				Assert.IsTrue(_store.SetSpotLight(light.Handle, light.Data.Spot), _context);
 				Assert.IsFalse(_store.SetPointLight(light.Handle, PointLightData.Default), $"{_context}: a spot handle as a point light.");
 			}
 		}
@@ -711,7 +711,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			// Built only when a check fails: formatting every light at every step was most of the fuzz tests' time.
 			string What() => $"{_context}: spot light with range {light.Key} at dense index {index} ({mode})";
 
-			PackingKernels.PackSpotLight(light.SpotData, out var expected);
+			PackingKernels.PackSpotLight(light.Data.Spot, out var expected);
 			var packed = _store.GetSpotLights(mode)[index];
 			Equal(expected, packed, () => $"{What()}: packed light.");
 
@@ -725,7 +725,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 
 			_store.GetSpotLightCullingInput(mode, out var spheres, out var cullingData, out _);
 			var culling = cullingData[index];
-			var emits = Emits(light.SpotData.Color, (float)packed.Intensity);
+			var emits = Emits(light.Data.Spot.Color, (float)packed.Intensity);
 
 			AssertPosition(light.Position, culling.PositionRange.xyz, () => $"{What()}: culling position.");
 			Less(math.distance(culling.DirectionCosOuter.xyz, forward), 1e-4f, () => $"{What()}: culling direction.");
@@ -751,11 +751,11 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			AssertPosition(light.Position, transform.Position, () => $"{What()}: packed position.");
 
 			var packed = _store.GetPointLights(mode)[index];
-			Equal(ColorUtils.ToPackedRGBA(light.PointData.Color), packed.PackedColor, () => $"{What()}: packed color.");
-			Equal(((half)light.PointData.Intensity).value, packed.Intensity.value, () => $"{What()}: packed intensity.");
+			Equal(ColorUtils.ToPackedRGBA(light.Data.Point.Color), packed.PackedColor, () => $"{What()}: packed color.");
+			Equal(((half)light.Data.Point.Intensity).value, packed.Intensity.value, () => $"{What()}: packed intensity.");
 
 			_store.GetPointLightCullingInput(mode, out var spheres, out _);
-			var emits = Emits(light.PointData.Color, (float)packed.Intensity);
+			var emits = Emits(light.Data.Point.Color, (float)packed.Intensity);
 			AssertPosition(light.Position, spheres[index].xyz, () => $"{What()}: culling sphere center.");
 			Equal(emits ? light.Key : SpotLightCullingData.DarkRadius, spheres[index].w, () => $"{What()}: culling sphere radius.");
 		}
@@ -1005,15 +1005,17 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			public bool Dynamic;
 			public Vector3 Position;
 			public Quaternion Rotation;
-			public SpotLightData SpotData;
-			public PointLightData PointData;
+			/// <summary>
+			/// The light's data, of its type (the point flag).
+			/// </summary>
+			public UnionLightData Data;
 			public Transform Transform;
 			public readonly List<(ModelBox box, ClipBoxRole role)> Boxes = new();
 
 			/// <summary>
 			/// The light's current range: unique among every light the test ever made.
 			/// </summary>
-			public float Key => Point ? PointData.Range : SpotData.Range;
+			public float Key => Point ? Data.Point.Range : Data.Spot.Range;
 		}
 
 		private sealed class ModelBox

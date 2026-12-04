@@ -172,8 +172,17 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 		/// Brings the registration in line with <see cref="WantsRegistration"/>, <see cref="MatchesRegistration"/>, the
 		/// store and the transform mode.
 		/// </summary>
+		/// <param name="store">The store the light is registered in now (null when it isn't).</param>
+		/// <param name="handle">The light's handle now, already checked: <see cref="LightHandle.Null"/> when it isn't
+		/// registered.</param>
 		/// <returns>True if the light was added, removed or re-registered.</returns>
-		protected bool UpdateRegistration() => RefreshRegistration();
+		protected bool UpdateRegistration(out LightStore store, out LightHandle handle)
+		{
+			var changed = RefreshRegistration();
+			store = _registeredStore;
+			handle = _handle;
+			return changed;
+		}
 
 		/// <summary>
 		/// Adds the light to <paramref name="store"/> in the given mode.

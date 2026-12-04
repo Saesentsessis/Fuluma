@@ -1,0 +1,17 @@
+// Archived prototype A (2026-12-03): Fast spot lights with the lookup table, without the inner cone. Not compiled.
+// It lived in FulumaSpotLightScattering.hlsl next to FulumaSpotOneSample, under _FULUMA_ONE_SAMPLE + _FULUMA_SPOT_INNER_TABLE,
+// with the table helpers FulumaMakeSpotTableRow / FulumaSpotTableAt / FulumaSpotTableDifference and
+// FulumaSpotFalloffArgument that stayed in the package (Balanced uses them). FulumaSpotPiece called it for a Fast piece.
+
+// A: the whole segment's table integral times the mean of the angular falloff along it (the parabola assumption of
+// FulumaSpotFalloffProfile, its argument at the segment's midpoint in the airlight angle).
+float FulumaSpotOneSampleTable(FulumaSpotRay ray, FulumaSpotSampleConstants constants, float inverseH, float near, float far)
+{
+    FulumaSpotSegmentEnd start = FulumaMakeSpotSegmentEnd(ray, near, inverseH);
+    FulumaSpotSegmentEnd end = FulumaMakeSpotSegmentEnd(ray, far, inverseH);
+    float s = constants.h * (start.u * start.cosPhi + end.u * end.cosPhi) / (start.cosPhi + end.cosPhi);
+
+    FulumaSpotTableRow tableRow = FulumaMakeSpotTableRow(ray, constants);
+    float table = FulumaSpotTableDifference(FulumaSpotTableAt(ray, tableRow, near), FulumaSpotTableAt(ray, tableRow, far));
+    return table * FulumaSpotFalloffProfile(FulumaSpotFalloffArgument(ray, constants, s));
+}

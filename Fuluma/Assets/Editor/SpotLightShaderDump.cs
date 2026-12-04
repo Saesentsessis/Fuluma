@@ -52,7 +52,16 @@ namespace Saesentsessis.Fuluma.Editor.Tools
 			new[] { "_FULUMA_PHASE_HG" },
 			new[] { "_FULUMA_FALLOFF_UNITY" },
 			new[] { "_FULUMA_POINT_LAMP" },
-			new[] { "_FULUMA_PHASE_HG", "_FULUMA_FALLOFF_UNITY", "_FULUMA_POINT_LAMP" }
+			new[] { "_FULUMA_PHASE_HG", "_FULUMA_FALLOFF_UNITY", "_FULUMA_POINT_LAMP" },
+			// The inner cone from the lookup table, Accurate and Fast, with and without the phase and a clip box.
+			new[] { "_FULUMA_SPOT_INNER_TABLE" },
+			new[] { "_FULUMA_SPOT_INNER_TABLE", "_FULUMA_PHASE_HG" },
+			new[] { "_FULUMA_ONE_SAMPLE" },
+			new[] { "_FULUMA_ONE_SAMPLE", "_FULUMA_PHASE_HG" },
+			new[] { "_FULUMA_ONE_SAMPLE", "_FULUMA_CLIP_BOX_SINGLE" },
+			new[] { "_FULUMA_ONE_SAMPLE", "_FULUMA_SPOT_INNER_TABLE" },
+			new[] { "_FULUMA_ONE_SAMPLE", "_FULUMA_SPOT_INNER_TABLE", "_FULUMA_PHASE_HG" },
+			new[] { "_FULUMA_ONE_SAMPLE", "_FULUMA_SPOT_INNER_TABLE", "_FULUMA_CLIP_BOX_SINGLE" }
 		};
 
 		// The point light shader's variants (every one reads the chord table): depth sources, near fade, falloff and lamp,

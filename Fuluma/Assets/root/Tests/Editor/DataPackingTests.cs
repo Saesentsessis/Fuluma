@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using NUnit.Framework;
 using Saesentsessis.Fuluma.Core;
 using Saesentsessis.Fuluma.Data;
+using Unity.Collections.LowLevel.Unsafe;
 using Unity.Mathematics;
 using UnityEngine;
 
@@ -467,6 +468,32 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			references[3] = 0x4444;
 			Assert.AreEqual(0x22221111u, references.Slots01);
 			Assert.AreEqual(0x44443333u, references.Slots23);
+		}
+
+		/// <summary>
+		/// The union is as large as its largest member, and each member reads back what was written to it.
+		/// </summary>
+		[Test]
+		public void UnionLightData_IsTheLargestMembersSize_AndKeepsEachMember()
+		{
+			var spotSize = UnsafeUtility.SizeOf<SpotLightData>();
+			var pointSize = UnsafeUtility.SizeOf<PointLightData>();
+			Assert.AreEqual(math.max(spotSize, pointSize), UnsafeUtility.SizeOf<UnionLightData>());
+
+			var spot = SpotLightData.Default;
+			spot.Range = 7f;
+			spot.InnerAngleDegrees = 11f;
+			UnionLightData union = spot;
+			Assert.AreEqual(spot, union.Spot);
+
+			var point = PointLightData.Default;
+			point.Range = 3f;
+			point.Profile = 2;
+			union = point;
+			Assert.AreEqual(point, union.Point);
+
+			union.Point.Intensity = 4f;
+			Assert.AreEqual(4f, union.Point.Intensity, "A member is assignable in place.");
 		}
 	}
 }

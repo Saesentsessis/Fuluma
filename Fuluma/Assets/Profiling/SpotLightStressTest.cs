@@ -261,6 +261,12 @@ namespace Saesentsessis.Fuluma.Tests
 		public const string EventArgument = "-fulumaEvent";
 
 		/// <summary>
+		/// Player command-line switch followed by a <see cref="GpuBufferType"/> name (Auto, PreferStructured, Constant): the
+		/// feature's GPU buffer type at start (Constant forces the constant-buffer path where Auto picks structured buffers).
+		/// </summary>
+		public const string GpuBufferTypeArgument = "-fulumaGpuBufferType";
+
+		/// <summary>
 		/// Player command-line switch followed by 1, 2, 4 or 8: the active URP asset's MSAA sample count at start.
 		/// </summary>
 		public const string MsaaArgument = "-fulumaMsaa";
@@ -474,6 +480,10 @@ namespace Saesentsessis.Fuluma.Tests
 			    && System.Enum.TryParse(glareText, true, out LampGlare glare))
 				_feature.LampGlare = glare;
 
+			if (TryGetArgumentValue(arguments, GpuBufferTypeArgument, out var bufferText)
+			    && System.Enum.TryParse(bufferText, true, out GpuBufferType bufferType))
+				_feature.GpuBufferType = bufferType;
+
 			if (TryGetArgumentValue(arguments, EventArgument, out var eventText)
 			    && System.Enum.TryParse(eventText, true, out RenderPassEvent renderPassEvent))
 				_feature.RenderPassEvent = renderPassEvent;
@@ -558,7 +568,7 @@ namespace Saesentsessis.Fuluma.Tests
 		private void UsePointFastFromLod(int firstFastLod)
 		{
 			string Lod(int index, float screenSize, int resolution) =>
-				$"{{\"screenSize\":{screenSize.ToString(System.Globalization.CultureInfo.InvariantCulture)},\"quality\":{(index >= firstFastLod ? 1 : 0)},\"mesh\":0,\"resolution\":{resolution},\"mapping\":0,\"bandResolutions\":[]}}";
+				$"{{\"screenSize\":{screenSize.ToString(System.Globalization.CultureInfo.InvariantCulture)},\"quality\":{(index >= firstFastLod ? (int)LightQuality.Fast : 0)},\"mesh\":0,\"resolution\":{resolution},\"mapping\":0,\"bandResolutions\":[]}}";
 
 			_pointQualityDescriptor = ScriptableObject.CreateInstance<PointLightProxyArrayDescriptor>();
 			JsonUtility.FromJsonOverwrite($"{{\"lods\":[{Lod(0, 0.25f, 3)},{Lod(1, 0.08f, 2)},{Lod(2, 0f, 1)}]}}", _pointQualityDescriptor);
@@ -580,7 +590,7 @@ namespace Saesentsessis.Fuluma.Tests
 		private void UseFastFromLod(int firstFastLod)
 		{
 			string Lod(int index, float screenSize, string bands) =>
-				$"{{\"bandResolutions\":[{bands}],\"screenSize\":{screenSize.ToString(System.Globalization.CultureInfo.InvariantCulture)},\"quality\":{(index >= firstFastLod ? 1 : 0)}}}";
+				$"{{\"bandResolutions\":[{bands}],\"screenSize\":{screenSize.ToString(System.Globalization.CultureInfo.InvariantCulture)},\"quality\":{(index >= firstFastLod ? (int)LightQuality.Fast : 0)}}}";
 
 			_qualityDescriptor = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();
 			JsonUtility.FromJsonOverwrite($"{{\"lods\":[{Lod(0, 0.25f, "16,12,9,7,4")},{Lod(1, 0.08f, "12,9,7,4")},{Lod(2, 0f, "10,7,4")}]}}",
@@ -1329,6 +1339,22 @@ namespace Saesentsessis.Fuluma.Tests
 					$"lookup table {feature.LookupTableRows}x{2 * feature.LookupTableRows}, {feature.LookupTableAccuracy}, baked by {baking} (requested {feature.LookupTableBaking})");
 			}
 
+			/// <summary>
+			/// Native memory of the Fuluma shaders in this player (<see cref="UnityEngine.Profiling.Profiler.GetRuntimeMemorySizeLong"/>:
+			/// a development player's view of each shader object, its variants' data included), in KB.
+			/// </summary>
+			private static void AppendShaderMemory(StringBuilder text, FulumaRenderFeature feature)
+			{
+				static long Size(Object asset) => asset != null ? UnityEngine.Profiling.Profiler.GetRuntimeMemorySizeLong(asset) : 0;
+
+				var spot = Size(feature.SpotLightShader);
+				var point = Size(feature.PointLightShader);
+				var lightBuffer = Size(feature.LightBufferShader);
+				var bakes = Size(feature.LookupTableRasterShader) + Size(feature.LookupTableComputeShader);
+				text.AppendFormat("Fuluma shader memory: spot {0:N0} KB, point {1:N0} KB, light buffer {2:N0} KB, bakes {3:N0} KB, total {4:N0} KB\n",
+					spot / 1024, point / 1024, lightBuffer / 1024, bakes / 1024, (spot + point + lightBuffer + bakes) / 1024);
+			}
+
 			private string Format(int lightCount, bool dynamic, FulumaRenderFeature feature)
 			{
 				var text = _builder.Clear();
@@ -1356,6 +1382,8 @@ namespace Saesentsessis.Fuluma.Tests
 						feature.UseWideConePrecision ? "on" : "off");
 				if (feature != null && feature.Store != null && feature.Store.PointLightCount > 0)
 					AppendPointLights(text, feature);
+				if (feature != null)
+					AppendShaderMemory(text, feature);
 				text.AppendFormat("Frame {0:F2} ms ({1:F0} fps), averages per frame\n\n", frameMs, frameMs > 0 ? 1000.0 / frameMs : 0);
 
 				text.Append("Data preparation\n");

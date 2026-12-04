@@ -67,10 +67,9 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 		private Light _light;
 
 		/// <summary>
-		/// The values last pushed to the store (of the registered light's type), to push only changes.
+		/// The values last pushed to the store, of the registered light's type (its handle's), to push only changes.
 		/// </summary>
-		private SpotLightData _pushedSpotLight;
-		private PointLightData _pushedPointLight;
+		private UnionLightData _pushed;
 
 		/// <summary>
 		/// When the Light's values are copied.
@@ -126,29 +125,27 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 			if (isActiveAndEnabled == false)
 				return;
 
-			// Added, removed or re-registered: a new registration already read every value.
-			if (UpdateRegistration())
-				return;
-
-			if (TryGetRegistration(out var store, out var handle) == false)
+			// Added, removed or re-registered: a new registration already read every value. Otherwise the registration
+			// was just checked: no second Contains.
+			if (UpdateRegistration(out var store, out var handle) || handle.IsNull)
 				return;
 
 			if (handle.Type == FakeLightType.Point)
 			{
 				var pointLight = ReadPointLight();
-				if (pointLight.Equals(_pushedPointLight))
+				if (pointLight.Equals(_pushed.Point))
 					return;
 
-				_pushedPointLight = pointLight;
+				_pushed.Point = pointLight;
 				store.SetPointLight(handle, pointLight);
 				return;
 			}
 
 			var spotLight = ReadSpotLight();
-			if (spotLight.Equals(_pushedSpotLight))
+			if (spotLight.Equals(_pushed.Spot))
 				return;
 
-			_pushedSpotLight = spotLight;
+			_pushed.Spot = spotLight;
 			store.SetSpotLight(handle, spotLight);
 		}
 
@@ -181,18 +178,18 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 		{
 			if (TypeOf(Light.type) == FakeLightType.Point)
 			{
-				_pushedPointLight = ReadPointLight();
+				_pushed.Point = ReadPointLight();
 
 				return mode == LightTransformMode.Dynamic
-					? store.AddPointLight(transform, _pushedPointLight)
-					: store.AddPointLight(transform.position, _pushedPointLight);
+					? store.AddPointLight(transform, _pushed.Point)
+					: store.AddPointLight(transform.position, _pushed.Point);
 			}
 
-			_pushedSpotLight = ReadSpotLight();
+			_pushed.Spot = ReadSpotLight();
 
 			return mode == LightTransformMode.Dynamic
-				? store.AddSpotLight(transform, _pushedSpotLight)
-				: store.AddSpotLight(Placement.From(transform), _pushedSpotLight);
+				? store.AddSpotLight(transform, _pushed.Spot)
+				: store.AddSpotLight(Placement.From(transform), _pushed.Spot);
 		}
 
 		/// <inheritdoc/>
@@ -200,13 +197,13 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 		{
 			if (handle.Type == FakeLightType.Point)
 			{
-				_pushedPointLight = ReadPointLight();
-				store.SetPointLight(handle, _pushedPointLight);
+				_pushed.Point = ReadPointLight();
+				store.SetPointLight(handle, _pushed.Point);
 				return;
 			}
 
-			_pushedSpotLight = ReadSpotLight();
-			store.SetSpotLight(handle, _pushedSpotLight);
+			_pushed.Spot = ReadSpotLight();
+			store.SetSpotLight(handle, _pushed.Spot);
 		}
 
 		/// <inheritdoc/>

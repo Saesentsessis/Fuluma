@@ -133,6 +133,11 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		private LampGlare _previousGlare;
 		private LightBufferUpsample _previousUpsample;
 		private SpotLightProxyArrayDescriptor _previousDescriptor;
+
+		/// <summary>
+		/// The descriptor every scene starts with: the built-in LODs, all Accurate.
+		/// </summary>
+		private readonly SpotLightProxyArrayDescriptor _accurateLods;
 		private LightBufferTiming _previousTiming;
 		private bool _previousUseSceneDepth;
 		private GpuBufferType _previousGpuBufferType;
@@ -190,6 +195,18 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			// The spot lights' default inner cone (the shared lookup table), whatever the renderer asset says (tests opt out to
 			// check the quadrature).
 			UseSpotLightLookupTable(true);
+
+			// The spot lights' Accurate path at every LOD (the built-in LODs' meshes and screen sizes), whatever descriptor the
+			// renderer asset has (Fast LODs would leave the brute-force tests); tests opt in to theirs.
+			_accurateLods = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();
+			_accurateLods.hideFlags = HideFlags.DontSave;
+			_accurateLods.SetLods(new[]
+			{
+				new SpotLightProxyDescriptor(0.25f, LightQuality.Accurate, 16, 12, 9, 7, 4),
+				new SpotLightProxyDescriptor(0.08f, LightQuality.Accurate, 12, 9, 7, 4),
+				new SpotLightProxyDescriptor(0f, LightQuality.Accurate, 10, 7, 4)
+			});
+			UseProxyDescriptor(_accurateLods);
 
 			// The default point light table columns, whatever the renderer asset says (tests opt in to the other layouts).
 			UsePointLightLookupAccuracy(LookupAccuracy);
@@ -742,6 +759,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 
 			if (_descriptorReplaced)
 				SetFeatureDescriptor(_previousDescriptor);
+
+			if (_accurateLods != null)
+				Object.DestroyImmediate(_accurateLods);
 
 			if (_pointDescriptorReplaced)
 				Feature.PointLightDescriptor = _previousPointDescriptor;

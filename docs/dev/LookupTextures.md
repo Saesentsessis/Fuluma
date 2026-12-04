@@ -1168,6 +1168,92 @@ The user's picks after listing Fable's open points, each handled:
   columns leaves the rebuilt passes without a previous table, so that one camera draws no fake lights: a single frame
   without them is an acceptable trade-off.
 
+### Fast spot lights with the table (prototype, user, 2026-12-03)
+
+Fast (`_FULUMA_ONE_SAMPLE`) has no inner cone: one sample per ray and the closed-form mean of the angular falloff along
+a parabola. The table gives the integral of window^2 * phase between any two points of a ray (two fetches), so two
+prototypes (switch `FULUMA_FAST_TABLE_SPLIT` in `FulumaSpotLightScattering.hlsl`, the table keyword on Fast LODs):
+
+- **A:** the whole segment's table integral times Fast's falloff mean at the segment's middle.
+- **B4 (after B, B2, B3):** split at the inner cone (its intersection in the fragment, from the light's data and the
+  camera's or pixel's inside test): the inner part from the table exactly; each penumbra part in two halves, each its
+  table integral times the trapezoid of saturate(x)^2 at its ends (x = 1 at the inner cone); rays that miss the inner
+  cone take Fast's one sample. Six fetches. (B: one ramp mean per penumbra part; B2: Simpson; B3: B2 with Fast's sample
+  for penumbra-only rays.)
+
+Accuracy (`Render_FastWithTable_AgainstBruteForce`, the inner-cone test's views, worst / mean per pixel):
+
+| View | Fast | A | B4 | Accurate + table |
+|---|---|---|---|---|
+| side, g 0 / 0.7 / 0.9 | 14.4/5.0, 9.0/3.9, 10.9/7.2 | 7.4/3.3, 12.0/5.5, 14.8/9.9 | 7.7/2.0, 7.3/2.7, 8.4/4.1 | 2.3/0.4, 1.8/0.4, 2.2/0.6 |
+| behind and above the light, g 0.7 | 10.7/4.4 | 20.1/9.7 | 10.7/5.1 | 1.1/0.4 |
+| facing the lamp, g 0.7 / 0.9 | 33.6/15.8, 75.8/33.2 | 39.6/28.0, 48.4/35.4 | 2.4/1.4, 1.3/0.6 | 0.2/0.2, 0.2/0.2 |
+| inside the cone, g 0.8 / 0.9 / 0 | 56.3/44.6, 76.0/52.2, 18.6/17.3 | 40.2/36.3, 44.8/38.3, 20.7/19.9 | 0.6/0.3, 0.6/0.2, 3.1/2.8 | 0.3/0.2, 0.3/0.1, 0.2/0.2 |
+
+Cost: DXBC fragment, outside pass, isotropic (longest path, mobile model): Fast 157 instructions (209), A 162 (227), B4
+389 (469), Accurate + table 487 (578); with Henyey-Greenstein Fast 165, A 162 (the phase is in the table), B4 396.
+Phones (1024 static spot lights, every LOD Fast via `-fulumaFastFromLod 0`, 300 occluders, full resolution, 2 rounds;
+`fasttable_matrix.sh`, build `BuildAndroidFastTablePlayer`: 24 spot programs, Accurate without the table excluded),
+GPU Mcycles per frame:
+
+| | Fast | A | B4 | Accurate + table |
+|---|---|---|---|---|
+| Xiaomi 15C (Mali-G52), isotropic | 17.38 | 18.39 (+5.8%) | 27.93 (+61%) | 36.58 |
+| Xiaomi 15C, g 0.8 | 17.89 | 18.38 (+2.7%) | 28.90 (+62%) | 40.06 |
+| Xiaomi 11T (Mali-G77), isotropic | 5.41 | 5.96 (+10%) | 8.44 (+56%) | 10.18 |
+| Xiaomi 11T, g 0.8 | 5.53 | 5.93 (+7%) | 8.46 (+53%) | 10.86 |
+
+A costs little but is no better overall (better toward the lamp at high g, worse from the side). B4 is close to Accurate
+inside the cone and toward the lamp and better than Fast everywhere but one view, at 17-28% below Accurate + table and
+53-62% above Fast.
+
+**Decision (user, 2026-12-03; reversed 2026-12-04, see "Balanced's seam"):** B4 ships as a new quality, **`LightQuality.Balanced`** (keyword `_FULUMA_BALANCED`
+in the quality group, `FulumaSpotBalanced`; Fast's vertex layout, `FULUMA_ONE_SAMPLE_PATH` for both); A is archived
+(`Fuluma/Assets/Archive/SpotLightFastTable/`). Enum values Accurate 0, Balanced 1, Fast 2 (BREAKING, no migration).
+Balanced needs the table: with Spot Light Lookup Table off its LODs draw as Fast (the pass maps them; stripping keeps
+Fast for them). Defaults (user): LOD 0 Accurate, LOD 1 Balanced, then Fast, in the built-in set and new descriptor
+assets; `RenderScene` pins an all-Accurate copy of the built-in LODs so the brute-force tests keep testing Accurate.
+Tests `Render_BalancedQuality_MatchesBruteForce` (12% / 6%), `Render_BalancedWithoutTheTable_DrawsAsFast`,
+`DefaultLods_AccurateThenBalancedThenFast`.
+
+### Balanced's seam (user, 2026-12-03)
+
+The user saw a seam in B4 where view rays start touching the inner cone: rays that hit it took the split estimate, rays
+that missed it Fast's one sample, two estimators with different errors. **Continuous version:** one formula for every
+ray, near -> A -> B -> far: a hit splits at the inner cone's ends (falloff 1 there, the inner part from the table);
+a miss splits at the falloff's peak along the ray, s = axialSlope h^2 / axialClosest (A = B; a ray grazing the inner
+cone touches it there), so both meet at tangency. Each penumbra part in two halves (table difference x mean falloff).
+
+**Continuity test** `Render_BalancedQuality_IsContinuous`: 128 x 128, rendered over the brute force (all pixels,
+Burst), pixels above 10% of the brightest (the 2% fringe holds a smooth but steep relative error), largest change of
+that ratio between two neighbors, limit 3%. Five views (side g 0.7, toward the lamp, behind and above, inside the cone
+off the axis isotropic, side g 0.9 at 30°). Accurate's own steps, logged: 1.69, 0.25, 4.17, 0.16, 1.53%. With
+`FULUMA_TEST_IMAGE_DIR` it saves ratio and step maps.
+
+| Penumbra half's mean falloff | Worst step per view (%) | Accuracy worst / mean (%) | DXBC longest path (mobile) | 15C iso / g 0.8 | 11T iso / g 0.8 |
+|---|---|---|---|---|---|
+| B4 (miss = Fast's sample) | 10.1, -, 18.9, -, 10.0 (fails) | 10.7 / 5.1 | 469 | 27.93 / 28.90 | 8.44 / 8.46 |
+| continuous, trapezoid, middle in t | 2.92, 0.34, 6.58, 0.44, 2.34 (fails) | 9.2 / 4.8 | - | - | - |
+| continuous, Simpson, points in t | 1.07, 0.20, 8.52, 0.20, 0.29 (fails) | 10.8 / 4.8 | - | - | - |
+| continuous, Simpson, points in phi | 2.45, 0.40, 0.81, 0.14, 0.91 | 3.5 / 1.1 | 606 | 36.62 / 36.75 | 12.46 / 12.48 |
+| continuous, trapezoid, middle in phi | 1.63, 0.34, 3.64, 0.41, 1.59 | ~5.1 / 2.4 | 517 | 32.86 / 32.59 | 10.13 / 10.12 |
+| Accurate + table | 1.69, 0.25, 4.17, 0.16, 1.53 | (quadrature) | 763 | 36.57 / 39.86 | 10.19 / 10.86 |
+| Fast | | | 234 | 17.37 / 17.84 | 5.39 / 5.54 |
+
+(B4's dashes: views it passed, not logged. Phones: `balanced_matrix.sh`, 3 rounds, 1024 lights, every LOD at the
+quality via `-fulumaFastFromLod 99/0` or `-fulumaBalancedFromLod 0`, table on; the measured B4 row is from 2 rounds of
+`fasttable_matrix.sh`.) Behind and above the light, rays pass close to the lamp, so their 1/d^2 weight bunches near
+the apex: points evenly spaced in t miss it, points evenly spaced in the airlight angle phi (s = h tan phi; the middle
+tan = (sin0 + sin1) / (cos0 + cos1), one rsqrt per point) don't. Simpson (quarter points) fixes grazing rays' steep
+rise from the outer cone but costs as much as Accurate. The trapezoid in phi has no seam and Accurate-like errors at
+10-18% (15C) and 1-7% (11T) below Accurate; B4 was 24-28% / 17-22% below.
+
+**Decision (user, 2026-12-04): Balanced is archived.** No measurable gain: side by side (512 x 512, the five views) it
+looks like Accurate, apart from a band a few percent dimmer near the apex that shows only in a ratio map, and it costs
+about as much. Everything is in `Fuluma/Assets/Archive/SpotLightFastTable/` (a patch against `6df4cc3`, the tests, the
+phone script); `LightQuality` is back to `{ Accurate = 0, Fast = 1 }` and the default LODs to all Accurate (user's
+pick).
+
 ### Not done / open
 
 - Steps 3-4 of section 7 (spot tables, composite LUT).

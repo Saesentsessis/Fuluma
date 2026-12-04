@@ -4,6 +4,39 @@ Known issues and ideas not scheduled for a release yet. Newest first.
 
 ## Issues
 
+### Measure what each optional module costs when unused (before any compile-time opt-out defines)
+
+- **Idea (user, 2026-12-04):** scripting defines that compile whole modules out for projects that never use them, e.g.
+  `FULUMA_NO_CLIP_BOXES`. Technically viable: package runtime code compiles with the project's Scripting Define
+  Symbols. Not decided: first measure what each module costs while unused, then add defines only where the gain is
+  clear.
+- **Candidates:** clip boxes; point lights (shader, pass, culling, chord table code); lookup tables; the constant-buffer
+  (GLES) path; linked lights.
+- **Measure per module, with the module present but unused** (store with lights, no boxes / no point lights / table off /
+  structured buffers / no linked lights) against a build with its code removed (a throwaway branch with the code fenced
+  is enough for the measurement):
+  - native memory per light and fixed allocations (store, mirror, culler, registry);
+  - fixed per-frame CPU, main thread and workers (profiler markers, `Fuluma.*`);
+  - player code size (IL2CPP, `BuildReport`) and shader variants kept by Automatic stripping;
+  - GPU memory (buffers allocated with the mirror).
+- **Expected for clip boxes** (from reading the code, 2026-12-04): near zero per-frame CPU (the clip class partition
+  runs only when a store has boxes; reference uploads touch dirty ranges only), 8 B of references per light on the CPU
+  and on the GPU, the box array and its buffers allocated with the store (user's choice of 2026-11-20). They touch 39
+  runtime files (835 lines), 10 editor files, 13 shader files and 35 test files.
+- **Constraints if defines are added:** opt-out names (`FULUMA_NO_*`); keep serialized types and fields compiled
+  (`FakeLightClipBox`, the slots on every light: removing them loses data and leaves missing scripts when the define is
+  toggled), remove only behavior and memory; wire each define into the variant stripping (shaders don't see C# defines);
+  shared GPU layouts stay (the point light constant-buffer record keeps its clip box references); a compile-only CI job
+  per define, test runs for the risky ones (every define doubles the configurations).
+
+### One-off: Constant_DrawsClipClassesLikeStructured(False) on 6000.0 RenderGraph
+
+- **Seen:** 2026-12-03, once, in the 6000.0.85f2 RenderGraph suite of the scratch project `s60`: the constant-buffer
+  render differed from the structured one by 0.469 (limit 0.002). That run overlapped two Android builds compiling
+  shaders in the worktree and their processes being killed. Two reruns of the test alone right after: every case passes.
+- **Not investigated.** If it comes back, compare which clip class differs (the test's per-class images) and whether the
+  mirror or the constant-buffer windows were rebuilt between the two renders.
+
 ### Point light lookup table: a disc at the lamp with the camera inside the lamp's core
 
 - **Seen:** 2026-12-02, by the user, WebGL 2 player (lookup table, Henyey-Greenstein g 0.8, CPU bake), with the camera

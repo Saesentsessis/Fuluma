@@ -251,7 +251,7 @@ float FulumaSpotInnerTableSegment(FulumaSpotRay ray, FulumaSpotSampleConstants c
 }
 #endif
 
-// The inner cone's segment between two segment ends: the table (prototype) or the quadrature.
+// The inner cone's segment between two segment ends: the table or the quadrature.
 float FulumaSpotInnerSegment(FulumaSpotRay ray, FulumaSpotSegmentEnd start, FulumaSpotSegmentEnd end,
     FulumaSpotSampleConstants constants, float t0, float t1)
 {

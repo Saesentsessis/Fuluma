@@ -112,7 +112,7 @@ namespace Saesentsessis.Fuluma.Editor.Build
 		});
 
 		/// <summary>
-		/// Prototype: the spot lights' inner cone from the chord table (<c>FulumaRenderFeature.UseSpotLightLookupTable</c>).
+		/// The spot lights' inner cone from the shared lookup table (<c>FulumaRenderFeature.UseSpotLightLookupTable</c>).
 		/// </summary>
 		public static readonly KeywordGroup SpotLightLookupTable = new("spotLightLookupTable", "Spot Light Lookup Table", new[]
 		{
