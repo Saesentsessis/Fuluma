@@ -1552,6 +1552,11 @@ slice for that profile. The separate gradient table, the part-ends switch and th
 | Spot Accurate colored (iso) | 13.94 -> 13.39 (-3.9%) | 44.90 -> 43.65 (-2.8%, 2 rounds) |
 | Mono (unchanged) | 16.45 / 16.42, 12.55 / 12.60 | 51.79 / 51.72, 41.09 / 41.11 |
 
+- **Half-precision table samplers (tried 2026-12-04, dropped):** declaring the chord, colored and angular tables
+  `TEXTURE2D_ARRAY_HALF` / `TEXTURE2D_HALF` (medium-precision samplers on Vulkan/GLES/Metal; Arm notes that
+  highp samplers can halve the filter rate on wide formats) changed no picture and cost slightly more, every round
+  consistent (`half_ab.sh`, 3 rounds, GPU Mcycles float -> half): 15C point mono +1.9%, colored +0.8%, spot mono +0.4%,
+  colored +3.0%; 11T +1.5%, +0.2%, +0.6%, +1.4%. The tables stay float samplers.
 - **Measuring pitfall found here:** two phones measured at once on one adb server got contaminated logs (`logcat -c`
   didn't clear, a run's stats were an earlier launch's). `android_run.sh` now keeps only the run's own launch and marks a
   mismatch (`gpu_metric.sh` prints "bad"); run one phone at a time.
@@ -1560,6 +1565,21 @@ slice for that profile. The separate gradient table, the part-ends switch and th
   colored spot 39.59 -> 37.26 ms (-6%, but unprofiled spot moved -4% too), unprofiled point 38.50 -> 41.30 (+7%, noise).
   No sign of a 64-bit-texel penalty on Adreno. Light model keywords on the same phone (old constants -> vertex padding):
   point 40.31 -> 41.78 ms (+3.6%), spot iso 32.62 -> 31.94, HG 33.52 -> 32.49: within its noise.
+- **OpenGL ES 3.2** (15C, `Fuluma_rgba_gles.apk`, same scene and resolution as the Vulkan rows, 1 round, GPU Mcycles):
+  point mono 57.63, colored 66.18 (+14.8%; Vulkan +13.0%), spot mono 44.03, colored 46.66 (+6.0%; Vulkan +6.2%).
+  GLES costs 7-13% more than Vulkan on every row, colored or not, so the colored table costs the same on both APIs.
+  Pictures equal to Vulkan's (mean abs pixel difference 0.002 for points; for spots only the stats overlay's text column
+  differs). Both tables bake by GPU raster there, the colored one too (rebuilt with the overlay printing both tables'
+  bake paths; it had read only the chord table, whose type echoes the request while it has no texture): the chord
+  kernel stores `rg16f`, which GLES 3.1 image stores lack, and `BakeColored` is reported unsupported as well although
+  `rgba16f` stores exist (cause not checked; the bake runs once). A second round with that build: 57.92 / 66.26 /
+  43.93 / 46.64.
+- **WebGL 2** (`Builds/Profiling/WebGL_lut`, 6000.7.0b4, Chromium in the app's browser pane, WebGL 2.0 / GLES 3.0
+  context, constant-buffer path): colored point lights (g 0.8, LODs, 394 of 1024 drawn) and Accurate two-color spot lights
+  (358 drawn) render without errors. No GPU timing there (FrameTimingManager unsupported). With `-fulumaOccluders` the
+  player halts: URP Simple Lit (the occluders' material) fails to compile (`'readonly' : Illegal use of reserved word`,
+  a storage-buffer variant) and the SRP batcher then reads out of bounds; the 2026-12-02 build does the same, so it is
+  not from the tables.
 
 ### Not done / open
 

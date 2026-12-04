@@ -1264,11 +1264,24 @@ namespace Saesentsessis.Fuluma.Tests
 				text.Append('\n');
 
 				var pass = PointPassProperty?.GetValue(feature);
-				var baking = pass?.GetType().GetProperty("LookupBaking", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
-					?.GetValue(pass);
 				text.AppendFormat("Point scattering {0} g {1:0.##}, LODs {2}, {3}\n", feature.ScatteringPhase, feature.ScatteringAnisotropy,
 					feature.UsePointLightLods ? "on" : "off",
-					$"lookup table {feature.LookupTableRows}x{2 * feature.LookupTableRows}, {feature.LookupTableAccuracy}, baked by {baking} (requested {feature.LookupTableBaking})");
+					$"lookup table {feature.LookupTableRows}x{2 * feature.LookupTableRows}, {feature.LookupTableAccuracy}, baked by "
+					+ $"{TableBaking(pass, "ChordTable", "LookupBaking")}, colored by {TableBaking(pass, "ColoredTable", "ColoredLookupBaking")} "
+					+ $"(requested {feature.LookupTableBaking})");
+			}
+
+			/// <summary>
+			/// The baking type that really ran for one of the point pass's tables (internal properties, read by reflection),
+			/// or "none" while that table has no texture (its Baking then only echoes the request).
+			/// </summary>
+			private static string TableBaking(object pass, string textureProperty, string bakingProperty)
+			{
+				const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+				if (pass == null || pass.GetType().GetProperty(textureProperty, flags)?.GetValue(pass) == null)
+					return "none";
+
+				return pass.GetType().GetProperty(bakingProperty, flags)?.GetValue(pass)?.ToString() ?? "?";
 			}
 
 			/// <summary>

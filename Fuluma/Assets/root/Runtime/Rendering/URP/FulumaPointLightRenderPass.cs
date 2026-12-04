@@ -750,6 +750,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		internal Texture ColoredTable => _coloredTable?.Texture;
 
 		/// <summary>
+		/// What baked the colored table (the requested type, or the fallback the device needed), once a camera was prepared
+		/// (tests, development tools).
+		/// </summary>
+		internal LookupTableBaking ColoredLookupBaking => _coloredTable?.Baking ?? LookupTableBaking.Cpu;
+
+		/// <summary>
 		/// Colored slices holding a colored profile some light uses (or used within the release delay), as of the last
 		/// prepared camera (tests).
 		/// </summary>
