@@ -17,16 +17,16 @@ namespace Saesentsessis.Fuluma.Editor.Lookup
 	{
 		private static readonly GUIContent Header = new("Light Profile");
 
-		private Entry[] _entries = Array.Empty<Entry>();
+		private LightProfileSearchEntry[] _entries = Array.Empty<LightProfileSearchEntry>();
 		private Action<int> _picked;
 
 		/// <summary>
 		/// The entries to list (copied by the caller: the drawer refills its own list while the window is open) and what
 		/// a pick calls.
 		/// </summary>
-		public LightProfileSearchWindow Set(Entry[] entries, Action<int> picked)
+		public LightProfileSearchWindow Set(LightProfileSearchEntry[] entries, Action<int> picked)
 		{
-			_entries = entries ?? Array.Empty<Entry>();
+			_entries = entries ?? Array.Empty<LightProfileSearchEntry>();
 			_picked = picked;
 			return this;
 		}
@@ -47,23 +47,6 @@ namespace Saesentsessis.Fuluma.Editor.Lookup
 
 			_picked?.Invoke(index);
 			return true;
-		}
-
-		/// <summary>
-		/// One profile choice: the index a light stores, the shown name and its preview (may be null).
-		/// </summary>
-		internal readonly struct Entry
-		{
-			public readonly int Index;
-			public readonly string Name;
-			public readonly Texture2D Preview;
-
-			public Entry(int index, string name, Texture2D preview)
-			{
-				Index = index;
-				Name = name;
-				Preview = preview;
-			}
 		}
 	}
 }

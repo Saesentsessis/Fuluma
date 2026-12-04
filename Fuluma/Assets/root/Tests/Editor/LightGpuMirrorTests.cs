@@ -49,9 +49,43 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			return result;
 		}
 
+		private static PointLightData Point(float range) => new()
+		{
+			Color = new Color32(255, 255, 255, 255),
+			Intensity = 1f,
+			Range = range
+		};
+
+		/// <summary>
+		/// The first <c>expected.Length</c> elements of the buffer are byte for byte the store's.
+		/// </summary>
+		private static void AssertSameBytes<T>(NativeArray<T> expected, GraphicsBuffer buffer, string what) where T : unmanaged
+		{
+			var count = expected.Length;
+			if (count == 0)
+				return;
+
+			var size = UnsafeUtility.SizeOf<T>();
+			Assert.IsNotNull(buffer, $"{what}: no buffer.");
+			Assert.AreEqual(size, buffer.stride, $"{what}: stride.");
+			Assert.GreaterOrEqual(buffer.count, count, $"{what}: capacity.");
+
+			var gpu = new NativeArray<T>(Read<T>(buffer, count), Allocator.Temp);
+			var gpuBytes = gpu.Reinterpret<byte>(size);
+			var storeBytes = expected.Reinterpret<byte>(size);
+
+			for (var i = 0; i < gpuBytes.Length; i++)
+			{
+				if (gpuBytes[i] != storeBytes[i])
+					Assert.Fail($"{what}: element {i / size} of {count} on the GPU isn't the store's (byte {i % size} differs).");
+			}
+
+			gpu.Dispose();
+		}
+
+		private readonly List<Object> _created = new();
 		private LightStore _store;
 		private LightGpuMirror _mirror;
-		private readonly List<Object> _created = new();
 
 		[SetUp]
 		public void SetUp()
@@ -317,13 +351,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		}
 
 		// ---------- Point lights ----------
-
-		private static PointLightData Point(float range) => new()
-		{
-			Color = new Color32(255, 255, 255, 255),
-			Intensity = 1f,
-			Range = range
-		};
 
 		[Test]
 		public void PointLights_Static_UploadPositionRangeAndData_ThenOnlyChanges()
@@ -1038,33 +1065,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			}
 
 			return differing;
-		}
-
-		/// <summary>
-		/// The first <c>expected.Length</c> elements of the buffer are byte for byte the store's.
-		/// </summary>
-		private static void AssertSameBytes<T>(NativeArray<T> expected, GraphicsBuffer buffer, string what) where T : unmanaged
-		{
-			var count = expected.Length;
-			if (count == 0)
-				return;
-
-			var size = UnsafeUtility.SizeOf<T>();
-			Assert.IsNotNull(buffer, $"{what}: no buffer.");
-			Assert.AreEqual(size, buffer.stride, $"{what}: stride.");
-			Assert.GreaterOrEqual(buffer.count, count, $"{what}: capacity.");
-
-			var gpu = new NativeArray<T>(Read<T>(buffer, count), Allocator.Temp);
-			var gpuBytes = gpu.Reinterpret<byte>(size);
-			var storeBytes = expected.Reinterpret<byte>(size);
-
-			for (var i = 0; i < gpuBytes.Length; i++)
-			{
-				if (gpuBytes[i] != storeBytes[i])
-					Assert.Fail($"{what}: element {i / size} of {count} on the GPU isn't the store's (byte {i % size} differs).");
-			}
-
-			gpu.Dispose();
 		}
 
 		private T Track<T>(T obj) where T : Object

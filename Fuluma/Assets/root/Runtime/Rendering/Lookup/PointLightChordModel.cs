@@ -43,10 +43,6 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		/// </summary>
 		public bool PointLamp => Glare == LampGlare.Point;
 
-		public static bool operator ==(PointLightChordModel left, PointLightChordModel right) => left.Equals(right);
-
-		public static bool operator !=(PointLightChordModel left, PointLightChordModel right) => left.Equals(right) == false;
-
 		public bool Equals(PointLightChordModel other)
 			=> Anisotropy == other.Anisotropy && Falloff == other.Falloff && Glare == other.Glare && Columns == other.Columns;
 
@@ -55,5 +51,9 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		public override int GetHashCode() => HashCode.Combine(Anisotropy, (int)Falloff, (int)Glare, (int)Columns);
 
 		public override string ToString() => $"g {Anisotropy}, {Falloff} falloff, {Glare} glare, {Columns}";
+
+		public static bool operator ==(PointLightChordModel left, PointLightChordModel right) => left.Equals(right);
+
+		public static bool operator !=(PointLightChordModel left, PointLightChordModel right) => left.Equals(right) == false;
 	}
 }

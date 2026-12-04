@@ -15,6 +15,25 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 		/// </summary>
 		public const int MaxResolution = 32;
 
+		/// <summary>
+		/// An octahedron LOD (<see cref="OctahedronSphereMapping.CubicWarp"/>) used from <paramref name="screenSize"/> on.
+		/// </summary>
+		/// <param name="screenSize">See <see cref="ScreenSize"/>.</param>
+		/// <param name="resolution">See <see cref="Resolution"/>.</param>
+		/// <param name="quality">See <see cref="Quality"/>.</param>
+		public static PointLightProxyDescriptor Octahedron(float screenSize, int resolution,
+			LightQuality quality = LightQuality.Accurate)
+			=> new(screenSize, quality, PointLightProxyMesh.Octahedron, resolution, OctahedronSphereMapping.CubicWarp, null);
+
+		/// <summary>
+		/// A banded LOD used from <paramref name="screenSize"/> on.
+		/// </summary>
+		/// <param name="screenSize">See <see cref="ScreenSize"/>.</param>
+		/// <param name="quality">See <see cref="Quality"/>.</param>
+		/// <param name="bandResolutions">See <see cref="BandResolutions"/>.</param>
+		public static PointLightProxyDescriptor Banded(float screenSize, LightQuality quality, params int[] bandResolutions)
+			=> new(screenSize, quality, PointLightProxyMesh.Banded, 0, OctahedronSphereMapping.CubicWarp, bandResolutions);
+
 		[Tooltip("Smallest screen size (light's bounding-sphere diameter over the screen height) drawn with this LOD; smaller lights use the next one. Ignored on the last LOD.")]
 		[SerializeField, Min(0f)] private float screenSize;
 
@@ -74,24 +93,5 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 		/// <see cref="PointLightProxyMesh.Banded"/>: vertices per ring of one half, from the equator toward the pole.
 		/// </summary>
 		public ReadOnlySpan<int> BandResolutions => bandResolutions;
-
-		/// <summary>
-		/// An octahedron LOD (<see cref="OctahedronSphereMapping.CubicWarp"/>) used from <paramref name="screenSize"/> on.
-		/// </summary>
-		/// <param name="screenSize">See <see cref="ScreenSize"/>.</param>
-		/// <param name="resolution">See <see cref="Resolution"/>.</param>
-		/// <param name="quality">See <see cref="Quality"/>.</param>
-		public static PointLightProxyDescriptor Octahedron(float screenSize, int resolution,
-			LightQuality quality = LightQuality.Accurate)
-			=> new(screenSize, quality, PointLightProxyMesh.Octahedron, resolution, OctahedronSphereMapping.CubicWarp, null);
-
-		/// <summary>
-		/// A banded LOD used from <paramref name="screenSize"/> on.
-		/// </summary>
-		/// <param name="screenSize">See <see cref="ScreenSize"/>.</param>
-		/// <param name="quality">See <see cref="Quality"/>.</param>
-		/// <param name="bandResolutions">See <see cref="BandResolutions"/>.</param>
-		public static PointLightProxyDescriptor Banded(float screenSize, LightQuality quality, params int[] bandResolutions)
-			=> new(screenSize, quality, PointLightProxyMesh.Banded, 0, OctahedronSphereMapping.CubicWarp, bandResolutions);
 	}
 }

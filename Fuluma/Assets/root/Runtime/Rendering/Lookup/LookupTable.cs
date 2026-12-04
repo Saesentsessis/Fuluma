@@ -42,56 +42,15 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 #endif
 	internal sealed partial class LookupTable : IDisposable
 	{
-		/// <summary>
-		/// An occupied slice's state, by slice (the allocator's ID).
-		/// </summary>
-		private struct SliceState
-		{
-			public LookupSliceKey Key;
-
-			/// <summary>
-			/// The allocator version of the ID.
-			/// </summary>
-			public int Version;
-
-			/// <summary>
-			/// Requests naming the key at this settle, and at the one before.
-			/// </summary>
-			public int Requests;
-
-			public int PreviousRequests;
-
-			/// <summary>
-			/// When the requests dropped to 0, and the largest release delay of the last askers.
-			/// </summary>
-			public double UnusedSince;
-
-			public float ReleaseDelay;
-
-			/// <summary>
-			/// The largest release delay of this settle's requests.
-			/// </summary>
-			public float SettleDelay;
-
-			/// <summary>
-			/// Re-keyed in this settle (its old key's re-keying chance is used up).
-			/// </summary>
-			public bool Rekeyed;
-		}
-
-		/// <summary>
-		/// Where the previous askers of a slice went in this settle (<see cref="NoteMissing"/>): the key they ask for now
-		/// and how many of them, or mixed when they ask for different keys.
-		/// </summary>
-		private struct Move
-		{
-			public LookupSliceKey Key;
-			public int Count;
-			public bool Mixed;
-		}
-
 		private const string CompatibilitySegmentsName = "_FulumaChordSegments";
 		private static readonly int CompatibilitySegmentsId = Shader.PropertyToID(CompatibilitySegmentsName);
+
+		[Conditional("ENABLE_UNITY_COLLECTIONS_CHECKS"), Conditional("UNITY_EDITOR")]
+		private static void CheckPackedId(int id, int slice)
+		{
+			if (id != slice)
+				throw new InvalidOperationException($"A fresh slot allocator gave ID {id} for slice {slice}.");
+		}
 
 		private readonly LookupTableKey _key;
 
@@ -131,7 +90,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		/// <summary>
 		/// The baking type and strategy the consumers asked for at the last settle that configured the table.
 		/// </summary>
-		private LookupTableBaking _requestedBaking = LookupTableBaking.CPU;
+		private LookupTableBaking _requestedBaking = LookupTableBaking.Cpu;
 		private LookupTableStrategy _strategy = LookupTableStrategy.LeastMemory;
 
 		/// <summary>
@@ -221,19 +180,15 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		internal PointLightChordTableHolder Holder => _holder;
 
 		/// <summary>
-		/// Each slice's key and last settle's request count (test messages).
+		/// Holder updates so far (tests: an unchanged table is not updated).
 		/// </summary>
-		internal string DescribeSlices()
-		{
-			var text = new System.Text.StringBuilder($"{_key}: capacity {_capacity}, layout {LayoutVersion}");
-			for (var slice = 0; slice < _slots.Length; slice++)
-			{
-				if (IsOccupied(slice))
-					text.Append($"; [{slice}] {_slots[slice].Key} x{_slots[slice].Requests} (was x{_slots[slice].PreviousRequests}{(_slots[slice].Rekeyed ? ", re-keyed" : "")})");
-			}
+		internal int HolderUpdates { get; private set; }
 
-			return text.ToString();
-		}
+		/// <summary>
+		/// Whether the holder must take the slices again: they changed, bake shaders it lacks arrived, or it has no texture
+		/// for slices (never read yet, or dropped while idle) or one without slices.
+		/// </summary>
+		private bool HolderOutOfDate => _holderDirty || (_holder == null ? _capacity > 0 : _capacity == 0 || HolderLacksShaders());
 
 		/// <summary>
 		/// The slice holding <paramref name="key"/>, or -1 when it has none (not asked for at the last settle, nor kept).
@@ -271,14 +226,14 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		{
 			BeforeCamera();
 			var holder = _holder;
-			if (holder == null || holder.Table == null || holder.Baking == LookupTableBaking.CPU)
+			if (holder == null || holder.Table == null || holder.Baking == LookupTableBaking.Cpu)
 				return;
 
 			if (holder.GpuBakePending == false)
 				return;
 
 			var table = (RenderTexture)holder.Table;
-			var compute = holder.Baking == LookupTableBaking.PreferGPUCompute;
+			var compute = holder.Baking == LookupTableBaking.PreferGpuCompute;
 			var segmentsAllocated = false;
 
 			using (new ProfilingScope(cmd, FulumaProfiling.PointLookupTableSampler))
@@ -321,31 +276,19 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 				cmd.ReleaseTemporaryRT(CompatibilitySegmentsId);
 		}
 
-		public void Dispose()
+		/// <summary>
+		/// Each slice's key and last settle's request count (test messages).
+		/// </summary>
+		internal string DescribeSlices()
 		{
-			_holder?.Dispose();
-			_holder = null;
+			var text = new System.Text.StringBuilder($"{_key}: capacity {_capacity}, layout {LayoutVersion}");
+			for (var slice = 0; slice < _slots.Length; slice++)
+			{
+				if (IsOccupied(slice))
+					text.Append($"; [{slice}] {_slots[slice].Key} x{_slots[slice].Requests} (was x{_slots[slice].PreviousRequests}{(_slots[slice].Rekeyed ? ", re-keyed" : "")})");
+			}
 
-			if (_ids.IsCreated)
-				_ids.Dispose();
-
-			if (_slots.IsCreated)
-				_slots.Dispose();
-
-			if (_byKey.IsCreated)
-				_byKey.Dispose();
-
-			if (_used.IsCreated)
-				_used.Dispose();
-
-			if (_askers.IsCreated)
-				_askers.Dispose();
-
-			if (_previousAskers.IsCreated)
-				_previousAskers.Dispose();
-
-			if (_moves.IsCreated)
-				_moves.Dispose();
+			return text.ToString();
 		}
 
 		/// <summary>
@@ -380,7 +323,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		/// One consumer's settings for this settle: the best baking type and <see cref="LookupTableStrategy.FewerRebuilds"/>
 		/// win, and the first bake shaders given are kept.
 		/// </summary>
-		internal void Configure(in LookupRequestList.TableSettings settings)
+		internal void Configure(in LookupTableBakeRequest settings)
 		{
 			if (_configured == false)
 			{
@@ -405,7 +348,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		/// Counts <paramref name="request"/> on the slice holding its key.
 		/// </summary>
 		/// <returns>False when no slice holds it yet (<see cref="Add"/>).</returns>
-		internal bool TryCount(in LookupRequestList.Request request)
+		internal bool TryCount(in LookupSliceRequest request)
 		{
 			if (_byKey.TryGetValue(request.Key, out var slice) == false)
 				return false;
@@ -418,7 +361,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		/// Notes, before any <see cref="Add"/> of this settle, a request whose key no slice holds: if its asker was counted
 		/// on a slice at the last settle, that slice's askers moved (see <see cref="Add"/>).
 		/// </summary>
-		internal void NoteMissing(in LookupRequestList.Request request)
+		internal void NoteMissing(in LookupSliceRequest request)
 		{
 			if (_previousAskers.TryGetValue(new int2(request.Consumer, request.Role), out var previous) == false)
 				return;
@@ -439,7 +382,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		/// slice moved to this key (an anisotropy dragged, by one feature or by several with the same settings: re-keyed,
 		/// rebaked in place), else a free or new one.
 		/// </summary>
-		internal void Add(in LookupRequestList.Request request)
+		internal void Add(in LookupSliceRequest request)
 		{
 			var slice = -1;
 			if (_previousAskers.TryGetValue(new int2(request.Consumer, request.Role), out var previous) && IsOccupied(previous) &&
@@ -536,7 +479,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			return delay;
 		}
 
-		private void Count(int slice, in LookupRequestList.Request request)
+		private void Count(int slice, in LookupSliceRequest request)
 		{
 			ref var state = ref _slots.ElementAt(slice);
 			state.Requests++;
@@ -556,7 +499,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		/// <summary>
 		/// What a request's slice is baked from: its key's model in this table's column layout, with the profile.
 		/// </summary>
-		private PointLightChordSlice Describe(in LookupRequestList.Request request)
+		private PointLightChordSlice Describe(in LookupSliceRequest request)
 		{
 			var key = request.Key;
 			var model = new PointLightChordModel(key.Anisotropy, key.Falloff, key.Glare, _key.Columns);
@@ -701,13 +644,6 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			}
 		}
 
-		[Conditional("ENABLE_UNITY_COLLECTIONS_CHECKS"), Conditional("UNITY_EDITOR")]
-		private static void CheckPackedId(int id, int slice)
-		{
-			if (id != slice)
-				throw new InvalidOperationException($"A fresh slot allocator gave ID {id} for slice {slice}.");
-		}
-
 		/// <summary>
 		/// Hands the slices to the holder (created on the first update with a slice): every occupied slice is baked, asked
 		/// for or within its delay; the rest of the array is unused.
@@ -746,17 +682,6 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			return textureChanged;
 		}
 
-		/// <summary>
-		/// Whether the holder must take the slices again: they changed, bake shaders it lacks arrived, or it has no texture
-		/// for slices (never read yet, or dropped while idle) or one without slices.
-		/// </summary>
-		private bool HolderOutOfDate => _holderDirty || (_holder == null ? _capacity > 0 : _capacity == 0 || HolderLacksShaders());
-
-		/// <summary>
-		/// Holder updates so far (tests: an unchanged table is not updated).
-		/// </summary>
-		internal int HolderUpdates { get; private set; }
-
 		private unsafe ReadOnlySpan<bool> UsedSpan() => new(_used.GetUnsafeReadOnlyPtr(), _capacity);
 
 		/// <summary>
@@ -764,5 +689,80 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		/// </summary>
 		private bool HolderLacksShaders()
 			=> (_holderCompute == null && _compute != null) || (_holderRasterShader == null && _rasterShader != null);
+
+		public void Dispose()
+		{
+			_holder?.Dispose();
+			_holder = null;
+
+			if (_ids.IsCreated)
+				_ids.Dispose();
+
+			if (_slots.IsCreated)
+				_slots.Dispose();
+
+			if (_byKey.IsCreated)
+				_byKey.Dispose();
+
+			if (_used.IsCreated)
+				_used.Dispose();
+
+			if (_askers.IsCreated)
+				_askers.Dispose();
+
+			if (_previousAskers.IsCreated)
+				_previousAskers.Dispose();
+
+			if (_moves.IsCreated)
+				_moves.Dispose();
+		}
+
+		/// <summary>
+		/// An occupied slice's state, by slice (the allocator's ID).
+		/// </summary>
+		private struct SliceState
+		{
+			public LookupSliceKey Key;
+
+			/// <summary>
+			/// The allocator version of the ID.
+			/// </summary>
+			public int Version;
+
+			/// <summary>
+			/// Requests naming the key at this settle, and at the one before.
+			/// </summary>
+			public int Requests;
+
+			public int PreviousRequests;
+
+			/// <summary>
+			/// When the requests dropped to 0, and the largest release delay of the last askers.
+			/// </summary>
+			public double UnusedSince;
+
+			public float ReleaseDelay;
+
+			/// <summary>
+			/// The largest release delay of this settle's requests.
+			/// </summary>
+			public float SettleDelay;
+
+			/// <summary>
+			/// Re-keyed in this settle (its old key's re-keying chance is used up).
+			/// </summary>
+			public bool Rekeyed;
+		}
+
+		/// <summary>
+		/// Where the previous askers of a slice went in this settle (<see cref="NoteMissing"/>): the key they ask for now
+		/// and how many of them, or mixed when they ask for different keys.
+		/// </summary>
+		private struct Move
+		{
+			public LookupSliceKey Key;
+			public int Count;
+			public bool Mixed;
+		}
 	}
 }

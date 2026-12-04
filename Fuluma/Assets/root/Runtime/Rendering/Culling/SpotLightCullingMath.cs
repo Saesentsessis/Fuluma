@@ -166,19 +166,6 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		}
 
 		/// <summary>
-		/// The cap inflation <c>FulumaSpotProxyShape</c> gives one light on LOD <paramref name="lod"/>, and the tangent of
-		/// its widened half-angle: tan(widened) = tan(outer) / cos(pi / n).
-		/// </summary>
-		[MethodImpl(MethodImplOptions.AggressiveInlining)]
-		private static float LightInflation(float cosOuter, in SpotLightCullingCamera camera, int lod, out float tanWidened)
-		{
-			var sinOuter = math.sqrt(math.saturate(1f - cosOuter * cosOuter));
-			tanWidened = sinOuter / (cosOuter * camera.CosSegment(lod));
-			var capAngle = math.min(camera.CapAnglePerWidened(lod) * math.atan(tanWidened), camera.MaxCapAngle(lod));
-			return 1f / math.cos(capAngle);
-		}
-
-		/// <summary>
 		/// Copies one batch's <paramref name="count"/> indices to the end of a region, reserving the room with one atomic
 		/// add on the region's counter (so batches land in no particular order).
 		/// </summary>
@@ -191,6 +178,19 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			ref var slot = ref UnsafeUtility.ArrayElementAsRef<int>(counters.GetUnsafePtr(), counter);
 			var offset = Interlocked.Add(ref slot, count) - count;
 			UnsafeUtility.MemCpy((uint*)indices.GetUnsafePtr() + region + offset, source, (long)count * sizeof(uint));
+		}
+
+		/// <summary>
+		/// The cap inflation <c>FulumaSpotProxyShape</c> gives one light on LOD <paramref name="lod"/>, and the tangent of
+		/// its widened half-angle: tan(widened) = tan(outer) / cos(pi / n).
+		/// </summary>
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		private static float LightInflation(float cosOuter, in SpotLightCullingCamera camera, int lod, out float tanWidened)
+		{
+			var sinOuter = math.sqrt(math.saturate(1f - cosOuter * cosOuter));
+			tanWidened = sinOuter / (cosOuter * camera.CosSegment(lod));
+			var capAngle = math.min(camera.CapAnglePerWidened(lod) * math.atan(tanWidened), camera.MaxCapAngle(lod));
+			return 1f / math.cos(capAngle);
 		}
 
 		/// <summary>

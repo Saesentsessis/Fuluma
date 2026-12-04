@@ -18,15 +18,15 @@ namespace Saesentsessis.Fuluma.Editor.Build
 		/// </summary>
 		public ShaderStrippingSettings Stripping => stripping ??= new ShaderStrippingSettings();
 
-		/// <summary>
-		/// Writes the settings to their file.
-		/// </summary>
-		public void SaveSettings() => Save(true);
-
 		private void OnEnable()
 		{
 			// Editable, so Undo can record it.
 			hideFlags &= ~HideFlags.NotEditable;
 		}
+
+		/// <summary>
+		/// Writes the settings to their file.
+		/// </summary>
+		public void SaveSettings() => Save(true);
 	}
 }

@@ -21,6 +21,44 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		/// </summary>
 		private const double TightnessTolerance = 0.0015;
 
+		// ---------- Helpers ----------
+
+		private static PointLightProxyArrayDescriptor Descriptor(params PointLightProxyDescriptor[] lods)
+		{
+			var descriptor = ScriptableObject.CreateInstance<PointLightProxyArrayDescriptor>();
+			descriptor.SetLods(lods);
+			return descriptor;
+		}
+
+		private static PointLightProxyDescriptor Octahedron(float screenSize, int resolution, OctahedronSphereMapping mapping)
+			=> new(screenSize, LightQuality.Accurate, PointLightProxyMesh.Octahedron, resolution, mapping, null);
+
+		private static void AssertRejects<TException>(PointLightProxyDescriptor lod, string message) where TException : Exception
+		{
+			var descriptor = Descriptor(lod);
+			try
+			{
+				Assert.Catch<TException>(() =>
+				{
+					var lods = PointLightProxyMeshBuilder.CreateLods(descriptor);
+					Object.DestroyImmediate(lods.Mesh);
+				}, message);
+			}
+			finally
+			{
+				Object.DestroyImmediate(descriptor);
+			}
+		}
+
+		private static int[] SubMeshVertexCounts(Mesh mesh)
+		{
+			var counts = new int[mesh.subMeshCount];
+			for (var i = 0; i < counts.Length; i++)
+				counts[i] = mesh.GetSubMesh(i).vertexCount;
+
+			return counts;
+		}
+
 		private NativeLeakDetectionMode _previousLeakMode;
 
 		[OneTimeSetUp]
@@ -252,44 +290,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			{
 				Object.DestroyImmediate(empty);
 			}
-		}
-
-		// ---------- Helpers ----------
-
-		private static PointLightProxyArrayDescriptor Descriptor(params PointLightProxyDescriptor[] lods)
-		{
-			var descriptor = ScriptableObject.CreateInstance<PointLightProxyArrayDescriptor>();
-			descriptor.SetLods(lods);
-			return descriptor;
-		}
-
-		private static PointLightProxyDescriptor Octahedron(float screenSize, int resolution, OctahedronSphereMapping mapping)
-			=> new(screenSize, LightQuality.Accurate, PointLightProxyMesh.Octahedron, resolution, mapping, null);
-
-		private static void AssertRejects<TException>(PointLightProxyDescriptor lod, string message) where TException : Exception
-		{
-			var descriptor = Descriptor(lod);
-			try
-			{
-				Assert.Catch<TException>(() =>
-				{
-					var lods = PointLightProxyMeshBuilder.CreateLods(descriptor);
-					Object.DestroyImmediate(lods.Mesh);
-				}, message);
-			}
-			finally
-			{
-				Object.DestroyImmediate(descriptor);
-			}
-		}
-
-		private static int[] SubMeshVertexCounts(Mesh mesh)
-		{
-			var counts = new int[mesh.subMeshCount];
-			for (var i = 0; i < counts.Length; i++)
-				counts[i] = mesh.GetSubMesh(i).vertexCount;
-
-			return counts;
 		}
 	}
 }

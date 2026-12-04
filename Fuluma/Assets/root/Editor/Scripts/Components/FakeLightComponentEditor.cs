@@ -19,17 +19,17 @@ namespace Saesentsessis.Fuluma.Editor.Components
 	[CustomEditor(typeof(FakeLightComponent), true), CanEditMultipleObjects]
 	internal class FakeLightComponentEditor : UnityEditor.Editor
 	{
-		private static readonly RegistrationStatus.Reason NoLight = new(
+		private static readonly RegistrationIssue NoLight = new(
 			"Not registered: there is no Light on this GameObject.", MessageType.Warning);
 
-		private static readonly RegistrationStatus.Reason LightOff = new(
+		private static readonly RegistrationIssue LightOff = new(
 			"Not registered: the linked Light is disabled; the fake light exists only while it is on.", MessageType.Info);
 
-		private static readonly RegistrationStatus.Reason UnsupportedType = new(
+		private static readonly RegistrationIssue UnsupportedType = new(
 			"Not registered: only Spot and Point lights have a fake equivalent (Directional and Area lights have none).",
 			MessageType.Info);
 
-		private static RegistrationStatus.Reason ReasonOf(FakeLightComponent light)
+		private static RegistrationIssue ReasonOf(FakeLightComponent light)
 		{
 			if (EditorUtility.IsPersistent(light))
 				return RegistrationStatus.PrefabAsset;

@@ -24,9 +24,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		private const float Range = 4f;
 		private static readonly Vector3 LightPosition = new(0.5f, -0.3f, 1.5f);
 
-		[SetUp]
-		public void SetUp() => GpuRequirement.IgnoreUnlessFakeLightsDraw();
-
 		private static LightProfile Profile(LightProfileSource source, float anisotropy, Color core, Color edge,
 			AnimationCurve blend = null)
 		{
@@ -210,6 +207,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.AreEqual(0, rendered.BadPixelCount, $"{what}: NaN, infinite or negative pixels.");
 		}
 
+		[SetUp]
+		public void SetUp() => GpuRequirement.IgnoreUnlessFakeLightsDraw();
+
 		/// <summary>
 		/// A warm core blending into a cool edge, Model and Curve sources, isotropic and forward-scattering, each baking
 		/// type: every channel within a few percent of the brute force.
@@ -218,7 +218,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		public void Render_TwoColorGradient_MatchesBruteForce(
 			[Values(LightProfileSource.Model, LightProfileSource.Curve)] LightProfileSource source,
 			[Values(0f, 0.6f)] float anisotropy,
-			[Values(LookupTableBaking.CPU, LookupTableBaking.PreferGPUCompute, LookupTableBaking.GPURaster)] LookupTableBaking baking)
+			[Values(LookupTableBaking.Cpu, LookupTableBaking.PreferGpuCompute, LookupTableBaking.GpuRaster)] LookupTableBaking baking)
 		{
 			var profile = Profile(source, anisotropy, new Color(1f, 0.45f, 0.1f), new Color(0.15f, 0.4f, 1f));
 			try
@@ -245,7 +245,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		/// </summary>
 		[Test]
 		public void Render_TwoColorGradient_AccurateChordColumns_MatchesBruteForce(
-			[Values(LookupTableBaking.CPU, LookupTableBaking.PreferGPUCompute)] LookupTableBaking baking)
+			[Values(LookupTableBaking.Cpu, LookupTableBaking.PreferGpuCompute)] LookupTableBaking baking)
 		{
 			var profile = Profile(LightProfileSource.Model, 0.6f, new Color(1f, 0.45f, 0.1f), new Color(0.15f, 0.4f, 1f));
 			try
@@ -273,8 +273,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			monochrome.ColorMode = LightProfileColorMode.None;
 			try
 			{
-				var coloredGlow = Render(new[] { colored }, 1, LookupTableBaking.PreferGPUCompute);
-				var plain = Render(new[] { monochrome }, 1, LookupTableBaking.PreferGPUCompute);
+				var coloredGlow = Render(new[] { colored }, 1, LookupTableBaking.PreferGpuCompute);
+				var plain = Render(new[] { monochrome }, 1, LookupTableBaking.PreferGpuCompute);
 				var linear = Linear(tint);
 				AssertClose(coloredGlow, (x, y) => Rgb(plain.Pixel(x, y)) * linear, 0.005, 0.002, "same colors");
 			}
@@ -291,7 +291,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		/// it draws uncolored.
 		/// </summary>
 		[Test]
-		public void Render_TwoColorGradient_RawTables_UseTheGradientTable([Values(LookupTableBaking.CPU, LookupTableBaking.PreferGPUCompute)]
+		public void Render_TwoColorGradient_RawTables_UseTheGradientTable([Values(LookupTableBaking.Cpu, LookupTableBaking.PreferGpuCompute)]
 			LookupTableBaking baking)
 		{
 			var table = PointLightChordTable.Create(ChordTableReference.Model(0.5f, columns: RenderScene.LookupAccuracy), PointLightChordTable.Rows);
@@ -332,8 +332,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var profile = Profile(LightProfileSource.Model, 0.5f, new Color(1f, 0.3f, 0.3f), new Color(0.3f, 1f, 0.6f));
 			try
 			{
-				var unclipped = Render(new[] { profile }, 1, LookupTableBaking.PreferGPUCompute);
-				var clipped = Render(new[] { profile }, 1, LookupTableBaking.PreferGPUCompute, keepBox: true, afterLitRender: pass =>
+				var unclipped = Render(new[] { profile }, 1, LookupTableBaking.PreferGpuCompute);
+				var clipped = Render(new[] { profile }, 1, LookupTableBaking.PreferGpuCompute, keepBox: true, afterLitRender: pass =>
 				{
 					Assert.IsTrue(pass.LastCullingPartitionedByClipClass, "The light draws with a clip variant.");
 					Assert.IsTrue(pass.LastCullingPartitionedByColor, "The colored one.");
@@ -364,16 +364,16 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 			try
 			{
-				var both = Render(new[] { colored }, 1, LookupTableBaking.PreferGPUCompute, extraLights: AddMonochrome,
+				var both = Render(new[] { colored }, 1, LookupTableBaking.PreferGpuCompute, extraLights: AddMonochrome,
 					afterLitRender: pass => Assert.IsTrue(pass.LastCullingPartitionedByColor));
-				var coloredAlone = Render(new[] { colored }, 1, LookupTableBaking.PreferGPUCompute);
-				var monochromeAlone = Render(new[] { colored }, 0, LookupTableBaking.PreferGPUCompute, position: other);
+				var coloredAlone = Render(new[] { colored }, 1, LookupTableBaking.PreferGpuCompute);
+				var monochromeAlone = Render(new[] { colored }, 0, LookupTableBaking.PreferGpuCompute, position: other);
 				AssertClose(both, (x, y) => Rgb(coloredAlone.Pixel(x, y)) + Rgb(monochromeAlone.Pixel(x, y)), 0.005, 0.002,
 					"mixed scene");
 
 				// No profile with color: no ordering by color, no colored draws.
 				colored.ColorMode = LightProfileColorMode.None;
-				Render(new[] { colored }, 1, LookupTableBaking.PreferGPUCompute, extraLights: AddMonochrome,
+				Render(new[] { colored }, 1, LookupTableBaking.PreferGpuCompute, extraLights: AddMonochrome,
 					afterLitRender: pass => Assert.IsFalse(pass.LastCullingPartitionedByColor));
 			}
 			finally

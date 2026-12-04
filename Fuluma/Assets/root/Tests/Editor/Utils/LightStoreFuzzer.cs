@@ -30,31 +30,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		/// </summary>
 		private const float DirectionToleranceDegrees = 0.5f;
 
-		public enum Operation
-		{
-			AddStaticSpot,
-			AddDynamicSpot,
-			AddStaticPoint,
-			AddDynamicPoint,
-			RemoveLight,
-			SetLightData,
-			SetLightPlacement,
-			MoveLightsInABatch,
-			MoveDynamicLights,
-			SyncDynamicLights,
-			ClearSpotLights,
-			ClearPointLights,
-			AddStaticBox,
-			AddDynamicBox,
-			RemoveBox,
-			SetBoxShape,
-			SetBoxPlacement,
-			MoveAndSyncDynamicBoxes,
-			SetLightBoxes,
-			ClearBoxes,
-			ClearEverything
-		}
-
 		/// <summary>
 		/// How often each operation is picked (relative weights) when the lights are the subject.
 		/// </summary>
@@ -79,6 +54,64 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			(Operation.SetBoxPlacement, 8), (Operation.MoveAndSyncDynamicBoxes, 8), (Operation.SetLightBoxes, 24),
 			(Operation.ClearBoxes, 1), (Operation.ClearSpotLights, 1), (Operation.ClearEverything, 1)
 		};
+
+		// ---------- Checks with messages built only on failure ----------
+
+		/// <summary>
+		/// <c>Assert.AreEqual</c>, formatting <paramref name="message"/> only when the values differ (the same failure
+		/// output; the fuzz tests check thousands of values per step).
+		/// </summary>
+		private static void Equal<T>(T expected, T actual, Func<string> message)
+		{
+			if (EqualityComparer<T>.Default.Equals(expected, actual) == false)
+				Assert.AreEqual(expected, actual, message());
+		}
+
+		private static void Near(float expected, float actual, float delta, Func<string> message)
+		{
+			if (math.abs(expected - actual) > delta || float.IsNaN(actual))
+				Assert.AreEqual(expected, actual, delta, message());
+		}
+
+		private static void Less(float value, float limit, Func<string> message)
+		{
+			if ((value < limit) == false)
+				Assert.Less(value, limit, message());
+		}
+
+		private static void Less(int value, int limit, Func<string> message)
+		{
+			if (value >= limit)
+				Assert.Less(value, limit, message());
+		}
+
+		private static void True(bool condition, Func<string> message)
+		{
+			if (condition == false)
+				Assert.Fail(message());
+		}
+
+		/// <summary>
+		/// The shader's decode (<c>FulumaDecodePolarDirection</c>): azimuth in the high 16 bits, elevation in the low.
+		/// </summary>
+		private static float3 DecodeDirection(uint packed)
+		{
+			var azimuth = ((packed >> 16) / 65535f * 2f - 1f) * math.PI;
+			var elevation = ((packed & 0xFFFF) / 65535f * 2f - 1f) * (0.5f * math.PI);
+			return new float3(math.cos(elevation) * math.sin(azimuth), math.sin(elevation), math.cos(elevation) * math.cos(azimuth));
+		}
+
+		/// <summary>
+		/// A light emits with a positive (half) intensity, alpha and at least one color channel.
+		/// </summary>
+		private static bool Emits(Color32 color, float packedIntensity)
+			=> packedIntensity > 0f && color.a != 0 && (color.r | color.g | color.b) != 0;
+
+		private static void AssertPosition(Vector3 expected, float3 actual, Func<string> message)
+		{
+			if ((math.distance(expected, actual) < PositionTolerance) == false)
+				Assert.Fail($"{message()} Expected {expected}, got {actual}.");
+		}
 
 		private readonly List<Object> _created = new();
 		private readonly List<ModelLight> _lights = new();
@@ -169,18 +202,30 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		}
 
 		/// <summary>
-		/// Destroys the GameObjects the dynamic lights and boxes follow. Empty or destroy the store first: its
-		/// TransformAccessArrays hold them.
+		/// Checks the whole store against the model: counts, every live light's arrays, every live box, and a sample of
+		/// dead handles.
 		/// </summary>
-		public void Dispose()
+		public void Verify()
 		{
-			foreach (var obj in _created)
+			VerifyCounts();
+			VerifyPool(point: false, LightTransformMode.Static);
+			VerifyPool(point: false, LightTransformMode.Dynamic);
+			VerifyPool(point: true, LightTransformMode.Static);
+			VerifyPool(point: true, LightTransformMode.Dynamic);
+			VerifyBoxes();
+			VerifyDeadHandles();
+		}
+
+		public int LiveBoxCount()
+		{
+			var count = 0;
+			foreach (var box in _boxes)
 			{
-				if (obj != null)
-					Object.DestroyImmediate(obj);
+				if (box.Alive)
+					count++;
 			}
 
-			_created.Clear();
+			return count;
 		}
 
 		private Operation Pick((Operation operation, int weight)[] weights, int totalWeight)
@@ -630,21 +675,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 
 		// ---------- Verification ----------
 
-		/// <summary>
-		/// Checks the whole store against the model: counts, every live light's arrays, every live box, and a sample of
-		/// dead handles.
-		/// </summary>
-		public void Verify()
-		{
-			VerifyCounts();
-			VerifyPool(point: false, LightTransformMode.Static);
-			VerifyPool(point: false, LightTransformMode.Dynamic);
-			VerifyPool(point: true, LightTransformMode.Static);
-			VerifyPool(point: true, LightTransformMode.Dynamic);
-			VerifyBoxes();
-			VerifyDeadHandles();
-		}
-
 		private void VerifyCounts()
 		{
 			Equal(CountLights(false, false), _store.StaticSpotLightCount, () => $"{_context}: static spot lights.");
@@ -751,7 +781,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			AssertPosition(light.Position, transform.Position, () => $"{What()}: packed position.");
 
 			var packed = _store.GetPointLights(mode)[index];
-			Equal(ColorUtils.ToPackedRGBA(light.Data.Point.Color), packed.PackedColor, () => $"{What()}: packed color.");
+			Equal(ColorUtils.ToPackedRgba(light.Data.Point.Color), packed.PackedColor, () => $"{What()}: packed color.");
 			Equal(((half)light.Data.Point.Intensity).value, packed.Intensity.value, () => $"{What()}: packed intensity.");
 
 			_store.GetPointLightCullingInput(mode, out var spheres, out _);
@@ -831,65 +861,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			}
 		}
 
-		// ---------- Checks with messages built only on failure ----------
-
-		/// <summary>
-		/// <c>Assert.AreEqual</c>, formatting <paramref name="message"/> only when the values differ (the same failure
-		/// output; the fuzz tests check thousands of values per step).
-		/// </summary>
-		private static void Equal<T>(T expected, T actual, Func<string> message)
-		{
-			if (EqualityComparer<T>.Default.Equals(expected, actual) == false)
-				Assert.AreEqual(expected, actual, message());
-		}
-
-		private static void Near(float expected, float actual, float delta, Func<string> message)
-		{
-			if (math.abs(expected - actual) > delta || float.IsNaN(actual))
-				Assert.AreEqual(expected, actual, delta, message());
-		}
-
-		private static void Less(float value, float limit, Func<string> message)
-		{
-			if ((value < limit) == false)
-				Assert.Less(value, limit, message());
-		}
-
-		private static void Less(int value, int limit, Func<string> message)
-		{
-			if (value >= limit)
-				Assert.Less(value, limit, message());
-		}
-
-		private static void True(bool condition, Func<string> message)
-		{
-			if (condition == false)
-				Assert.Fail(message());
-		}
-
 		// ---------- Helpers ----------
-
-		/// <summary>
-		/// The shader's decode (<c>FulumaDecodePolarDirection</c>): azimuth in the high 16 bits, elevation in the low.
-		/// </summary>
-		private static float3 DecodeDirection(uint packed)
-		{
-			var azimuth = ((packed >> 16) / 65535f * 2f - 1f) * math.PI;
-			var elevation = ((packed & 0xFFFF) / 65535f * 2f - 1f) * (0.5f * math.PI);
-			return new float3(math.cos(elevation) * math.sin(azimuth), math.sin(elevation), math.cos(elevation) * math.cos(azimuth));
-		}
-
-		/// <summary>
-		/// A light emits with a positive (half) intensity, alpha and at least one color channel.
-		/// </summary>
-		private static bool Emits(Color32 color, float packedIntensity)
-			=> packedIntensity > 0f && color.a != 0 && (color.r | color.g | color.b) != 0;
-
-		private static void AssertPosition(Vector3 expected, float3 actual, Func<string> message)
-		{
-			if ((math.distance(expected, actual) < PositionTolerance) == false)
-				Assert.Fail($"{message()} Expected {expected}, got {actual}.");
-		}
 
 		private int CountLights(bool point, bool dynamic)
 		{
@@ -897,18 +869,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			foreach (var light in _lights)
 			{
 				if (light.Point == point && light.Dynamic == dynamic)
-					count++;
-			}
-
-			return count;
-		}
-
-		public int LiveBoxCount()
-		{
-			var count = 0;
-			foreach (var box in _boxes)
-			{
-				if (box.Alive)
 					count++;
 			}
 
@@ -998,8 +958,49 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			return obj;
 		}
 
+		/// <summary>
+		/// Destroys the GameObjects the dynamic lights and boxes follow. Empty or destroy the store first: its
+		/// TransformAccessArrays hold them.
+		/// </summary>
+		public void Dispose()
+		{
+			foreach (var obj in _created)
+			{
+				if (obj != null)
+					Object.DestroyImmediate(obj);
+			}
+
+			_created.Clear();
+		}
+
+		public enum Operation
+		{
+			AddStaticSpot,
+			AddDynamicSpot,
+			AddStaticPoint,
+			AddDynamicPoint,
+			RemoveLight,
+			SetLightData,
+			SetLightPlacement,
+			MoveLightsInABatch,
+			MoveDynamicLights,
+			SyncDynamicLights,
+			ClearSpotLights,
+			ClearPointLights,
+			AddStaticBox,
+			AddDynamicBox,
+			RemoveBox,
+			SetBoxShape,
+			SetBoxPlacement,
+			MoveAndSyncDynamicBoxes,
+			SetLightBoxes,
+			ClearBoxes,
+			ClearEverything
+		}
+
 		private sealed class ModelLight
 		{
+			public readonly List<(ModelBox box, ClipBoxRole role)> Boxes = new();
 			public LightHandle Handle;
 			public bool Point;
 			public bool Dynamic;
@@ -1010,7 +1011,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			/// </summary>
 			public UnionLightData Data;
 			public Transform Transform;
-			public readonly List<(ModelBox box, ClipBoxRole role)> Boxes = new();
 
 			/// <summary>
 			/// The light's current range: unique among every light the test ever made.

@@ -38,7 +38,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 		[Test]
 		public void Benchmark_ColdTable_SettleThenFirstCamera(
-			[Values(LookupTableBaking.CPU, LookupTableBaking.GPURaster, LookupTableBaking.PreferGPUCompute)] LookupTableBaking baking)
+			[Values(LookupTableBaking.Cpu, LookupTableBaking.GpuRaster, LookupTableBaking.PreferGpuCompute)] LookupTableBaking baking)
 		{
 			RequireBenchmark();
 			GpuRequirement.IgnoreUnlessFakeLightsDraw();
@@ -67,7 +67,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				{
 					var settle = new List<double>();
 					var camera = new List<double>();
-					var actual = LookupTableBaking.CPU;
+					var actual = LookupTableBaking.Cpu;
 					for (var run = 0; run < Runs + 1; run++)
 					{
 						// Accurate columns: never the table of the project's renderer feature (sqrt columns).
@@ -83,7 +83,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 							watch.Restart();
 							table.BeforeCamera();
-							if (table.Baking != LookupTableBaking.CPU)
+							if (table.Baking != LookupTableBaking.Cpu)
 							{
 								var cmd = new CommandBuffer { name = "Fuluma First Use Benchmark" };
 								table.BakeOnGpu(cmd);

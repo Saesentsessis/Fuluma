@@ -125,6 +125,15 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 		}
 
 		/// <summary>
+		/// Band resolutions of one LOD as a sub-array of the owned memory (valid until <see cref="Dispose"/>).
+		/// </summary>
+		internal readonly NativeArray<int> GetBandResolutions(int index)
+		{
+			var range = _lodRanges[index];
+			return _resolutions.GetSubArray(range.Index, range.Length);
+		}
+
+		/// <summary>
 		/// Frees every array. Safe to call more than once and on <c>default</c>.
 		/// </summary>
 		public void Dispose()
@@ -142,15 +151,6 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 				_qualities.Dispose();
 
 			this = default;
-		}
-
-		/// <summary>
-		/// Band resolutions of one LOD as a sub-array of the owned memory (valid until <see cref="Dispose"/>).
-		/// </summary>
-		internal readonly NativeArray<int> GetBandResolutions(int index)
-		{
-			var range = _lodRanges[index];
-			return _resolutions.GetSubArray(range.Index, range.Length);
 		}
 	}
 }

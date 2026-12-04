@@ -148,6 +148,12 @@ namespace Saesentsessis.Fuluma.Core
 			transforms = default;
 		}
 
+		private static ulong PendingKey(in LightHandle handle)
+			=> ((ulong)handle.Type << 40) | ((ulong)handle.Mode << 32) | (uint)handle.Slot.Index;
+
+		private static int PendingPool(FakeLightType type, LightTransformMode mode)
+			=> (type == FakeLightType.Point ? 2 : 0) + (mode == LightTransformMode.Dynamic ? 1 : 0);
+
 		[NonSerialized] private uint _epoch;
 		[NonSerialized] private bool _allocated;
 
@@ -248,6 +254,19 @@ namespace Saesentsessis.Fuluma.Core
 		/// equality matters).
 		/// </summary>
 		internal uint Generation => _generation;
+
+		/// <summary>
+		/// Pending light removals (tests).
+		/// </summary>
+		internal int PendingLightRemovals => _allocated ? _pendingLightRemovals.Length : 0;
+
+		/// <summary>
+		/// Whether this frame's GPU upload has already read the store: a removal now would move lights under the frame's
+		/// culling results (light indices) and GPU copy, so it waits for the next frame.
+		/// </summary>
+		private bool DefersRemovals => _uploadFrame == Time.frameCount;
+
+		private void OnDisable() => ReleaseNative(untrack: true);
 
 		/// <summary>
 		/// Whether the handle refers to a light that is still registered in this store.
@@ -379,11 +398,6 @@ namespace Saesentsessis.Fuluma.Core
 		internal void ForgetUploadFrame() => _uploadFrame = -1;
 
 		/// <summary>
-		/// Pending light removals (tests).
-		/// </summary>
-		internal int PendingLightRemovals => _allocated ? _pendingLightRemovals.Length : 0;
-
-		/// <summary>
 		/// Removes the lights whose removal was deferred (swap-back in every list, as an immediate removal does).
 		/// </summary>
 		internal void FlushLightRemovals()
@@ -409,12 +423,6 @@ namespace Saesentsessis.Fuluma.Core
 		}
 
 		/// <summary>
-		/// Whether this frame's GPU upload has already read the store: a removal now would move lights under the frame's
-		/// culling results (light indices) and GPU copy, so it waits for the next frame.
-		/// </summary>
-		private bool DefersRemovals => _uploadFrame == Time.frameCount;
-
-		/// <summary>
 		/// Advances <see cref="Generation"/>.
 		/// </summary>
 		private void MarkChanged() => _generation++;
@@ -437,12 +445,6 @@ namespace Saesentsessis.Fuluma.Core
 		/// </summary>
 		private int LiveCount(int denseLength, FakeLightType type, LightTransformMode mode)
 			=> _allocated ? denseLength - _pendingLightCounts[PendingPool(type, mode)] : 0;
-
-		private static ulong PendingKey(in LightHandle handle)
-			=> ((ulong)handle.Type << 40) | ((ulong)handle.Mode << 32) | (uint)handle.Slot.Index;
-
-		private static int PendingPool(FakeLightType type, LightTransformMode mode)
-			=> (type == FakeLightType.Point ? 2 : 0) + (mode == LightTransformMode.Dynamic ? 1 : 0);
 
 		/// <summary>
 		/// Defers the removal of every live light of one pool (a clear while this frame's upload has read the store).
@@ -517,7 +519,5 @@ namespace Saesentsessis.Fuluma.Core
 			if (untrack)
 				AllocatedStores.Remove(this);
 		}
-
-		private void OnDisable() => ReleaseNative(untrack: true);
 	}
 }

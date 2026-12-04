@@ -23,6 +23,15 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 	[ExecuteAlways, DisallowMultipleComponent, AddComponentMenu("Light/Volumetric/Fake Light Clip Box")]
 	public class FakeLightClipBox : MonoBehaviour, ILightStoreClient
 	{
+		[Tooltip("Light store to register the box in. When empty, the default store (LightStore.Default) is used. Only lights in the same store can use the box.")]
+		[SerializeField] private LightStore overrideStore;
+
+		[Tooltip("Follow this Transform every frame (dynamic box). When off, the box is static and moves only when ApplyTransform is called.")]
+		[SerializeField] private bool syncTransform;
+
+		[Tooltip("Center and size of the box in this Transform's space (rotation and scale apply).")]
+		[SerializeField] private ClipBoxData shape = ClipBoxData.Default;
+
 		/// <summary>
 		/// The lights using this box (one entry per light, whatever the number of its slots holding the box): the first
 		/// <see cref="_userCount"/> entries (<see cref="ClipBoxUsers.Entry"/>) of a segment rented from the pool every box
@@ -32,15 +41,6 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 		[NonSerialized] private Segment _users;
 
 		[NonSerialized] private int _userCount;
-
-		[Tooltip("Light store to register the box in. When empty, the default store (LightStore.Default) is used. Only lights in the same store can use the box.")]
-		[SerializeField] private LightStore overrideStore;
-
-		[Tooltip("Follow this Transform every frame (dynamic box). When off, the box is static and moves only when ApplyTransform is called.")]
-		[SerializeField] private bool syncTransform;
-
-		[Tooltip("Center and size of the box in this Transform's space (rotation and scale apply).")]
-		[SerializeField] private ClipBoxData shape = ClipBoxData.Default;
 
 		private LightStore _registeredStore;
 		private ClipBoxHandle _handle = ClipBoxHandle.Null;
@@ -97,6 +97,25 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 
 		private LightTransformMode DesiredMode => syncTransform ? LightTransformMode.Dynamic : LightTransformMode.Static;
 
+		private void OnEnable()
+		{
+			FulumaLifecycle.AddClient(this);
+			RefreshRegistration();
+		}
+
+		private void OnDisable()
+		{
+			FulumaLifecycle.RemoveClient(this);
+
+			if (Unregister())
+				NotifyUsers();
+		}
+
+		/// <summary>
+		/// Gives the user list's segment back to the shared pool. Lights still using the box see it destroyed and skip it.
+		/// </summary>
+		private void OnDestroy() => ReturnUsers();
+
 		/// <summary>
 		/// The store and handle of the current registration, if the box is in a store.
 		/// </summary>
@@ -118,14 +137,6 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 		{
 			if (_handle.Mode == LightTransformMode.Static && TryGetRegistration(out var store, out var handle))
 				store.SetClipBoxPlacement(handle, transform.localToWorldMatrix);
-		}
-
-		void ILightStoreClient.RestoreRegistration() => RefreshRegistration();
-
-		int ILightStoreClient.LifecycleSlot
-		{
-			get => _lifecycleSlot;
-			set => _lifecycleSlot = value;
 		}
 
 		/// <summary>
@@ -191,40 +202,6 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 			_userCount = 0;
 		}
 
-		private void OnEnable()
-		{
-			FulumaLifecycle.AddClient(this);
-			RefreshRegistration();
-		}
-
-		private void OnDisable()
-		{
-			FulumaLifecycle.RemoveClient(this);
-
-			if (Unregister())
-				NotifyUsers();
-		}
-
-		/// <summary>
-		/// Gives the user list's segment back to the shared pool. Lights still using the box see it destroyed and skip it.
-		/// </summary>
-		private void OnDestroy() => ReturnUsers();
-
-#if UNITY_EDITOR
-		private void OnValidate()
-		{
-			if (isActiveAndEnabled == false || _registeredStore == null)
-				return;
-
-			if (RefreshRegistration())
-				return;
-
-			// Same store and mode: only the shape (or, for a static box, the placement) may have changed.
-			_registeredStore.SetClipBoxShape(_handle, shape);
-			ApplyTransform();
-		}
-#endif
-
 		/// <summary>
 		/// Brings the registration in line with the desired store and mode.
 		/// </summary>
@@ -265,5 +242,28 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 			store.Remove(handle);
 			return true;
 		}
+
+		void ILightStoreClient.RestoreRegistration() => RefreshRegistration();
+
+		int ILightStoreClient.LifecycleSlot
+		{
+			get => _lifecycleSlot;
+			set => _lifecycleSlot = value;
+		}
+
+#if UNITY_EDITOR
+		private void OnValidate()
+		{
+			if (isActiveAndEnabled == false || _registeredStore == null)
+				return;
+
+			if (RefreshRegistration())
+				return;
+
+			// Same store and mode: only the shape (or, for a static box, the placement) may have changed.
+			_registeredStore.SetClipBoxShape(_handle, shape);
+			ApplyTransform();
+		}
+#endif
 	}
 }

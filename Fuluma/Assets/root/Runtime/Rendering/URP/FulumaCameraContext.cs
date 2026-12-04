@@ -25,12 +25,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		: ContextItem
 #endif
 	{
-		/// <summary>
-		/// Changes on every reset: a light pass remembers the generation it prepared (<see cref="IsCurrent"/>), since URP
-		/// reuses the instance for the next camera.
-		/// </summary>
-		public int Generation { get; private set; }
-
 #if FULUMA_RENDER_GRAPH
 		/// <summary>
 		/// The light buffer state per light buffer pass (one per feature: several Fuluma features may draw the same camera),
@@ -110,6 +104,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			return state;
 		}
 #endif
+
+		/// <summary>
+		/// Changes on every reset: a light pass remembers the generation it prepared (<see cref="IsCurrent"/>), since URP
+		/// reuses the instance for the next camera.
+		/// </summary>
+		public int Generation { get; private set; }
 
 		/// <summary>
 		/// Whether <paramref name="context"/> and <paramref name="generation"/> (remembered from <see cref="Generation"/>)

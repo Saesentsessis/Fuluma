@@ -34,9 +34,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 #endif
 	public class FulumaSpotLightRenderPassTests
 	{
-		private const string ShaderName = "Hidden/Fuluma/Analytical/SpotLight";
-
 		internal const int TimingSceneSize = 128;
+
+		private const string ShaderName = "Hidden/Fuluma/Analytical/SpotLight";
 
 		// ---------- Helpers ----------
 
@@ -60,20 +60,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			("wide-150", new Vector3(12f, 0f, 4f), new Vector3(0f, 0f, 4f), 60f, 2),
 			("narrow-8", new Vector3(10f, 0f, 4f), new Vector3(0f, 0f, 4f), 60f, 3)
 		};
-
-		private static RenderScene CreateTimingScene(float scale, LightBufferUpsample upsample, LightBufferLights lights,
-			bool withWall = true)
-		{
-			var scene = new RenderScene(size: TimingSceneSize);
-			scene.AddLight(new Vector3(-3f, 0f, 6f), Quaternion.LookRotation(Vector3.right));
-			scene.AddLight(new Vector3(1f, -2.5f, 7f), Quaternion.LookRotation(new Vector3(0.2f, 1f, 0.1f)));
-			if (withWall)
-				scene.AddOccluder(new Vector3(-1.6f, 0f, 3f), new Vector3(3f, 8f, 0.2f));
-			scene.UseLightBufferScale(scale);
-			scene.UseLightBufferUpsample(upsample);
-			scene.UseLightBufferLights(lights, 0.05f);
-			return scene;
-		}
 
 		/// <summary>
 		/// Renders twice with <paramref name="timing"/> (LargeOnly needs a culled frame first) and checks where the buffer
@@ -175,6 +161,79 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				},
 				_ => throw new System.ArgumentException(setup)
 			};
+		}
+
+		/// <summary>
+		/// The check of <see cref="Shader_DepthInputAttachmentVariants_CompileOnEveryApi"/> for any of Fuluma's light shaders
+		/// (they share the scene depth include, FulumaSceneDepth.hlsl).
+		/// </summary>
+		internal static void AssertDepthInputAttachmentVariantsCompile(Shader shader)
+		{
+			var targets = new List<(UnityEditor.Rendering.ShaderCompilerPlatform platform, BuildTarget target, string buffers)>
+			{
+				(UnityEditor.Rendering.ShaderCompilerPlatform.D3D, BuildTarget.StandaloneWindows64, "_FULUMA_STRUCTURED_BUFFERS"),
+				(UnityEditor.Rendering.ShaderCompilerPlatform.Vulkan, BuildTarget.Android, "_FULUMA_STRUCTURED_BUFFERS"),
+				(UnityEditor.Rendering.ShaderCompilerPlatform.GLES3x, BuildTarget.Android, "_FULUMA_CONSTANT_BUFFERS"),
+				(UnityEditor.Rendering.ShaderCompilerPlatform.Metal, BuildTarget.iOS, "_FULUMA_STRUCTURED_BUFFERS")
+			};
+
+			// Not in 6000.3's enum.
+			if (System.Enum.TryParse<UnityEditor.Rendering.ShaderCompilerPlatform>("D3D12", out var d3d12))
+				targets.Add((d3d12, BuildTarget.StandaloneWindows64, "_FULUMA_STRUCTURED_BUFFERS"));
+
+			var framebufferInput = new System.Text.RegularExpressions.Regex("fbinput|fbfetch|subpass",
+				System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+			var subShader = ShaderUtil.GetShaderData(shader).GetSubshader(0);
+			var failures = new List<string>();
+			var compiled = 0;
+
+			for (var passIndex = 0; passIndex < subShader.PassCount; passIndex++)
+			{
+				var pass = subShader.GetPass(passIndex);
+				foreach (var (platform, target, buffers) in targets)
+				foreach (var depth in new[] { null, "_FULUMA_DEPTH_INPUT_ATTACHMENT", "_FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA" })
+				{
+					var keywords = depth == null ? new[] { buffers } : new[] { buffers, depth };
+					var what = $"{pass.Name} {platform} {depth ?? "depth texture"}";
+
+					byte[] fragment = null;
+					foreach (var stage in new[] { UnityEditor.Rendering.ShaderType.Vertex, UnityEditor.Rendering.ShaderType.Fragment })
+					{
+						var info = pass.CompileVariant(stage, keywords, platform, target, forExternalTool: true);
+						compiled++;
+						if (info.Success == false)
+							failures.Add($"{what} {stage}: {string.Join(" | ", info.Messages.Select(m => m.message))}");
+						else if (stage == UnityEditor.Rendering.ShaderType.Fragment)
+							fragment = info.ShaderData;
+					}
+
+					if (fragment == null)
+						continue;
+
+					// Before 6000.6 nothing binds an input attachment: every variant is the depth-texture path.
+					var expectsInput = depth != null && FulumaSpotLightRenderPass.DepthInputAttachmentApiAvailable;
+					var readsInput = ReadsFramebufferInput(pass, keywords, platform, target, fragment, framebufferInput);
+					if (readsInput != expectsInput)
+						failures.Add($"{what}: framebuffer input {(expectsInput ? "missing" : "present")} in the fragment code");
+				}
+			}
+
+			TestContext.WriteLine($"{compiled} stage compilations over {targets.Count} graphics APIs.");
+			Assert.IsEmpty(failures, string.Join("\n", failures));
+		}
+
+		private static RenderScene CreateTimingScene(float scale, LightBufferUpsample upsample, LightBufferLights lights,
+			bool withWall = true)
+		{
+			var scene = new RenderScene(size: TimingSceneSize);
+			scene.AddLight(new Vector3(-3f, 0f, 6f), Quaternion.LookRotation(Vector3.right));
+			scene.AddLight(new Vector3(1f, -2.5f, 7f), Quaternion.LookRotation(new Vector3(0.2f, 1f, 0.1f)));
+			if (withWall)
+				scene.AddOccluder(new Vector3(-1.6f, 0f, 3f), new Vector3(3f, 8f, 0.2f));
+			scene.UseLightBufferScale(scale);
+			scene.UseLightBufferUpsample(upsample);
+			scene.UseLightBufferLights(lights, 0.05f);
+			return scene;
 		}
 
 		private static void RenderGallerySheet(string path, List<string> badViews)
@@ -351,7 +410,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			for (var x = 2; x < size; x += 5)
 				rays.Add(scene.PixelRay(x, y));
 
-			var integrals = BruteForceGlow.Spot(rays, new BruteForceGlow.SpotLight(lightPosition, lightDirection, data, angularPower),
+			var integrals = BruteForceGlow.Spot(rays, new BruteForceSpotLight(lightPosition, lightDirection, data, angularPower),
 				model, region);
 
 			var compared = 0;
@@ -438,6 +497,171 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		private static int CountProxyMeshes()
 			=> Resources.FindObjectsOfTypeAll<Mesh>().Count(m => m.name == SpotLightProxyMeshBuilder.MeshName);
 
+		/// <summary>
+		/// Whether a compiled fragment variant reads a framebuffer input. Vulkan and GLES 3 give no preprocessed code: Vulkan's
+		/// SPIR-V is searched for a subpass image (OpTypeImage with Dim SubpassData, 6), GLES 3's GLSL for Core's input name;
+		/// the others' preprocessed code for any API's framebuffer-input form.
+		/// </summary>
+		private static bool ReadsFramebufferInput(ShaderData.Pass pass, string[] keywords, UnityEditor.Rendering.ShaderCompilerPlatform platform,
+			BuildTarget target, byte[] fragment, System.Text.RegularExpressions.Regex framebufferInput)
+		{
+			if (platform == UnityEditor.Rendering.ShaderCompilerPlatform.Vulkan)
+			{
+				Assert.IsTrue(fragment.Length > 20 && System.BitConverter.ToUInt32(fragment, 0) == 0x07230203, "Plain SPIR-V.");
+				for (var word = 5; word + 3 < fragment.Length / 4;)
+				{
+					var instruction = System.BitConverter.ToUInt32(fragment, word * 4);
+					var opcode = instruction & 0xFFFF;
+					if (opcode == 25 && System.BitConverter.ToUInt32(fragment, (word + 3) * 4) == 6)
+						return true;
+
+					word += (int)math.max(1u, instruction >> 16);
+				}
+
+				return false;
+			}
+
+			if (platform == UnityEditor.Rendering.ShaderCompilerPlatform.GLES3x)
+				return framebufferInput.IsMatch(System.Text.Encoding.ASCII.GetString(fragment));
+
+			var code = pass.PreprocessVariant(UnityEditor.Rendering.ShaderType.Fragment, keywords, platform, target, stripLineDirectives: true);
+			Assert.IsTrue(code.Success && string.IsNullOrEmpty(code.PreprocessedCode) == false, $"{platform}: preprocessed code.");
+			return framebufferInput.IsMatch(code.PreprocessedCode);
+		}
+
+		/// <summary>
+		/// A light profile of the Model source with Henyey-Greenstein <paramref name="anisotropy"/>; a
+		/// <see cref="SpotLightProfile"/> with the angular profile <c>x^angularPower</c> when that isn't 2 (many keys, so the
+		/// curve follows the power closely), else a plain <see cref="LightProfile"/> (the default penumbra).
+		/// </summary>
+		private static LightProfile SpotProfile(float anisotropy, float angularPower = 2f,
+			LightProfileSource source = LightProfileSource.Model)
+		{
+			LightProfile profile;
+			if (angularPower == 2f)
+			{
+				profile = ScriptableObject.CreateInstance<LightProfile>();
+			}
+			else
+			{
+				var spot = ScriptableObject.CreateInstance<SpotLightProfile>();
+				// The curve runs from the inner cone (0) to the outer cone (1): the falloff argument is 1 - its x.
+				var curve = new AnimationCurve();
+				for (var i = 0; i <= 64; i++)
+				{
+					var x = i / 64f;
+					curve.AddKey(new Keyframe(x, math.pow(1f - x, angularPower)));
+				}
+
+				for (var i = 0; i < curve.length; i++)
+					curve.SmoothTangents(i, 0f);
+
+				spot.AngularProfile = curve;
+				profile = spot;
+			}
+
+			profile.Source = source;
+			profile.Anisotropy = anisotropy;
+
+			// The Curve source reproduces the range-scaled window exactly, so the brute force applies unchanged.
+			var radial = new AnimationCurve();
+			for (var i = 0; i <= 64; i++)
+			{
+				var x = i / 64f;
+				radial.AddKey(new Keyframe(x, (1f - x * x) * (1f - x * x)));
+			}
+
+			for (var i = 0; i < radial.length; i++)
+				radial.SmoothTangents(i, 0f);
+
+			profile.RadialProfile = radial;
+			return profile;
+		}
+
+		/// <summary>
+		/// Checks, after a render, that the light drew with the profiled variant of <paramref name="quality"/>.
+		/// </summary>
+		private static System.Action<FulumaSpotLightRenderPass> AssertDrewProfiled(LightQuality quality = LightQuality.Accurate,
+			int clipClass = ClipClasses.NoBoxes)
+		{
+			return pass =>
+			{
+				Assert.IsTrue(pass.ProfilesDrawing, $"Profiled lights didn't draw: {pass.DescribeChordSlices()}");
+				var material = pass.StaticMaterial(quality, clipClass, profiled: true);
+				Assert.IsNotNull(material, "No profiled material drew.");
+				Assert.IsTrue(material.IsKeywordEnabled("_FULUMA_SPOT_PROFILE"));
+				Assert.AreEqual(quality == LightQuality.Fast && pass.ProfiledFastAsAccurate == false,
+					material.IsKeywordEnabled("_FULUMA_ONE_SAMPLE"));
+			};
+		}
+
+		/// <summary>
+		/// The sum of the green channel over a light contribution (a white light's total glow).
+		/// </summary>
+		private static double Total(LightContribution glow)
+		{
+			var total = 0.0;
+			for (var y = 0; y < glow.Size; y++)
+			for (var x = 0; x < glow.Size; x++)
+				total += glow.Pixel(x, y).g;
+
+			return total;
+		}
+
+		/// <summary>
+		/// A descriptor with the built-in LODs' bands and screen sizes, every LOD drawn with <paramref name="quality"/>.
+		/// </summary>
+		private static SpotLightProxyArrayDescriptor BuiltInLodsWith(LightQuality quality)
+		{
+			var descriptor = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();
+			descriptor.SetLods(new[]
+			{
+				new SpotLightProxyDescriptor(0.25f, quality, 16, 12, 9, 7, 4),
+				new SpotLightProxyDescriptor(0.08f, quality, 12, 9, 7, 4),
+				new SpotLightProxyDescriptor(0f, quality, 10, 7, 4)
+			});
+			return descriptor;
+		}
+
+		/// <summary>
+		/// Fast (one sample per ray) against the brute-force integral, with every LOD Fast; checks that the Fast variant
+		/// drew. Fast trades accuracy for speed, so the tolerances are its measured errors with some margin: per pixel and
+		/// over the compared pixels (mean).
+		/// </summary>
+		private static void CompareFastWithBruteForce(float lx, float ly, float lz, float dx, float dy, float dz,
+			float fieldOfView, float tolerance, float meanTolerance, SpotLightProxyArrayDescriptor descriptor = null,
+			float orthographicSize = 0f, System.Func<RenderScene, ClipBoxReference[]> clipBoxes = null,
+			ClipRegion region = default, bool forceGeneralClipVariant = false, float innerAngle = 30f,
+			float outerAngle = 60f, bool wideConePrecision = false, LightModel model = default, float featureIntensity = 1f)
+		{
+			var ownDescriptor = descriptor == null;
+			descriptor ??= BuiltInLodsWith(LightQuality.Fast);
+
+			try
+			{
+				CompareWithBruteForce(lx, ly, lz, dx, dy, dz, fieldOfView, tolerance, descriptor,
+					pass =>
+					{
+						Assert.AreEqual(LightQuality.Fast, pass.LodQuality(pass.LodCount - 1), "The test descriptor wasn't applied.");
+						var anyFast = false;
+						for (var clipClass = 0; clipClass < ClipClasses.Count; clipClass++)
+						{
+							var material = pass.StaticMaterial(LightQuality.Fast, clipClass);
+							anyFast |= material != null && material.IsKeywordEnabled("_FULUMA_ONE_SAMPLE");
+						}
+
+						Assert.IsTrue(anyFast, "No Fast material drew.");
+					},
+					orthographicSize, clipBoxes, region, FulumaSpotLightRenderPass.MinClipBoxPieces, forceGeneralClipVariant,
+					innerAngle, outerAngle, wideConePrecision, model, featureIntensity, meanTolerance);
+			}
+			finally
+			{
+				if (ownDescriptor)
+					Object.DestroyImmediate(descriptor);
+			}
+		}
+
 		private NativeLeakDetectionMode _previousLeakMode;
 		private LightStore _store;
 		private Shader _shader;
@@ -479,97 +703,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		/// </summary>
 		[Test]
 		public void Shader_DepthInputAttachmentVariants_CompileOnEveryApi() => AssertDepthInputAttachmentVariantsCompile(_shader);
-
-		/// <summary>
-		/// The check of <see cref="Shader_DepthInputAttachmentVariants_CompileOnEveryApi"/> for any of Fuluma's light shaders
-		/// (they share the scene depth include, FulumaSceneDepth.hlsl).
-		/// </summary>
-		internal static void AssertDepthInputAttachmentVariantsCompile(Shader shader)
-		{
-			var targets = new List<(UnityEditor.Rendering.ShaderCompilerPlatform platform, BuildTarget target, string buffers)>
-			{
-				(UnityEditor.Rendering.ShaderCompilerPlatform.D3D, BuildTarget.StandaloneWindows64, "_FULUMA_STRUCTURED_BUFFERS"),
-				(UnityEditor.Rendering.ShaderCompilerPlatform.Vulkan, BuildTarget.Android, "_FULUMA_STRUCTURED_BUFFERS"),
-				(UnityEditor.Rendering.ShaderCompilerPlatform.GLES3x, BuildTarget.Android, "_FULUMA_CONSTANT_BUFFERS"),
-				(UnityEditor.Rendering.ShaderCompilerPlatform.Metal, BuildTarget.iOS, "_FULUMA_STRUCTURED_BUFFERS")
-			};
-
-			// Not in 6000.3's enum.
-			if (System.Enum.TryParse<UnityEditor.Rendering.ShaderCompilerPlatform>("D3D12", out var d3d12))
-				targets.Add((d3d12, BuildTarget.StandaloneWindows64, "_FULUMA_STRUCTURED_BUFFERS"));
-
-			var framebufferInput = new System.Text.RegularExpressions.Regex("fbinput|fbfetch|subpass",
-				System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-			var subShader = ShaderUtil.GetShaderData(shader).GetSubshader(0);
-			var failures = new List<string>();
-			var compiled = 0;
-
-			for (var passIndex = 0; passIndex < subShader.PassCount; passIndex++)
-			{
-				var pass = subShader.GetPass(passIndex);
-				foreach (var (platform, target, buffers) in targets)
-				foreach (var depth in new[] { null, "_FULUMA_DEPTH_INPUT_ATTACHMENT", "_FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA" })
-				{
-					var keywords = depth == null ? new[] { buffers } : new[] { buffers, depth };
-					var what = $"{pass.Name} {platform} {depth ?? "depth texture"}";
-
-					byte[] fragment = null;
-					foreach (var stage in new[] { UnityEditor.Rendering.ShaderType.Vertex, UnityEditor.Rendering.ShaderType.Fragment })
-					{
-						var info = pass.CompileVariant(stage, keywords, platform, target, forExternalTool: true);
-						compiled++;
-						if (info.Success == false)
-							failures.Add($"{what} {stage}: {string.Join(" | ", info.Messages.Select(m => m.message))}");
-						else if (stage == UnityEditor.Rendering.ShaderType.Fragment)
-							fragment = info.ShaderData;
-					}
-
-					if (fragment == null)
-						continue;
-
-					// Before 6000.6 nothing binds an input attachment: every variant is the depth-texture path.
-					var expectsInput = depth != null && FulumaSpotLightRenderPass.DepthInputAttachmentApiAvailable;
-					var readsInput = ReadsFramebufferInput(pass, keywords, platform, target, fragment, framebufferInput);
-					if (readsInput != expectsInput)
-						failures.Add($"{what}: framebuffer input {(expectsInput ? "missing" : "present")} in the fragment code");
-				}
-			}
-
-			TestContext.WriteLine($"{compiled} stage compilations over {targets.Count} graphics APIs.");
-			Assert.IsEmpty(failures, string.Join("\n", failures));
-		}
-
-		/// <summary>
-		/// Whether a compiled fragment variant reads a framebuffer input. Vulkan and GLES 3 give no preprocessed code: Vulkan's
-		/// SPIR-V is searched for a subpass image (OpTypeImage with Dim SubpassData, 6), GLES 3's GLSL for Core's input name;
-		/// the others' preprocessed code for any API's framebuffer-input form.
-		/// </summary>
-		private static bool ReadsFramebufferInput(ShaderData.Pass pass, string[] keywords, UnityEditor.Rendering.ShaderCompilerPlatform platform,
-			BuildTarget target, byte[] fragment, System.Text.RegularExpressions.Regex framebufferInput)
-		{
-			if (platform == UnityEditor.Rendering.ShaderCompilerPlatform.Vulkan)
-			{
-				Assert.IsTrue(fragment.Length > 20 && System.BitConverter.ToUInt32(fragment, 0) == 0x07230203, "Plain SPIR-V.");
-				for (var word = 5; word + 3 < fragment.Length / 4;)
-				{
-					var instruction = System.BitConverter.ToUInt32(fragment, word * 4);
-					var opcode = instruction & 0xFFFF;
-					if (opcode == 25 && System.BitConverter.ToUInt32(fragment, (word + 3) * 4) == 6)
-						return true;
-
-					word += (int)math.max(1u, instruction >> 16);
-				}
-
-				return false;
-			}
-
-			if (platform == UnityEditor.Rendering.ShaderCompilerPlatform.GLES3x)
-				return framebufferInput.IsMatch(System.Text.Encoding.ASCII.GetString(fragment));
-
-			var code = pass.PreprocessVariant(UnityEditor.Rendering.ShaderType.Fragment, keywords, platform, target, stripLineDirectives: true);
-			Assert.IsTrue(code.Success && string.IsNullOrEmpty(code.PreprocessedCode) == false, $"{platform}: preprocessed code.");
-			return framebufferInput.IsMatch(code.PreprocessedCode);
-		}
 
 		[Test]
 		public void Shader_AllVariantsCompile_WithoutErrors()
@@ -1746,72 +1879,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		// ---------- Spot light profiles ----------
 
 		/// <summary>
-		/// A light profile of the Model source with Henyey-Greenstein <paramref name="anisotropy"/>; a
-		/// <see cref="SpotLightProfile"/> with the angular profile <c>x^angularPower</c> when that isn't 2 (many keys, so the
-		/// curve follows the power closely), else a plain <see cref="LightProfile"/> (the default penumbra).
-		/// </summary>
-		private static LightProfile SpotProfile(float anisotropy, float angularPower = 2f,
-			LightProfileSource source = LightProfileSource.Model)
-		{
-			LightProfile profile;
-			if (angularPower == 2f)
-			{
-				profile = ScriptableObject.CreateInstance<LightProfile>();
-			}
-			else
-			{
-				var spot = ScriptableObject.CreateInstance<SpotLightProfile>();
-				// The curve runs from the inner cone (0) to the outer cone (1): the falloff argument is 1 - its x.
-				var curve = new AnimationCurve();
-				for (var i = 0; i <= 64; i++)
-				{
-					var x = i / 64f;
-					curve.AddKey(new Keyframe(x, math.pow(1f - x, angularPower)));
-				}
-
-				for (var i = 0; i < curve.length; i++)
-					curve.SmoothTangents(i, 0f);
-
-				spot.AngularProfile = curve;
-				profile = spot;
-			}
-
-			profile.Source = source;
-			profile.Anisotropy = anisotropy;
-
-			// The Curve source reproduces the range-scaled window exactly, so the brute force applies unchanged.
-			var radial = new AnimationCurve();
-			for (var i = 0; i <= 64; i++)
-			{
-				var x = i / 64f;
-				radial.AddKey(new Keyframe(x, (1f - x * x) * (1f - x * x)));
-			}
-
-			for (var i = 0; i < radial.length; i++)
-				radial.SmoothTangents(i, 0f);
-
-			profile.RadialProfile = radial;
-			return profile;
-		}
-
-		/// <summary>
-		/// Checks, after a render, that the light drew with the profiled variant of <paramref name="quality"/>.
-		/// </summary>
-		private static System.Action<FulumaSpotLightRenderPass> AssertDrewProfiled(LightQuality quality = LightQuality.Accurate,
-			int clipClass = ClipClasses.NoBoxes)
-		{
-			return pass =>
-			{
-				Assert.IsTrue(pass.ProfilesDrawing, $"Profiled lights didn't draw: {pass.DescribeChordSlices()}");
-				var material = pass.StaticMaterial(quality, clipClass, profiled: true);
-				Assert.IsNotNull(material, "No profiled material drew.");
-				Assert.IsTrue(material.IsKeywordEnabled("_FULUMA_SPOT_PROFILE"));
-				Assert.AreEqual(quality == LightQuality.Fast && pass.ProfiledFastAsAccurate == false,
-					material.IsKeywordEnabled("_FULUMA_ONE_SAMPLE"));
-			};
-		}
-
-		/// <summary>
 		/// A profiled spot light (Henyey-Greenstein from its profile, the feature isotropic; the default penumbra) draws
 		/// through the chord table: the inner cone exactly, the penumbra from table differences times the angular profile
 		/// (the continuous estimator measured as Balanced quality, 2026-12-03: worst 0.1-3.5% per pixel, mean 0.0-1.1%), in
@@ -2075,7 +2142,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 					glow = scene.RenderLightContribution(() => AssertDrewProfiled()(scene.Feature.SpotLightRenderPass));
 				}
 
-				var reference = BruteForceGlow.Spot(rays, new BruteForceGlow.SpotLight(lightPosition, lightDirection, data), model, default);
+				var reference = BruteForceGlow.Spot(rays, new BruteForceSpotLight(lightPosition, lightDirection, data), model, default);
 				var threshold = 0.1f * reference.Max();
 				var worst = 0f;
 				var at = Vector2Int.zero;
@@ -2152,19 +2219,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		}
 
 		/// <summary>
-		/// The sum of the green channel over a light contribution (a white light's total glow).
-		/// </summary>
-		private static double Total(LightContribution glow)
-		{
-			var total = 0.0;
-			for (var y = 0; y < glow.Size; y++)
-			for (var x = 0; x < glow.Size; x++)
-				total += glow.Pixel(x, y).g;
-
-			return total;
-		}
-
-		/// <summary>
 		/// The inner cone table through constant buffers (OpenGL ES 3's path), Henyey-Greenstein facing the lamp, against
 		/// the brute force like the structured-buffer case.
 		/// </summary>
@@ -2205,60 +2259,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		}
 
 		// ---------- Spot light quality ----------
-
-		/// <summary>
-		/// A descriptor with the built-in LODs' bands and screen sizes, every LOD drawn with <paramref name="quality"/>.
-		/// </summary>
-		private static SpotLightProxyArrayDescriptor BuiltInLodsWith(LightQuality quality)
-		{
-			var descriptor = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();
-			descriptor.SetLods(new[]
-			{
-				new SpotLightProxyDescriptor(0.25f, quality, 16, 12, 9, 7, 4),
-				new SpotLightProxyDescriptor(0.08f, quality, 12, 9, 7, 4),
-				new SpotLightProxyDescriptor(0f, quality, 10, 7, 4)
-			});
-			return descriptor;
-		}
-
-		/// <summary>
-		/// Fast (one sample per ray) against the brute-force integral, with every LOD Fast; checks that the Fast variant
-		/// drew. Fast trades accuracy for speed, so the tolerances are its measured errors with some margin: per pixel and
-		/// over the compared pixels (mean).
-		/// </summary>
-		private static void CompareFastWithBruteForce(float lx, float ly, float lz, float dx, float dy, float dz,
-			float fieldOfView, float tolerance, float meanTolerance, SpotLightProxyArrayDescriptor descriptor = null,
-			float orthographicSize = 0f, System.Func<RenderScene, ClipBoxReference[]> clipBoxes = null,
-			ClipRegion region = default, bool forceGeneralClipVariant = false, float innerAngle = 30f,
-			float outerAngle = 60f, bool wideConePrecision = false, LightModel model = default, float featureIntensity = 1f)
-		{
-			var ownDescriptor = descriptor == null;
-			descriptor ??= BuiltInLodsWith(LightQuality.Fast);
-
-			try
-			{
-				CompareWithBruteForce(lx, ly, lz, dx, dy, dz, fieldOfView, tolerance, descriptor,
-					pass =>
-					{
-						Assert.AreEqual(LightQuality.Fast, pass.LodQuality(pass.LodCount - 1), "The test descriptor wasn't applied.");
-						var anyFast = false;
-						for (var clipClass = 0; clipClass < ClipClasses.Count; clipClass++)
-						{
-							var material = pass.StaticMaterial(LightQuality.Fast, clipClass);
-							anyFast |= material != null && material.IsKeywordEnabled("_FULUMA_ONE_SAMPLE");
-						}
-
-						Assert.IsTrue(anyFast, "No Fast material drew.");
-					},
-					orthographicSize, clipBoxes, region, FulumaSpotLightRenderPass.MinClipBoxPieces, forceGeneralClipVariant,
-					innerAngle, outerAngle, wideConePrecision, model, featureIntensity, meanTolerance);
-			}
-			finally
-			{
-				if (ownDescriptor)
-					Object.DestroyImmediate(descriptor);
-			}
-		}
 
 		// The views of Render_MatchesBruteForceIntegral. Tolerances (per pixel, mean) sit a little above the measured errors
 		// (2026-11-30, worst / mean): side 8.2 / 3.5%, along 11.3 / 5.1%, inside 26.3 / 23.2% (dimmer: the ray starts

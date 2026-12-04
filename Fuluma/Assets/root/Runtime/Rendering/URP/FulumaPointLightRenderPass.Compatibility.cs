@@ -71,6 +71,30 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			CommandBufferPool.Release(cmd);
 		}
 
+		/// <summary>
+		/// Once per camera, by whichever pass executes first (this one, or the light buffer's early pass): consumes the
+		/// culling started for it (or starts it), sets the depth keywords and binds the mirror's buffers.
+		/// </summary>
+		/// <returns>False when nothing is drawn for this camera.</returns>
+		private bool TryPrepareCamera(ref CameraData cameraData)
+		{
+			var context = CompatibilityContext;
+			if (context != null && context.IsCurrent(_preparedContext, _preparedGeneration))
+				return _preparedResult;
+
+			_preparedContext = context;
+			_preparedGeneration = context?.Generation ?? 0;
+			_preparedResult = TryBeginPreparingCamera(out var culledCamera);
+			if (_preparedResult)
+			{
+				var msaaSamples = math.max(1, cameraData.cameraTargetDescriptor.msaaSamples);
+				FinishPreparingCamera(msaaSamples, cameraData.camera, culledCamera, cameraData.GetViewMatrix(),
+					cameraData.GetProjectionMatrix(), cameraData.worldSpaceCameraPos);
+			}
+
+			return _preparedResult;
+		}
+
 		public bool HasLightBufferLights(ref CameraData cameraData)
 		{
 			if (TryPrepareCamera(ref cameraData) == false)
@@ -95,30 +119,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			var sampler = SplitsLargeLights ? FulumaProfiling.PointDrawLowResolutionSampler : FulumaProfiling.PointDrawSampler;
 			using (new ProfilingScope(cmd, sampler))
 				ExecuteDraws(new CommandBufferDrawCommands(cmd), data, lowResDepth);
-		}
-
-		/// <summary>
-		/// Once per camera, by whichever pass executes first (this one, or the light buffer's early pass): consumes the
-		/// culling started for it (or starts it), sets the depth keywords and binds the mirror's buffers.
-		/// </summary>
-		/// <returns>False when nothing is drawn for this camera.</returns>
-		private bool TryPrepareCamera(ref CameraData cameraData)
-		{
-			var context = CompatibilityContext;
-			if (context != null && context.IsCurrent(_preparedContext, _preparedGeneration))
-				return _preparedResult;
-
-			_preparedContext = context;
-			_preparedGeneration = context?.Generation ?? 0;
-			_preparedResult = TryBeginPreparingCamera(out var culledCamera);
-			if (_preparedResult)
-			{
-				var msaaSamples = math.max(1, cameraData.cameraTargetDescriptor.msaaSamples);
-				FinishPreparingCamera(msaaSamples, cameraData.camera, culledCamera, cameraData.GetViewMatrix(),
-					cameraData.GetProjectionMatrix(), cameraData.worldSpaceCameraPos);
-			}
-
-			return _preparedResult;
 		}
 
 		private readonly struct CommandBufferDrawCommands : IDrawCommands

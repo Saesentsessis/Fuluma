@@ -49,23 +49,9 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		private static readonly List<ILookupTableConsumer> Consumers = new();
 		private static readonly List<int> ConsumerIds = new();
 		private static readonly LookupRequestList Requests = new();
-		private static readonly List<LookupRequestList.Request> Missing = new();
+		private static readonly List<LookupSliceRequest> Missing = new();
 		private static int _nextConsumerId;
 		private static bool _releaseUnused;
-
-#if !FULUMA_LIFECYCLE_ATTRIBUTES && UNITY_EDITOR
-		[UnityEditor.InitializeOnLoadMethod]
-		private static void SubscribeToCodeReload()
-		{
-			UnityEditor.AssemblyReloadEvents.beforeAssemblyReload -= ReleaseAll;
-			UnityEditor.AssemblyReloadEvents.beforeAssemblyReload += ReleaseAll;
-		}
-#endif
-
-#if FULUMA_LIFECYCLE_ATTRIBUTES
-		[OnCodeUnloading]
-		private static void ReleaseAllOnCodeUnload() => ReleaseAll();
-#endif
 
 		/// <summary>
 		/// Tables currently held (tests).
@@ -201,22 +187,6 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			Missing.Clear();
 		}
 
-		/// <summary>
-		/// Disposes every table nothing holds, outside a settle: when the last GPU mirror goes, no settle runs any more
-		/// (it is the mirrors' hook), so tables released by the last passes would otherwise stay until code reload.
-		/// </summary>
-		internal static void DisposeUnheld()
-		{
-			for (var i = Tables.Count - 1; i >= 0; i--)
-			{
-				if (Tables[i].AcquireCount > 0)
-					continue;
-
-				Tables[i].Dispose();
-				Tables.RemoveAt(i);
-			}
-		}
-
 #if FULUMA_RENDER_GRAPH
 		/// <summary>
 		/// <paramref name="table"/> imported into this camera's graph, its CPU bakes uploaded and its pending GPU bakes
@@ -242,6 +212,22 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 #endif
 
 		/// <summary>
+		/// Disposes every table nothing holds, outside a settle: when the last GPU mirror goes, no settle runs any more
+		/// (it is the mirrors' hook), so tables released by the last passes would otherwise stay until code reload.
+		/// </summary>
+		internal static void DisposeUnheld()
+		{
+			for (var i = Tables.Count - 1; i >= 0; i--)
+			{
+				if (Tables[i].AcquireCount > 0)
+					continue;
+
+				Tables[i].Dispose();
+				Tables.RemoveAt(i);
+			}
+		}
+
+		/// <summary>
 		/// Frees every table (code reload), finishing their CPU bakes first. Consumers keep no table: their passes are
 		/// recreated after a reload.
 		/// </summary>
@@ -260,5 +246,19 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			Missing.Clear();
 			_releaseUnused = false;
 		}
+
+#if !FULUMA_LIFECYCLE_ATTRIBUTES && UNITY_EDITOR
+		[UnityEditor.InitializeOnLoadMethod]
+		private static void SubscribeToCodeReload()
+		{
+			UnityEditor.AssemblyReloadEvents.beforeAssemblyReload -= ReleaseAll;
+			UnityEditor.AssemblyReloadEvents.beforeAssemblyReload += ReleaseAll;
+		}
+#endif
+
+#if FULUMA_LIFECYCLE_ATTRIBUTES
+		[OnCodeUnloading]
+		private static void ReleaseAllOnCodeUnload() => ReleaseAll();
+#endif
 	}
 }

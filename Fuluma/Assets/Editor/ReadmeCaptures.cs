@@ -309,15 +309,6 @@ public static class ReadmeCaptures
 	[Serializable]
 	private class FeatureSettings
 	{
-		/// <summary>After the skybox, so the sky doesn't overwrite glow drawn over it.</summary>
-		public RenderPassEvent renderPassEvent = RenderPassEvent.AfterRenderingSkybox;
-		public float lightIntensity = 1f;
-		public ScatteringPhase scatteringPhase = ScatteringPhase.Isotropic;
-		public float scatteringAnisotropy = 0.7f;
-		public DistanceFalloff distanceFalloff = DistanceFalloff.RangeScaled;
-		public LampGlare lampGlare = LampGlare.None;
-		public float lightBufferScale = 0.5f;
-
 		public static FeatureSettings From(FulumaRenderFeature feature) => new()
 		{
 			renderPassEvent = feature.RenderPassEvent,
@@ -328,6 +319,15 @@ public static class ReadmeCaptures
 			lampGlare = feature.LampGlare,
 			lightBufferScale = feature.LightBufferScale
 		};
+
+		/// <summary>After the skybox, so the sky doesn't overwrite glow drawn over it.</summary>
+		public RenderPassEvent renderPassEvent = RenderPassEvent.AfterRenderingSkybox;
+		public float lightIntensity = 1f;
+		public ScatteringPhase scatteringPhase = ScatteringPhase.Isotropic;
+		public float scatteringAnisotropy = 0.7f;
+		public DistanceFalloff distanceFalloff = DistanceFalloff.RangeScaled;
+		public LampGlare lampGlare = LampGlare.None;
+		public float lightBufferScale = 0.5f;
 
 		public void ApplyTo(FulumaRenderFeature feature)
 		{

@@ -38,6 +38,9 @@ public static class FulumaProfilingBuild
 	/// </summary>
 	private const string MatrixVariantsArgument = "-fulumaMatrixVariants";
 
+	private const string OccluderMaterialPath = "Assets/Profiling/Occluder.mat";
+	private const string OccluderShaderName = "Universal Render Pipeline/Simple Lit";
+
 	/// <summary>
 	/// Spot light keyword groups (ids in FulumaShaderKeywords) and the value indices <see cref="MatrixVariantsArgument"/>
 	/// keeps; every other value of these groups is denied.
@@ -48,31 +51,12 @@ public static class FulumaProfilingBuild
 		("gpuBufferType", 0)
 	};
 
-	private static bool _matrixVariants;
-
-	/// <summary>
-	/// The point light lookup table build (<see cref="BuildAndroidLutPlayer"/>): spot light variants pinned to one value
-	/// per group (depth sources and near fade kept), point light variants without clip boxes, with range-scaled falloff,
-	/// no glare and structured buffers, but every depth source and near fade value.
-	/// </summary>
-	private static bool _pointLutVariants;
-
-	/// <summary>
-	/// With <see cref="_pointLutVariants"/>: keep every GPU buffer type (OpenGL ES may draw through constant buffers).
-	/// </summary>
-	private static bool _pointLutEveryBufferType;
-
 	// Spot lights keep both phases and both inner-cone settings (the lookup table prototype is measured on them).
 	private static readonly (string group, int keep)[] PointLutSpotVariants =
 	{
 		("clipClass", 0), ("wideConePrecision", 0), ("distanceFalloff", 0), ("gpuBufferType", 0),
 		("spotLightQuality", 0)
 	};
-
-	/// <summary>
-	/// The registry build (<see cref="BuildAndroidRegistryPlayer"/>).
-	/// </summary>
-	private static bool _registryVariants;
 
 	// What registry_matrix.sh draws: no clip boxes (none in the scene), range-scaled falloff, no glare, structured buffers
 	// (Vulkan), Accurate LODs, near fade on (the dev renderer asset; inside pass only), the depth texture or the depth input
@@ -96,16 +80,6 @@ public static class FulumaProfilingBuild
 	{
 		("upsample", new[] { 0 }), ("lightBufferDepth", new[] { 0 })
 	};
-
-	/// <summary>
-	/// The Fast spot table build (<see cref="BuildAndroidFastTablePlayer"/>).
-	/// </summary>
-	private static bool _fastTableVariants;
-
-	/// <summary>
-	/// The spot light profile build (<see cref="BuildAndroidSpotProfilePlayer"/>).
-	/// </summary>
-	private static bool _spotProfileVariants;
 
 	// What spot_profile_matrix.sh draws: spot lights only (the point shader pinned to one variant), the inner cone table on,
 	// Accurate and Fast, unprofiled and profiled, both phases; the rest as the registry build.
@@ -146,6 +120,80 @@ public static class FulumaProfilingBuild
 	};
 
 	/// <summary>
+	/// Spot variants <see cref="BuildAndroidClipLoopPlayer"/> keeps, only what <c>cliploop_matrix.sh</c> draws (24): both
+	/// depth sources (which one a phone uses isn't logged), the one-box, pair and general clip classes (every light is in a
+	/// room), structured and 64 KB constant buffers (Mali's Vulkan drivers bind 64 KB), the inner cone table on (the
+	/// renderer's setting); Accurate, isotropic, default falloff and glare. A development player logs a missing variant.
+	/// </summary>
+	private static readonly (string group, int[] keep)[] ClipLoopSpotVariants =
+	{
+		("depthSource", new[] { 0, 1 }), ("clipClass", new[] { 1, 2, 5 }),
+		("wideConePrecision", new[] { 0 }), ("scatteringPhase", new[] { 0 }), ("distanceFalloff", new[] { 0 }),
+		("gpuBufferType", new[] { 0, 2 }), ("spotLightQuality", new[] { 0 }),
+		("spotLightLookupTable", new[] { 1 })
+	};
+
+	/// <summary>
+	/// Spot shader groups <see cref="BuildAndroidVulkanEighthPlayer"/> pins (17280 / 4 = 4320 variants since near fade and lamp glare became material values; 2160 when measured).
+	/// </summary>
+	private static readonly (string group, int keep)[] EighthSpotVariants =
+	{
+		("distanceFalloff", 0), ("wideConePrecision", 0)
+	};
+
+	/// <summary>
+	/// Point shader groups <see cref="BuildAndroidVulkanEighthPlayer"/> pins (720 / 2 = 360 variants since near fade, falloff and lamp glare became material values; 540 when measured).
+	/// </summary>
+	private static readonly (string group, int keep)[] EighthPointVariants =
+	{
+		("pointLightProfileColor", 0)
+	};
+
+	private static bool _matrixVariants;
+
+	/// <summary>
+	/// The point light lookup table build (<see cref="BuildAndroidLutPlayer"/>): spot light variants pinned to one value
+	/// per group (depth sources and near fade kept), point light variants without clip boxes, with range-scaled falloff,
+	/// no glare and structured buffers, but every depth source and near fade value.
+	/// </summary>
+	private static bool _pointLutVariants;
+
+	/// <summary>
+	/// With <see cref="_pointLutVariants"/>: keep every GPU buffer type (OpenGL ES may draw through constant buffers).
+	/// </summary>
+	private static bool _pointLutEveryBufferType;
+
+	/// <summary>
+	/// The registry build (<see cref="BuildAndroidRegistryPlayer"/>).
+	/// </summary>
+	private static bool _registryVariants;
+
+	/// <summary>
+	/// The Fast spot table build (<see cref="BuildAndroidFastTablePlayer"/>).
+	/// </summary>
+	private static bool _fastTableVariants;
+
+	/// <summary>
+	/// The spot light profile build (<see cref="BuildAndroidSpotProfilePlayer"/>).
+	/// </summary>
+	private static bool _spotProfileVariants;
+
+	/// <summary>
+	/// <see cref="BuildAndroidVulkanAutomaticPlayer"/>.
+	/// </summary>
+	private static bool _automaticStripping;
+
+	/// <summary>
+	/// <see cref="BuildAndroidClipLoopPlayer"/>.
+	/// </summary>
+	private static bool _clipLoopVariants;
+
+	/// <summary>
+	/// <see cref="BuildAndroidVulkanEighthPlayer"/>.
+	/// </summary>
+	private static bool _eighthVariants;
+
+	/// <summary>
 	/// Adds a <see cref="FlyCamera"/> to the scene's main camera if it has none, and saves the scene.
 	/// </summary>
 	[MenuItem("Tools/Fuluma/Profiling/Add Fly Camera To Benchmark Scene")]
@@ -166,49 +214,6 @@ public static class FulumaProfilingBuild
 		}
 
 		AssignOccluderMaterial(scene);
-	}
-
-	private const string OccluderMaterialPath = "Assets/Profiling/Occluder.mat";
-	private const string OccluderShaderName = "Universal Render Pipeline/Simple Lit";
-
-	/// <summary>
-	/// Gives the stress test's occluder boxes a material asset (URP Simple Lit, created if missing): the scene then
-	/// references its shader, so builds include it. Primitives' default material isn't in a build, and the boxes drew
-	/// with the error shader.
-	/// </summary>
-	private static void AssignOccluderMaterial(UnityEngine.SceneManagement.Scene scene)
-	{
-		var material = AssetDatabase.LoadAssetAtPath<Material>(OccluderMaterialPath);
-		if (material == null)
-		{
-			var shader = Shader.Find(OccluderShaderName);
-			if (shader == null)
-				throw new InvalidOperationException($"Shader '{OccluderShaderName}' not found.");
-
-			material = new Material(shader) { name = "Occluder", color = new Color(0.45f, 0.45f, 0.48f) };
-			AssetDatabase.CreateAsset(material, OccluderMaterialPath);
-			AssetDatabase.SaveAssets();
-		}
-
-		var changed = false;
-		foreach (var stressTest in FindAll<SpotLightStressTest>())
-		{
-			var serialized = new SerializedObject(stressTest);
-			var property = serialized.FindProperty("occluderMaterial");
-			if (property == null || property.objectReferenceValue == material)
-				continue;
-
-			property.objectReferenceValue = material;
-			serialized.ApplyModifiedPropertiesWithoutUndo();
-			changed = true;
-		}
-
-		if (changed)
-		{
-			EditorSceneManager.MarkSceneDirty(scene);
-			EditorSceneManager.SaveScene(scene);
-			Debug.Log($"[Fuluma] Assigned {OccluderMaterialPath} to the stress test in {ScenePath}.");
-		}
 	}
 
 	/// <summary>
@@ -271,11 +276,6 @@ public static class FulumaProfilingBuild
 	public static void BuildAndroidVulkanAutomaticFromCommandLine() => RunFromCommandLine(BuildAndroidVulkanAutomaticPlayer);
 
 	/// <summary>
-	/// <see cref="BuildAndroidVulkanAutomaticPlayer"/>.
-	/// </summary>
-	private static bool _automaticStripping;
-
-	/// <summary>
 	/// <see cref="BuildAndroidVulkanPlayer"/> with an eighth of every variant, at <c>Builds/Profiling/Fuluma_vulkan_eighth.apk</c>:
 	/// three two-value groups of each light shader pinned to their defaults (<see cref="EighthSpotVariants"/>,
 	/// <see cref="EighthPointVariants"/>), every clip class, depth source and GPU buffer type kept. Shader memory
@@ -317,25 +317,6 @@ public static class FulumaProfilingBuild
 	public static void BuildAndroidClipLoopFromCommandLine() => RunFromCommandLine(BuildAndroidClipLoopPlayer);
 
 	/// <summary>
-	/// <see cref="BuildAndroidClipLoopPlayer"/>.
-	/// </summary>
-	private static bool _clipLoopVariants;
-
-	/// <summary>
-	/// Spot variants <see cref="BuildAndroidClipLoopPlayer"/> keeps, only what <c>cliploop_matrix.sh</c> draws (24): both
-	/// depth sources (which one a phone uses isn't logged), the one-box, pair and general clip classes (every light is in a
-	/// room), structured and 64 KB constant buffers (Mali's Vulkan drivers bind 64 KB), the inner cone table on (the
-	/// renderer's setting); Accurate, isotropic, default falloff and glare. A development player logs a missing variant.
-	/// </summary>
-	private static readonly (string group, int[] keep)[] ClipLoopSpotVariants =
-	{
-		("depthSource", new[] { 0, 1 }), ("clipClass", new[] { 1, 2, 5 }),
-		("wideConePrecision", new[] { 0 }), ("scatteringPhase", new[] { 0 }), ("distanceFalloff", new[] { 0 }),
-		("gpuBufferType", new[] { 0, 2 }), ("spotLightQuality", new[] { 0 }),
-		("spotLightLookupTable", new[] { 1 })
-	};
-
-	/// <summary>
 	/// <see cref="BuildAndroidVulkanEighthPlayer"/> with Android's Shader Variant Loading settings overridden for this build
 	/// only (<c>-fulumaShaderChunkSize &lt;MB&gt; -fulumaShaderChunkCount &lt;n&gt;</c>; count 0 = unlimited), at
 	/// <c>Builds/Profiling/Fuluma_vulkan_eighth_c{size}x{count}.apk</c>. The previous override, size and count are
@@ -374,27 +355,6 @@ public static class FulumaProfilingBuild
 			PlayerSettings.SetOverrideShaderChunkSettingsForPlatform(BuildTarget.Android, overridden);
 		}
 	});
-
-	/// <summary>
-	/// <see cref="BuildAndroidVulkanEighthPlayer"/>.
-	/// </summary>
-	private static bool _eighthVariants;
-
-	/// <summary>
-	/// Spot shader groups <see cref="BuildAndroidVulkanEighthPlayer"/> pins (17280 / 4 = 4320 variants since near fade and lamp glare became material values; 2160 when measured).
-	/// </summary>
-	private static readonly (string group, int keep)[] EighthSpotVariants =
-	{
-		("distanceFalloff", 0), ("wideConePrecision", 0)
-	};
-
-	/// <summary>
-	/// Point shader groups <see cref="BuildAndroidVulkanEighthPlayer"/> pins (720 / 2 = 360 variants since near fade, falloff and lamp glare became material values; 540 when measured).
-	/// </summary>
-	private static readonly (string group, int keep)[] EighthPointVariants =
-	{
-		("pointLightProfileColor", 0)
-	};
 
 	/// <summary>
 	/// The lookup table registry measurement (<c>Builds/Profiling/registry_matrix.sh</c>): Vulkan only, exactly the variants
@@ -522,6 +482,60 @@ public static class FulumaProfilingBuild
 			PlayerSettings.WebGL.compressionFormat = compression;
 			PlayerSettings.SetGraphicsAPIs(BuildTarget.WebGL, apis);
 			PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.WebGL, useDefaultApis);
+		}
+	}
+
+	public static void BuildAndroidFromCommandLine() => RunFromCommandLine(BuildAndroidPlayer);
+
+	public static void BuildAndroidGlesFromCommandLine() => RunFromCommandLine(BuildAndroidGlesPlayer);
+
+	public static void BuildAndroidVulkanFromCommandLine() => RunFromCommandLine(BuildAndroidVulkanPlayer);
+
+	public static void BuildAndroidLutFromCommandLine() => RunFromCommandLine(BuildAndroidLutPlayer);
+
+	public static void BuildAndroidLutGlesFromCommandLine() => RunFromCommandLine(BuildAndroidLutGlesPlayer);
+
+	public static void BuildWebGlLutFromCommandLine() => RunFromCommandLine(BuildWebGlLutPlayer);
+
+	public static void BuildFromCommandLine() => RunFromCommandLine(BuildPlayer);
+
+	/// <summary>
+	/// Gives the stress test's occluder boxes a material asset (URP Simple Lit, created if missing): the scene then
+	/// references its shader, so builds include it. Primitives' default material isn't in a build, and the boxes drew
+	/// with the error shader.
+	/// </summary>
+	private static void AssignOccluderMaterial(UnityEngine.SceneManagement.Scene scene)
+	{
+		var material = AssetDatabase.LoadAssetAtPath<Material>(OccluderMaterialPath);
+		if (material == null)
+		{
+			var shader = Shader.Find(OccluderShaderName);
+			if (shader == null)
+				throw new InvalidOperationException($"Shader '{OccluderShaderName}' not found.");
+
+			material = new Material(shader) { name = "Occluder", color = new Color(0.45f, 0.45f, 0.48f) };
+			AssetDatabase.CreateAsset(material, OccluderMaterialPath);
+			AssetDatabase.SaveAssets();
+		}
+
+		var changed = false;
+		foreach (var stressTest in FindAll<SpotLightStressTest>())
+		{
+			var serialized = new SerializedObject(stressTest);
+			var property = serialized.FindProperty("occluderMaterial");
+			if (property == null || property.objectReferenceValue == material)
+				continue;
+
+			property.objectReferenceValue = material;
+			serialized.ApplyModifiedPropertiesWithoutUndo();
+			changed = true;
+		}
+
+		if (changed)
+		{
+			EditorSceneManager.MarkSceneDirty(scene);
+			EditorSceneManager.SaveScene(scene);
+			Debug.Log($"[Fuluma] Assigned {OccluderMaterialPath} to the stress test in {ScenePath}.");
 		}
 	}
 
@@ -705,20 +719,6 @@ public static class FulumaProfilingBuild
 		var playerSize = File.Exists(path) ? new FileInfo(path).Length : 0;
 		Debug.Log($"{text} total {total / 1024f:F0} KB; player file {playerSize / (1024f * 1024f):F2} MB");
 	}
-
-	public static void BuildAndroidFromCommandLine() => RunFromCommandLine(BuildAndroidPlayer);
-
-	public static void BuildAndroidGlesFromCommandLine() => RunFromCommandLine(BuildAndroidGlesPlayer);
-
-	public static void BuildAndroidVulkanFromCommandLine() => RunFromCommandLine(BuildAndroidVulkanPlayer);
-
-	public static void BuildAndroidLutFromCommandLine() => RunFromCommandLine(BuildAndroidLutPlayer);
-
-	public static void BuildAndroidLutGlesFromCommandLine() => RunFromCommandLine(BuildAndroidLutGlesPlayer);
-
-	public static void BuildWebGlLutFromCommandLine() => RunFromCommandLine(BuildWebGlLutPlayer);
-
-	public static void BuildFromCommandLine() => RunFromCommandLine(BuildPlayer);
 
 	private static void RunFromCommandLine(Func<bool> build)
 	{

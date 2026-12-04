@@ -21,6 +21,21 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		private static readonly LookupTableKey Key =
 			new(LookupTableKind.PointChord, PointLightChordTable.MinRows, PointLightLookupAccuracy.SqrtChordColumns);
 
+		private static LookupSliceKey Model(float anisotropy)
+			=> new(UnityObjectId.None, anisotropy, DistanceFalloff.RangeScaled, LampGlare.None);
+
+		private static void AssertSlicesMatchTheirKeys(LookupTable table, params float[] anisotropies)
+		{
+			table.BeforeCamera();
+			foreach (var anisotropy in anisotropies)
+			{
+				var slice = table.SliceOf(Model(anisotropy));
+				Assert.AreNotEqual(-1, slice, $"g {anisotropy} has a slice.");
+				Assert.Less(slice, table.Capacity);
+				Assert.AreEqual(anisotropy, table.Holder.Slice(slice).Model.Anisotropy, 1e-6f, $"Slice {slice} is baked from its key.");
+			}
+		}
+
 		private readonly List<Consumer> _consumers = new();
 		private readonly List<LookupTable> _tables = new();
 
@@ -183,21 +198,21 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.IsNotNull(compute);
 			var table = Acquire(Key);
 			var withoutShaders = Register(table);
-			withoutShaders.Baking = LookupTableBaking.PreferGPUCompute;
+			withoutShaders.Baking = LookupTableBaking.PreferGpuCompute;
 			withoutShaders.Ask(table, 0, Model(0.3f), Kept);
 			LookupTableRegistry.Settle();
 			table.BeforeCamera();
-			Assert.AreEqual(LookupTableBaking.CPU, table.Baking, "No bake shader: the CPU bake.");
+			Assert.AreEqual(LookupTableBaking.Cpu, table.Baking, "No bake shader: the CPU bake.");
 			var holder = table.Holder;
 
 			var withShaders = Register(table);
-			withShaders.Baking = LookupTableBaking.PreferGPUCompute;
+			withShaders.Baking = LookupTableBaking.PreferGpuCompute;
 			withShaders.Compute = compute;
 			withShaders.Ask(table, 0, Model(0.3f), Kept);
 			LookupTableRegistry.Settle();
 			table.BeforeCamera();
 			Assert.AreNotSame(holder, table.Holder, "Recreated with the compute shader.");
-			Assert.AreEqual(LookupTableBaking.PreferGPUCompute, table.Baking);
+			Assert.AreEqual(LookupTableBaking.PreferGpuCompute, table.Baking);
 			AssertSlicesMatchTheirKeys(table, 0.3f);
 		}
 
@@ -544,21 +559,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 		// ---------- Helpers ----------
 
-		private static LookupSliceKey Model(float anisotropy)
-			=> new(UnityObjectId.None, anisotropy, DistanceFalloff.RangeScaled, LampGlare.None);
-
-		private static void AssertSlicesMatchTheirKeys(LookupTable table, params float[] anisotropies)
-		{
-			table.BeforeCamera();
-			foreach (var anisotropy in anisotropies)
-			{
-				var slice = table.SliceOf(Model(anisotropy));
-				Assert.AreNotEqual(-1, slice, $"g {anisotropy} has a slice.");
-				Assert.Less(slice, table.Capacity);
-				Assert.AreEqual(anisotropy, table.Holder.Slice(slice).Model.Anisotropy, 1e-6f, $"Slice {slice} is baked from its key.");
-			}
-		}
-
 		private LookupTable Acquire(in LookupTableKey key)
 		{
 			var table = LookupTableRegistry.Acquire(key);
@@ -580,12 +580,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			private readonly LookupTable _table;
 			private readonly LookupTableStrategy _strategy;
 
-			public Consumer(LookupTable table, LookupTableStrategy strategy)
-			{
-				_table = table;
-				_strategy = strategy;
-			}
-
 			/// <summary>
 			/// The profile every request with a profile key carries (null: none).
 			/// </summary>
@@ -594,9 +588,15 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			/// <summary>
 			/// How this consumer asks the table to be baked, with which shaders (CPU, none by default).
 			/// </summary>
-			public LookupTableBaking Baking = LookupTableBaking.CPU;
+			public LookupTableBaking Baking = LookupTableBaking.Cpu;
 			public ComputeShader Compute;
 			public Shader RasterShader;
+
+			public Consumer(LookupTable table, LookupTableStrategy strategy)
+			{
+				_table = table;
+				_strategy = strategy;
+			}
 
 			public void Ask(LookupTable table, int role, LookupSliceKey key, float delay) => Asks.Add((table, role, key, delay));
 

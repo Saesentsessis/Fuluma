@@ -56,11 +56,39 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		private const FormatUsage RenderUsage = FormatUsage.Render;
 #endif
 
+		/// <summary>
+		/// The one slice the test overload of <see cref="Update(int, ReadOnlySpan{PointLightChordSlice}, LookupTableBaking)"/>
+		/// stands for an empty list with.
+		/// </summary>
+		private static readonly PointLightChordSlice[] DefaultSlice = new PointLightChordSlice[1];
+
+		/// <summary>
+		/// Whether the CPU bake uploads a slice into a staging array and copies it into the table on the GPU
+		/// (<c>Graphics.CopyTexture</c> between two texture arrays: basic copy support), so the table needs no CPU copy;
+		/// without it (some OpenGL ES 3.0 devices) the table stays readable and slices are written into it.
+		/// </summary>
+		public static bool CopiesSlicesOnGpu => (SystemInfo.copyTextureSupport & CopyTextureSupport.Basic) != 0;
+
+		/// <summary>
+		/// The CPU bake's table: without its CPU copy where slices are copied in on the GPU (an upload of its initial,
+		/// unbaked content drops it; every slice is baked before the first draw).
+		/// </summary>
+		private static Texture2DArray CreateCpuTable(int rows, int slices, bool colored)
+		{
+			var array = PointLightChordTable.CreateTextureArray(rows, slices, colored);
+			if (CopiesSlicesOnGpu)
+				array.Apply(false, makeNoLongerReadable: true);
+
+			return array;
+		}
+
 		private readonly ComputeShader _compute;
 		private readonly bool _colored;
 		private readonly bool _kernelSupported;
 		private readonly Material _rasterMaterial;
 		private readonly MaterialPropertyBlock _properties = new();
+
+		private readonly HashSet<Texture2D> _warnedUnreadable = new();
 
 		/// <summary>
 		/// <see cref="Texture2DArray"/> for the CPU bake (not readable where <see cref="CopiesSlicesOnGpu"/>), an array
@@ -81,12 +109,6 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		private PointLightChordSlice[] _slices = Array.Empty<PointLightChordSlice>();
 
 		/// <summary>
-		/// The one slice the test overload of <see cref="Update(int, ReadOnlySpan{PointLightChordSlice}, LookupTableBaking)"/>
-		/// stands for an empty list with.
-		/// </summary>
-		private static readonly PointLightChordSlice[] DefaultSlice = new PointLightChordSlice[1];
-
-		/// <summary>
 		/// Per slice (<see cref="SliceFlags"/>): whether it holds a profile in use (unused slices are never baked), whether
 		/// its GPU bake is pending, and whether its content is finished on the GPU (CPU bake uploaded, or GPU bake run), so a
 		/// resize can copy it.
@@ -97,8 +119,6 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		/// CPU bakes in flight: the slice, its values, the jobs writing them.
 		/// </summary>
 		private NativeList<CpuBake> _cpuBakes;
-
-		private readonly HashSet<Texture2D> _warnedUnreadable = new();
 
 		/// <param name="compute">The compute bake (<see cref="PointLightChordTableGpuBaker.ComputeShaderName"/>); null: no
 		/// compute path.</param>
@@ -122,13 +142,6 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		}
 
 		/// <summary>
-		/// Whether the CPU bake uploads a slice into a staging array and copies it into the table on the GPU
-		/// (<c>Graphics.CopyTexture</c> between two texture arrays: basic copy support), so the table needs no CPU copy;
-		/// without it (some OpenGL ES 3.0 devices) the table stays readable and slices are written into it.
-		/// </summary>
-		public static bool CopiesSlicesOnGpu => (SystemInfo.copyTextureSupport & CopyTextureSupport.Basic) != 0;
-
-		/// <summary>
 		/// The table array the light shader samples, or null before the first <see cref="Update"/>. Its content may still be
 		/// on the way (see the class remarks).
 		/// </summary>
@@ -150,7 +163,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		public RTHandle CurvesHandle => _curves != null ? _curvesHandle ??= RTHandles.Alloc(_curves) : null;
 
 		/// <summary>
-		/// What bakes the table (never a type the device can't do): <see cref="LookupTableBaking.PreferGPUCompute"/> means
+		/// What bakes the table (never a type the device can't do): <see cref="LookupTableBaking.PreferGpuCompute"/> means
 		/// the compute shader.
 		/// </summary>
 		public LookupTableBaking Baking => _baking;
@@ -165,22 +178,12 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		/// </summary>
 		public int SliceCount => _table != null ? _slices.Length : 0;
 
-		/// <summary>
-		/// Whether slice <paramref name="slice"/> holds a profile in use.
-		/// </summary>
-		public bool IsUsed(int slice) => Has(slice, SliceFlags.Used);
-
 		public ComputeShader Compute => _compute;
 
 		/// <summary>
 		/// Whether the table is colored (RGBA16F: chord RG, Blend-weighted BA).
 		/// </summary>
 		public bool Colored => _colored;
-
-		/// <summary>
-		/// Rows of <see cref="Curves"/> per slice: the chord's radial profile, and in a colored table the Blend-weighted one.
-		/// </summary>
-		private int CurveRowsPerSlice => _colored ? 2 : 1;
 
 		public Material RasterMaterial => _rasterMaterial;
 
@@ -207,6 +210,16 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		}
 
 		/// <summary>
+		/// Rows of <see cref="Curves"/> per slice: the chord's radial profile, and in a colored table the Blend-weighted one.
+		/// </summary>
+		private int CurveRowsPerSlice => _colored ? 2 : 1;
+
+		/// <summary>
+		/// Whether slice <paramref name="slice"/> holds a profile in use.
+		/// </summary>
+		public bool IsUsed(int slice) => Has(slice, SliceFlags.Used);
+
+		/// <summary>
 		/// Whether slice <paramref name="slice"/>'s GPU bake must be recorded.
 		/// </summary>
 		public bool IsGpuBakePending(int slice) => Has(slice, SliceFlags.Pending);
@@ -224,19 +237,19 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		/// </summary>
 		public LookupTableBaking Resolve(LookupTableBaking requested, int rows, in GpuCapabilities capabilities)
 		{
-			if (requested == LookupTableBaking.CPU || capabilities.DeviceType == GraphicsDeviceType.Null)
-				return LookupTableBaking.CPU;
+			if (requested == LookupTableBaking.Cpu || capabilities.DeviceType == GraphicsDeviceType.Null)
+				return LookupTableBaking.Cpu;
 
-			if (requested == LookupTableBaking.PreferGPUCompute && capabilities.SupportsComputeShaders && _kernelSupported
+			if (requested == LookupTableBaking.PreferGpuCompute && capabilities.SupportsComputeShaders && _kernelSupported
 			    && PointLightChordTable.ColumnsFor(rows) <= PointLightChordTableGpuBaker.MaxComputeColumns
 			    && SystemInfo.IsFormatSupported(PointLightChordTableGpuBaker.TableFormat(_colored), LoadStoreUsage))
-				return LookupTableBaking.PreferGPUCompute;
+				return LookupTableBaking.PreferGpuCompute;
 
 			if (_rasterMaterial != null && SystemInfo.IsFormatSupported(PointLightChordTableGpuBaker.TableFormat(_colored), RenderUsage)
 			    && SystemInfo.IsFormatSupported(PointLightChordTableGpuBaker.SegmentsFormatFor(_colored), RenderUsage))
-				return LookupTableBaking.GPURaster;
+				return LookupTableBaking.GpuRaster;
 
-			return LookupTableBaking.CPU;
+			return LookupTableBaking.Cpu;
 		}
 
 		/// <summary>
@@ -309,9 +322,9 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 				_rows = rows;
 				_baking = baking;
 				ResizeState(count);
-				_table = baking == LookupTableBaking.CPU
+				_table = baking == LookupTableBaking.Cpu
 					? CreateCpuTable(rows, count, _colored)
-					: PointLightChordTableGpuBaker.CreateTable(rows, count, randomWrite: baking == LookupTableBaking.PreferGPUCompute, _colored);
+					: PointLightChordTableGpuBaker.CreateTable(rows, count, randomWrite: baking == LookupTableBaking.PreferGpuCompute, _colored);
 				_curves = new Texture2D(LightProfile.CurveSamples, count * CurveRowsPerSlice, TextureFormat.RFloat, false, true)
 				{
 					name = "Fuluma Point Light Profile Curves",
@@ -347,7 +360,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 					continue;
 				}
 
-				if (baking == LookupTableBaking.CPU)
+				if (baking == LookupTableBaking.Cpu)
 					BakeOnCpu(slice);
 				else
 					Set(slice, SliceFlags.Pending);
@@ -365,7 +378,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			if (curvesChanged || recreate)
 				_curves.Apply(false, false);
 
-			if (baking == LookupTableBaking.CPU)
+			if (baking == LookupTableBaking.Cpu)
 				JobHandle.ScheduleBatchedJobs();
 
 			return recreate;
@@ -425,16 +438,19 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			_flags[slice] = (byte)((_flags[slice] & ~(int)SliceFlags.Pending) | (int)SliceFlags.Baked);
 		}
 
-		public void Dispose()
+		/// <summary>
+		/// Finishes the CPU bakes in flight and drops their results, touching no texture (code unload: the textures may be
+		/// destroyed already, and no job may outlive the code that owns its memory). Their slices stay pending.
+		/// </summary>
+		internal void CompleteCpuBakes()
 		{
-			CancelCpuBakes();
-			DestroyTextures();
-			CoreUtils.Destroy(_rasterMaterial);
-			if (_flags.IsCreated)
-				_flags.Dispose();
+			foreach (var cpuBake in _cpuBakes)
+			{
+				cpuBake.Bake.Complete();
+				cpuBake.Values.Dispose();
+			}
 
-			if (_cpuBakes.IsCreated)
-				_cpuBakes.Dispose();
+			_cpuBakes.Clear();
 		}
 
 		private bool Has(int slice, SliceFlags flag) => (_flags[slice] & (int)flag) != 0;
@@ -503,19 +519,6 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			}
 
 			return false;
-		}
-
-		/// <summary>
-		/// The CPU bake's table: without its CPU copy where slices are copied in on the GPU (an upload of its initial,
-		/// unbaked content drops it; every slice is baked before the first draw).
-		/// </summary>
-		private static Texture2DArray CreateCpuTable(int rows, int slices, bool colored)
-		{
-			var array = PointLightChordTable.CreateTextureArray(rows, slices, colored);
-			if (CopiesSlicesOnGpu)
-				array.Apply(false, makeNoLongerReadable: true);
-
-			return array;
 		}
 
 		/// <summary>
@@ -659,21 +662,6 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			}
 		}
 
-		/// <summary>
-		/// Finishes the CPU bakes in flight and drops their results, touching no texture (code unload: the textures may be
-		/// destroyed already, and no job may outlive the code that owns its memory). Their slices stay pending.
-		/// </summary>
-		internal void CompleteCpuBakes()
-		{
-			foreach (var cpuBake in _cpuBakes)
-			{
-				cpuBake.Bake.Complete();
-				cpuBake.Values.Dispose();
-			}
-
-			_cpuBakes.Clear();
-		}
-
 		private void CancelCpuBakes()
 		{
 			foreach (var cpuBake in _cpuBakes)
@@ -693,6 +681,18 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			_table = null;
 			CoreUtils.Destroy(_curves);
 			_curves = null;
+		}
+
+		public void Dispose()
+		{
+			CancelCpuBakes();
+			DestroyTextures();
+			CoreUtils.Destroy(_rasterMaterial);
+			if (_flags.IsCreated)
+				_flags.Dispose();
+
+			if (_cpuBakes.IsCreated)
+				_cpuBakes.Dispose();
 		}
 
 		/// <summary>

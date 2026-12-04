@@ -16,28 +16,6 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 	[BurstCompile]
 	internal struct PointLightAsinhColumnsBakeJob : IJobParallelFor
 	{
-		public int Columns;
-		public int Rows;
-		public PointLightChordModel Model;
-
-		/// <summary>
-		/// A <see cref="LightProfileSource.Curve"/> profile's radial profile (<see cref="PointLightChordIntegrand"/>), or
-		/// empty.
-		/// </summary>
-		[ReadOnly] public NativeArray<float> Curve;
-
-		[NativeDisableParallelForRestriction, WriteOnly] public NativeArray<half2> Table;
-
-		public PointLightAsinhColumnsBakeJob(int rows, int columns, in PointLightChordModel model, NativeArray<float> curve,
-			NativeArray<half2> table)
-		{
-			Columns = columns;
-			Rows = rows;
-			Model = model;
-			Curve = curve;
-			Table = table;
-		}
-
 		/// <summary>
 		/// The row's column span from its edge u_b (<see cref="PointLightChordTable.ChordEdge"/>): asinh(u_b / k).
 		/// </summary>
@@ -59,6 +37,28 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		/// </summary>
 		public static double ToColumn(double u, double span)
 			=> span > 0.0 ? math.clamp(PointLightChordTable.Asinh(u / PointLightChordTable.ColumnSoftness) / span, -1.0, 1.0) : 0.0;
+
+		public int Columns;
+		public int Rows;
+		public PointLightChordModel Model;
+
+		/// <summary>
+		/// A <see cref="LightProfileSource.Curve"/> profile's radial profile (<see cref="PointLightChordIntegrand"/>), or
+		/// empty.
+		/// </summary>
+		[ReadOnly] public NativeArray<float> Curve;
+
+		[NativeDisableParallelForRestriction, WriteOnly] public NativeArray<half2> Table;
+
+		public PointLightAsinhColumnsBakeJob(int rows, int columns, in PointLightChordModel model, NativeArray<float> curve,
+			NativeArray<half2> table)
+		{
+			Columns = columns;
+			Rows = rows;
+			Model = model;
+			Curve = curve;
+			Table = table;
+		}
 
 		public void Execute(int row)
 		{

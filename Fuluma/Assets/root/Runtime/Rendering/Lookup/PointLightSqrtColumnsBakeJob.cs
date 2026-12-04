@@ -13,6 +13,27 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 	[BurstCompile]
 	internal struct PointLightSqrtColumnsBakeJob : IJobParallelFor
 	{
+		/// <summary>
+		/// The row's column span: its edge u_b itself (<see cref="PointLightChordTable.ChordEdge"/>).
+		/// </summary>
+		public static double Span(double edge) => edge;
+
+		/// <summary>
+		/// u = sign(x) span x^2, and dphi/dx = 2 span |x| / (1 + u^2).
+		/// </summary>
+		public static double ToU(double x, double span, out double dPhiDx)
+		{
+			var u = math.sign(x) * span * x * x;
+			dPhiDx = 2.0 * span * math.abs(x) / (1.0 + u * u);
+			return u;
+		}
+
+		/// <summary>
+		/// x = sign(u) sqrt(|u| / span), clamped to -1 to 1.
+		/// </summary>
+		public static double ToColumn(double u, double span)
+			=> span > 0.0 ? math.clamp(math.sign(u) * math.sqrt(math.abs(u) / span), -1.0, 1.0) : 0.0;
+
 		public int Columns;
 		public int Rows;
 		public PointLightChordModel Model;
@@ -34,27 +55,6 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			Curve = curve;
 			Table = table;
 		}
-
-		/// <summary>
-		/// The row's column span: its edge u_b itself (<see cref="PointLightChordTable.ChordEdge"/>).
-		/// </summary>
-		public static double Span(double edge) => edge;
-
-		/// <summary>
-		/// u = sign(x) span x^2, and dphi/dx = 2 span |x| / (1 + u^2).
-		/// </summary>
-		public static double ToU(double x, double span, out double dPhiDx)
-		{
-			var u = math.sign(x) * span * x * x;
-			dPhiDx = 2.0 * span * math.abs(x) / (1.0 + u * u);
-			return u;
-		}
-
-		/// <summary>
-		/// x = sign(u) sqrt(|u| / span), clamped to -1 to 1.
-		/// </summary>
-		public static double ToColumn(double u, double span)
-			=> span > 0.0 ? math.clamp(math.sign(u) * math.sqrt(math.abs(u) / span), -1.0, 1.0) : 0.0;
 
 		public void Execute(int row)
 		{

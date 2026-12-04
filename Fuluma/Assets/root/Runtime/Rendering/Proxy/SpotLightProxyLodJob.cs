@@ -42,6 +42,55 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 		public const double MaxCapAngleLimit = 0.4999 * math.PI_DBL;
 
 		/// <summary>
+		/// Largest angular size of a cap face (half the angle its plane cuts from the unit sphere around the light), with
+		/// the proxy mapped into <paramref name="mapped"/> (widened, not inflated) and <paramref name="faces"/> its cap faces.
+		/// </summary>
+		/// <remarks>
+		/// A face's angle is atan2(|n x a|, |n . a|) for its normal n and corner a: increasing in the squared tangent
+		/// |n x a|² / (n . a)², which needs no unit normal. Faces are ranked by that ratio (cross-multiplied, no division),
+		/// and the largest gets the angle from its unit normal, as one face alone would.
+		/// </remarks>
+		private static double LargestCapFaceAngle(double3* mapped, int3* faces, int faceCount)
+		{
+			var best = -1;
+			double bestSine = 0.0, bestCosine = 1.0;
+
+			for (var i = 0; i < faceCount; i++)
+			{
+				var face = faces[i];
+				var a = mapped[face.x];
+				var normal = math.cross(mapped[face.y] - a, mapped[face.z] - a);
+				if (math.lengthsq(normal) < 1e-36)
+					continue; // degenerate face (all vertices on the tip)
+
+				var sine = math.lengthsq(math.cross(normal, a));
+				var cosine = math.dot(normal, a);
+				cosine *= cosine;
+				if (best < 0 || sine * bestCosine > bestSine * cosine)
+				{
+					best = i;
+					bestSine = sine;
+					bestCosine = cosine;
+				}
+			}
+
+			return best < 0 ? 0.0 : FaceAngle(mapped, faces[best]);
+		}
+
+		/// <summary>
+		/// A face's angle from its unit normal (atan2 of sine and cosine: acos of a cosine this close to 1 loses most of
+		/// the angle's digits).
+		/// </summary>
+		private static double FaceAngle(double3* mapped, int3 face)
+		{
+			var a = mapped[face.x];
+			var normal = math.cross(mapped[face.y] - a, mapped[face.z] - a);
+			var unitNormal = normal / math.length(normal);
+			var planeDistance = math.abs(math.dot(unitNormal, a));
+			return math.atan2(math.length(math.cross(unitNormal, a)), planeDistance);
+		}
+
+		/// <summary>
 		/// The LOD's vertices as generated (apex, then the cap's, band 0 doubling as the cone's ring); moved into proxy
 		/// space in place.
 		/// </summary>
@@ -65,12 +114,6 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 		public int CapIndexStart;
 
 		[WriteOnly] public NativeReference<SpotLightProxyShape> Shape;
-
-		public void Execute()
-		{
-			ToProxySpace();
-			Shape.Value = FitShape();
-		}
 
 		private void ToProxySpace()
 		{
@@ -176,53 +219,10 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 			}
 		}
 
-		/// <summary>
-		/// Largest angular size of a cap face (half the angle its plane cuts from the unit sphere around the light), with
-		/// the proxy mapped into <paramref name="mapped"/> (widened, not inflated) and <paramref name="faces"/> its cap faces.
-		/// </summary>
-		/// <remarks>
-		/// A face's angle is atan2(|n x a|, |n . a|) for its normal n and corner a: increasing in the squared tangent
-		/// |n x a|² / (n . a)², which needs no unit normal. Faces are ranked by that ratio (cross-multiplied, no division),
-		/// and the largest gets the angle from its unit normal, as one face alone would.
-		/// </remarks>
-		private static double LargestCapFaceAngle(double3* mapped, int3* faces, int faceCount)
+		public void Execute()
 		{
-			var best = -1;
-			double bestSine = 0.0, bestCosine = 1.0;
-
-			for (var i = 0; i < faceCount; i++)
-			{
-				var face = faces[i];
-				var a = mapped[face.x];
-				var normal = math.cross(mapped[face.y] - a, mapped[face.z] - a);
-				if (math.lengthsq(normal) < 1e-36)
-					continue; // degenerate face (all vertices on the tip)
-
-				var sine = math.lengthsq(math.cross(normal, a));
-				var cosine = math.dot(normal, a);
-				cosine *= cosine;
-				if (best < 0 || sine * bestCosine > bestSine * cosine)
-				{
-					best = i;
-					bestSine = sine;
-					bestCosine = cosine;
-				}
-			}
-
-			return best < 0 ? 0.0 : FaceAngle(mapped, faces[best]);
-		}
-
-		/// <summary>
-		/// A face's angle from its unit normal (atan2 of sine and cosine: acos of a cosine this close to 1 loses most of
-		/// the angle's digits).
-		/// </summary>
-		private static double FaceAngle(double3* mapped, int3 face)
-		{
-			var a = mapped[face.x];
-			var normal = math.cross(mapped[face.y] - a, mapped[face.z] - a);
-			var unitNormal = normal / math.length(normal);
-			var planeDistance = math.abs(math.dot(unitNormal, a));
-			return math.atan2(math.length(math.cross(unitNormal, a)), planeDistance);
+			ToProxySpace();
+			Shape.Value = FitShape();
 		}
 	}
 }

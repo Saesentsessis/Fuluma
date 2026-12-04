@@ -21,6 +21,44 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 	{
 		private const float Tolerance = 1e-4f;
 
+		// ---------- Helpers ----------
+
+		/// <summary>
+		/// Writes serialized fields like the Inspector does and applies them (which runs <c>OnValidate</c>).
+		/// </summary>
+		private static void Edit(Object target, Action<SerializedObject> edit)
+		{
+			var serialized = new SerializedObject(target);
+			edit(serialized);
+			Assert.IsTrue(serialized.ApplyModifiedProperties(), "The edit should change the component.");
+		}
+
+		private static void AssertPosition(float3 expected, float3 actual)
+			=> Assert.Less(math.distance(expected, actual), Tolerance, $"Expected {expected}, got {actual}.");
+
+		private static LightHandle HandleOf(FakeLightComponent light)
+		{
+			Assert.IsTrue(light.TryGetRegistration(out _, out var handle), "The light should be registered.");
+			return handle;
+		}
+
+		private static ClipBoxHandle BoxHandleOf(FakeLightClipBox box)
+		{
+			Assert.IsTrue(box.TryGetRegistration(out _, out var handle), "The box should be registered.");
+			return handle;
+		}
+
+		private static PackedClipBoxData Packed(LightStore store, ClipBoxHandle handle) => store.GetClipBoxes()[handle.Slot.Index];
+
+		private static void AssertBoxes(LightStore store, LightHandle light, params ClipBoxReference[] expected)
+		{
+			var read = new ClipBoxReference[LightStore.MaxClipBoxesPerLight];
+			Assert.IsTrue(store.TryGetClipBoxes(light, read, out var count), "The light should be in the store.");
+			Assert.AreEqual(expected.Length, count, "Number of boxes the light uses.");
+			for (var i = 0; i < count; i++)
+				Assert.AreEqual(expected[i], read[i], $"Box {i}.");
+		}
+
 		private readonly List<Object> _created = new();
 		private LightStore _store;
 		private LightStore _otherStore;
@@ -266,44 +304,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.AreEqual(0, _otherStore.ClipBoxCount);
 			Assert.AreEqual(1, _store.ClipBoxCount);
 			AssertBoxes(_store, HandleOf(light), ClipBoxReference.Keep(BoxHandleOf(box)));
-		}
-
-		// ---------- Helpers ----------
-
-		/// <summary>
-		/// Writes serialized fields like the Inspector does and applies them (which runs <c>OnValidate</c>).
-		/// </summary>
-		private static void Edit(Object target, Action<SerializedObject> edit)
-		{
-			var serialized = new SerializedObject(target);
-			edit(serialized);
-			Assert.IsTrue(serialized.ApplyModifiedProperties(), "The edit should change the component.");
-		}
-
-		private static void AssertPosition(float3 expected, float3 actual)
-			=> Assert.Less(math.distance(expected, actual), Tolerance, $"Expected {expected}, got {actual}.");
-
-		private static LightHandle HandleOf(FakeLightComponent light)
-		{
-			Assert.IsTrue(light.TryGetRegistration(out _, out var handle), "The light should be registered.");
-			return handle;
-		}
-
-		private static ClipBoxHandle BoxHandleOf(FakeLightClipBox box)
-		{
-			Assert.IsTrue(box.TryGetRegistration(out _, out var handle), "The box should be registered.");
-			return handle;
-		}
-
-		private static PackedClipBoxData Packed(LightStore store, ClipBoxHandle handle) => store.GetClipBoxes()[handle.Slot.Index];
-
-		private static void AssertBoxes(LightStore store, LightHandle light, params ClipBoxReference[] expected)
-		{
-			var read = new ClipBoxReference[LightStore.MaxClipBoxesPerLight];
-			Assert.IsTrue(store.TryGetClipBoxes(light, read, out var count), "The light should be in the store.");
-			Assert.AreEqual(expected.Length, count, "Number of boxes the light uses.");
-			for (var i = 0; i < count; i++)
-				Assert.AreEqual(expected[i], read[i], $"Box {i}.");
 		}
 
 		/// <summary>

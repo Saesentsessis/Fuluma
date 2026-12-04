@@ -33,7 +33,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		/// </summary>
 		public const int Intervals = 4000;
 
-		private static bool s_verified;
+		private static bool _verified;
 
 		/// <summary>
 		/// The bake's light model from the tests' flags.
@@ -109,10 +109,10 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		/// </summary>
 		public static double[] Integrals(IReadOnlyList<double3> chords, double g, bool unityFalloff, bool pointLamp)
 		{
-			if (s_verified == false)
+			if (_verified == false)
 			{
 				VerifyBurstMatchesManaged();
-				s_verified = true;
+				_verified = true;
 			}
 
 			return Run(chords, g, unityFalloff, pointLamp);

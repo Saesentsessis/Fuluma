@@ -20,18 +20,6 @@ namespace Saesentsessis.Fuluma.Data
 		/// </summary>
 		public const int Size = 16;
 
-		/// <summary>Field-by-field equality.</summary>
-		public static bool operator ==(PackedSpotLightData left, PackedSpotLightData right)
-		{
-			return left.Equals(right);
-		}
-
-		/// <summary>Field-by-field inequality.</summary>
-		public static bool operator !=(PackedSpotLightData left, PackedSpotLightData right)
-		{
-			return !left.Equals(right);
-		}
-
 		/// <summary>
 		/// RGBA8 in raw <see cref="UnityEngine.Color32"/> byte order: R in the lowest byte (0xAABBGGRR). A is an
 		/// intensity multiplier.
@@ -95,6 +83,18 @@ namespace Saesentsessis.Fuluma.Data
 		public override int GetHashCode()
 		{
 			return HashCode.Combine(PackedColor, Range, OneMinusCosOuter.value, Profile, AngleScale.value, Intensity.value);
+		}
+
+		/// <summary>Field-by-field equality.</summary>
+		public static bool operator ==(PackedSpotLightData left, PackedSpotLightData right)
+		{
+			return left.Equals(right);
+		}
+
+		/// <summary>Field-by-field inequality.</summary>
+		public static bool operator !=(PackedSpotLightData left, PackedSpotLightData right)
+		{
+			return !left.Equals(right);
 		}
 	}
 }

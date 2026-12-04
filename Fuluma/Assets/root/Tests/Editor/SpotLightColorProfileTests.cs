@@ -25,9 +25,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		private static readonly Vector3 LightPosition = new(-3f, 0f, 6f);
 		private static readonly Vector3 LightDirection = Vector3.right;
 
-		[SetUp]
-		public void SetUp() => GpuRequirement.IgnoreUnlessFakeLightsDraw();
-
 		/// <summary>
 		/// A Spot Light Profile with Henyey-Greenstein <paramref name="anisotropy"/>, the angular profile
 		/// <c>x^angularPower</c> over the falloff's argument (its curve runs from the inner cone, so it holds
@@ -126,7 +123,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		/// </summary>
 		private static double3 BruteForce(Ray ray, SpotLightProfile profile, float angularPower)
 		{
-			var light = new BruteForceGlow.SpotLight(LightPosition, LightDirection, RenderScene.DefaultTestLight());
+			var light = new BruteForceSpotLight(LightPosition, LightDirection, RenderScene.DefaultTestLight());
 			var origin = (double3)(float3)ray.origin;
 			var direction = math.normalize((double3)(float3)ray.direction);
 			var apex = (double3)light.Apex;
@@ -238,6 +235,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.Less(totalError, totalTolerance, $"{what}: channel totals");
 			Assert.AreEqual(0, rendered.BadPixelCount, $"{what}: NaN, infinite or negative pixels.");
 		}
+
+		[SetUp]
+		public void SetUp() => GpuRequirement.IgnoreUnlessFakeLightsDraw();
 
 		/// <summary>
 		/// A warm core blending into a cool edge, isotropic and forward-scattering, default and linear penumbras: every

@@ -67,13 +67,13 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		/// <param name="cameraColor">The camera's color target: the targets copy its dimension and slices (2D, or a
 		/// texture array with single-pass XR), so they match how the shaders declare them.</param>
-		public Targets RecordDownsample(RenderGraph renderGraph, TextureHandle cameraDepth, in TextureDesc cameraColor,
+		public LightBufferTargets RecordDownsample(RenderGraph renderGraph, TextureHandle cameraDepth, in TextureDesc cameraColor,
 			int cameraWidth, int cameraHeight)
 		{
 			var width = ScaledSize(cameraWidth, _scale);
 			var height = ScaledSize(cameraHeight, _scale);
 
-			var targets = new Targets(
+			var targets = new LightBufferTargets(
 				renderGraph.CreateTexture(LightDesc(width, height, cameraColor)),
 				renderGraph.CreateTexture(DepthDesc(width, height, cameraColor)),
 				renderGraph.CreateTexture(RawDepthDesc(width, height, cameraColor)),
@@ -104,14 +104,14 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// The light buffer alone, for lights that don't read scene depth (no depth downsample; <see cref="Targets.Depth"/>
-		/// and <see cref="Targets.RawDepth"/> are invalid). Composite it bilinearly.
+		/// The light buffer alone, for lights that don't read scene depth (no depth downsample; <see cref="LightBufferTargets.Depth"/>
+		/// and <see cref="LightBufferTargets.RawDepth"/> are invalid). Composite it bilinearly.
 		/// </summary>
-		public Targets CreateLightTarget(RenderGraph renderGraph, in TextureDesc cameraColor, int cameraWidth, int cameraHeight)
+		public LightBufferTargets CreateLightTarget(RenderGraph renderGraph, in TextureDesc cameraColor, int cameraWidth, int cameraHeight)
 		{
 			var width = ScaledSize(cameraWidth, _scale);
 			var height = ScaledSize(cameraHeight, _scale);
-			return new Targets(renderGraph.CreateTexture(LightDesc(width, height, cameraColor)), TextureHandle.nullHandle,
+			return new LightBufferTargets(renderGraph.CreateTexture(LightDesc(width, height, cameraColor)), TextureHandle.nullHandle,
 				TextureHandle.nullHandle, new Vector2Int(width, height));
 		}
 
@@ -126,7 +126,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// around it. Never the texture the depth-aware composite samples. Reading the depth as an input attachment
 		/// instead (which would allow the merge for it too) measured slower on Mali-G52 and G77 (2026-11-18,
 		/// <c>docs/dev/PixelShaderIdeas.md</c>).</param>
-		public void RecordComposite(RenderGraph renderGraph, in Targets targets, TextureHandle cameraColor, TextureHandle cameraDepth,
+		public void RecordComposite(RenderGraph renderGraph, in LightBufferTargets targets, TextureHandle cameraColor, TextureHandle cameraDepth,
 			TextureHandle depthAttachment)
 		{
 			var depthAware = Upsample == LightBufferUpsample.DepthAware;
@@ -172,41 +172,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			desc.colorFormat = RawDepthFormat;
 			desc.filterMode = FilterMode.Point;
 			return desc;
-		}
-
-		/// <summary>
-		/// Textures of one camera's downsampled light buffer.
-		/// </summary>
-		public readonly struct Targets
-		{
-			/// <summary>
-			/// Cleared to black; the lights add into it.
-			/// </summary>
-			public readonly TextureHandle Light;
-
-			/// <summary>
-			/// Low-resolution depth buffer, for the outside pass's depth test.
-			/// </summary>
-			public readonly TextureHandle Depth;
-
-			/// <summary>
-			/// The same depth as linear eye depth in an R32F texture, read by the light shader and the depth-aware
-			/// composite (<c>_FulumaLowResDepth</c>).
-			/// </summary>
-			public readonly TextureHandle RawDepth;
-
-			/// <summary>
-			/// Size of the low-resolution textures in pixels.
-			/// </summary>
-			public readonly Vector2Int Size;
-
-			public Targets(TextureHandle light, TextureHandle depth, TextureHandle rawDepth, Vector2Int size)
-			{
-				Light = light;
-				Depth = depth;
-				RawDepth = rawDepth;
-				Size = size;
-			}
 		}
 
 		private class BlitPassData

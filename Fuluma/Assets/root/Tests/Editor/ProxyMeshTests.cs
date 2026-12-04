@@ -63,6 +63,35 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			}
 		}
 
+		private static SpotLightProxyArrayDescriptor Descriptor(params SpotLightProxyDescriptor[] lods)
+		{
+			var descriptor = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();
+			descriptor.SetLods(lods);
+			return descriptor;
+		}
+
+		/// <summary>
+		/// <see cref="SpotLightProxyMeshBuilder.CreateLods(SpotLightProxyArrayDescriptor, int)"/> must reject
+		/// <paramref name="lods"/> with an <see cref="System.ArgumentException"/> (or a type derived from it): the only
+		/// kind the render pass catches to fall back to the built-in LODs.
+		/// </summary>
+		private static void AssertRejects(string what, params SpotLightProxyDescriptor[] lods)
+		{
+			var descriptor = Descriptor(lods);
+			try
+			{
+				Assert.Catch<System.ArgumentException>(() =>
+				{
+					var built = SpotLightProxyMeshBuilder.CreateLods(descriptor);
+					Object.DestroyImmediate(built.Mesh);
+				}, what);
+			}
+			finally
+			{
+				Object.DestroyImmediate(descriptor);
+			}
+		}
+
 		/// <summary>
 		/// Each default LOD's mesh and fitted shape, built once for the fixture: the enclosure test checks 35 LOD and angle
 		/// pairs, and rebuilding the LOD (its shape fit probes 180 cone angles) for every pair was most of its time.
@@ -86,29 +115,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 			_builtLods.Clear();
 			NativeLeakDetection.Mode = _previousLeakMode;
-		}
-
-		/// <summary>
-		/// LOD <paramref name="lod"/> of the default set (<see cref="CreateDescriptorData"/>), built on first use and kept
-		/// until the fixture ends. Callers must not change or destroy the mesh.
-		/// </summary>
-		private (Mesh mesh, SpotLightProxyShape shape) BuiltLod(int lod)
-		{
-			if (_builtLods.TryGetValue(lod, out var built))
-				return built;
-
-			var data = CreateDescriptorData();
-			try
-			{
-				var mesh = SpotLightProxyMeshBuilder.Create(data, lod, out var shape);
-				built = (mesh, shape);
-				_builtLods.Add(lod, built);
-				return built;
-			}
-			finally
-			{
-				data.Dispose();
-			}
 		}
 
 		[Test]
@@ -225,35 +231,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		}
 
 		// ---------- CreateLods: what it accepts, corrects and rejects ----------
-
-		private static SpotLightProxyArrayDescriptor Descriptor(params SpotLightProxyDescriptor[] lods)
-		{
-			var descriptor = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();
-			descriptor.SetLods(lods);
-			return descriptor;
-		}
-
-		/// <summary>
-		/// <see cref="SpotLightProxyMeshBuilder.CreateLods(SpotLightProxyArrayDescriptor, int)"/> must reject
-		/// <paramref name="lods"/> with an <see cref="System.ArgumentException"/> (or a type derived from it): the only
-		/// kind the render pass catches to fall back to the built-in LODs.
-		/// </summary>
-		private static void AssertRejects(string what, params SpotLightProxyDescriptor[] lods)
-		{
-			var descriptor = Descriptor(lods);
-			try
-			{
-				Assert.Catch<System.ArgumentException>(() =>
-				{
-					var built = SpotLightProxyMeshBuilder.CreateLods(descriptor);
-					Object.DestroyImmediate(built.Mesh);
-				}, what);
-			}
-			finally
-			{
-				Object.DestroyImmediate(descriptor);
-			}
-		}
 
 		/// <summary>
 		/// Culling picks a LOD by counting the switch sizes a light falls below, which only works when they don't
@@ -382,6 +359,29 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				var outside = Vector3.Dot(normal, point - onPlane);
 				if (outside > 1e-4f * range)
 					Assert.LessOrEqual(outside, 1e-4f * range, $"True volume point {point} lies outside the proxy.");
+			}
+		}
+
+		/// <summary>
+		/// LOD <paramref name="lod"/> of the default set (<see cref="CreateDescriptorData"/>), built on first use and kept
+		/// until the fixture ends. Callers must not change or destroy the mesh.
+		/// </summary>
+		private (Mesh mesh, SpotLightProxyShape shape) BuiltLod(int lod)
+		{
+			if (_builtLods.TryGetValue(lod, out var built))
+				return built;
+
+			var data = CreateDescriptorData();
+			try
+			{
+				var mesh = SpotLightProxyMeshBuilder.Create(data, lod, out var shape);
+				built = (mesh, shape);
+				_builtLods.Add(lod, built);
+				return built;
+			}
+			finally
+			{
+				data.Dispose();
 			}
 		}
 	}

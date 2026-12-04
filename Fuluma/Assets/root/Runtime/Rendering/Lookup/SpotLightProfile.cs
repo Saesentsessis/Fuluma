@@ -14,17 +14,17 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 	[CreateAssetMenu(fileName = "New Spot Light Profile", menuName = "Saesentsessis/Fuluma/Spot Light Profile")]
 	public class SpotLightProfile : LightProfile
 	{
+		/// <summary>
+		/// <c>(1 - x)^2</c> as a curve: the default penumbra, full at the inner cone and 0 at the outer one (a cubic Hermite
+		/// with tangents -2 and 0 is exactly the square).
+		/// </summary>
+		public static AnimationCurve DefaultAngularProfile() => new(new Keyframe(0f, 1f, -2f, -2f), new Keyframe(1f, 0f, 0f, 0f));
+
 		[Tooltip("The penumbra's brightness from the inner cone (0) to the outer cone (1), clamped to 0-1: the inner cone is always full brightness, so the curve should start at 1. The default is (1 - x) squared, the shape spot lights draw without a profile.")]
 		[SerializeField] private AnimationCurve angularProfile = DefaultAngularProfile();
 
 		[System.NonSerialized] private int _seenAngularHash;
 		[System.NonSerialized] private bool _seenAngular;
-
-		/// <summary>
-		/// Changes whenever the angular profile does (its row of the angular texture is rewritten, <c>SpotLightProfileFit</c>);
-		/// edits to the light profile's own fields change its other versions instead.
-		/// </summary>
-		internal int AngularVersion { get; private set; }
 
 		/// <summary>
 		/// The penumbra's brightness over x, 0 at the inner cone to 1 at the outer cone (values are clamped to 0-1). The curve
@@ -41,10 +41,10 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		}
 
 		/// <summary>
-		/// <c>(1 - x)^2</c> as a curve: the default penumbra, full at the inner cone and 0 at the outer one (a cubic Hermite
-		/// with tangents -2 and 0 is exactly the square).
+		/// Changes whenever the angular profile does (its row of the angular texture is rewritten, <c>SpotLightProfileFit</c>);
+		/// edits to the light profile's own fields change its other versions instead.
 		/// </summary>
-		public static AnimationCurve DefaultAngularProfile() => new(new Keyframe(0f, 1f, -2f, -2f), new Keyframe(1f, 0f, 0f, 0f));
+		internal int AngularVersion { get; private set; }
 
 		protected override void OnValidate()
 		{

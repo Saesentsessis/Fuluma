@@ -125,6 +125,26 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 		private LightStore DesiredStore => overrideStore != null ? overrideStore : LightStore.Default;
 
 		/// <summary>
+		/// Registers the light (and its clip boxes) in the store. Overrides must call the base method.
+		/// </summary>
+		protected virtual void OnEnable()
+		{
+			FulumaLifecycle.AddClient(this);
+			SubscribeToClipBoxes();
+			RefreshRegistration();
+		}
+
+		/// <summary>
+		/// Removes the light from its store. Overrides must call the base method.
+		/// </summary>
+		protected virtual void OnDisable()
+		{
+			FulumaLifecycle.RemoveClient(this);
+			UnsubscribeFromClipBoxes();
+			Unregister();
+		}
+
+		/// <summary>
 		/// Copies the current position and rotation into the store. Only needed for static lights; dynamic ones follow
 		/// their Transform automatically.
 		/// </summary>
@@ -143,13 +163,15 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 				UpdateData(_registeredStore, _handle);
 		}
 
-		void ILightStoreClient.RestoreRegistration() => RefreshRegistration();
+		/// <summary>
+		/// A box this light uses was added to, removed from or re-added to a store.
+		/// </summary>
+		internal void OnClipBoxRegistrationChanged() => ApplyClipBoxes();
 
-		int ILightStoreClient.LifecycleSlot
-		{
-			get => _lifecycleSlot;
-			set => _lifecycleSlot = value;
-		}
+		/// <summary>
+		/// A box's user list moved this light's entry for <paramref name="slot"/> to <paramref name="index"/>.
+		/// </summary>
+		internal void MoveClipBoxSubscription(int slot, int index) => SubscriptionAt(slot).Index = index;
 
 		/// <summary>
 		/// The store and handle of the current registration, if the light is in a store.
@@ -205,51 +227,6 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 		/// <param name="store">Store the light is registered in.</param>
 		/// <param name="handle">Handle of the light (always a static one).</param>
 		protected abstract void UpdateTransform(LightStore store, in LightHandle handle);
-
-		/// <summary>
-		/// Registers the light (and its clip boxes) in the store. Overrides must call the base method.
-		/// </summary>
-		protected virtual void OnEnable()
-		{
-			FulumaLifecycle.AddClient(this);
-			SubscribeToClipBoxes();
-			RefreshRegistration();
-		}
-
-		/// <summary>
-		/// Removes the light from its store. Overrides must call the base method.
-		/// </summary>
-		protected virtual void OnDisable()
-		{
-			FulumaLifecycle.RemoveClient(this);
-			UnsubscribeFromClipBoxes();
-			Unregister();
-		}
-
-#if UNITY_EDITOR
-		/// <summary>
-		/// Editor only: pushes Inspector changes (store, mode, data, placement, clip boxes) to the store. Overrides must
-		/// call the base method.
-		/// </summary>
-		protected virtual void OnValidate()
-		{
-			if (isActiveAndEnabled == false || _registeredStore == null)
-				return;
-
-			SubscribeToClipBoxes();
-
-			if (RefreshRegistration())
-				return;
-
-			// Same store and mode: only the data (or, for static lights, the placement, or the boxes) may have changed.
-			UpdateData(_registeredStore, _handle);
-
-			if (_handle.Mode == LightTransformMode.Static)
-				UpdateTransform(_registeredStore, _handle);
-
-			ApplyClipBoxes();
-		}
-#endif
 
 		private bool IsRegistered()
 		{
@@ -335,16 +312,6 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 			   ReferenceEquals(_subscription2.Box, null) == false || ReferenceEquals(_subscription3.Box, null) == false;
 
 		/// <summary>
-		/// A box this light uses was added to, removed from or re-added to a store.
-		/// </summary>
-		internal void OnClipBoxRegistrationChanged() => ApplyClipBoxes();
-
-		/// <summary>
-		/// A box's user list moved this light's entry for <paramref name="slot"/> to <paramref name="index"/>.
-		/// </summary>
-		internal void MoveClipBoxSubscription(int slot, int index) => SubscriptionAt(slot).Index = index;
-
-		/// <summary>
 		/// Becomes a user of every box in the slots (once per box), after leaving the previous ones: O(1) per box.
 		/// </summary>
 		private void SubscribeToClipBoxes()
@@ -413,15 +380,6 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 			}
 		}
 
-		/// <summary>
-		/// A light's membership in one box's user list.
-		/// </summary>
-		private struct ClipBoxSubscription
-		{
-			public FakeLightClipBox Box;
-			public int Index;
-		}
-
 		private void Unregister()
 		{
 			var store = _registeredStore;
@@ -433,6 +391,48 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 			// A released store already dropped the light; Remove just returns false then.
 			if (store != null && handle.IsNull == false)
 				store.Remove(handle);
+		}
+
+		void ILightStoreClient.RestoreRegistration() => RefreshRegistration();
+
+		int ILightStoreClient.LifecycleSlot
+		{
+			get => _lifecycleSlot;
+			set => _lifecycleSlot = value;
+		}
+
+#if UNITY_EDITOR
+		/// <summary>
+		/// Editor only: pushes Inspector changes (store, mode, data, placement, clip boxes) to the store. Overrides must
+		/// call the base method.
+		/// </summary>
+		protected virtual void OnValidate()
+		{
+			if (isActiveAndEnabled == false || _registeredStore == null)
+				return;
+
+			SubscribeToClipBoxes();
+
+			if (RefreshRegistration())
+				return;
+
+			// Same store and mode: only the data (or, for static lights, the placement, or the boxes) may have changed.
+			UpdateData(_registeredStore, _handle);
+
+			if (_handle.Mode == LightTransformMode.Static)
+				UpdateTransform(_registeredStore, _handle);
+
+			ApplyClipBoxes();
+		}
+#endif
+
+		/// <summary>
+		/// A light's membership in one box's user list.
+		/// </summary>
+		private struct ClipBoxSubscription
+		{
+			public FakeLightClipBox Box;
+			public int Index;
 		}
 	}
 }

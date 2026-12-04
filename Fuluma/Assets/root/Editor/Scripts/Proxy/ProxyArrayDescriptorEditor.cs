@@ -34,11 +34,6 @@ namespace Saesentsessis.Fuluma.Editor.Proxy
 		private SerializedProperty _lods;
 
 		/// <summary>
-		/// Most LODs the asset's culling uses: the bar never offers to insert beyond it.
-		/// </summary>
-		protected abstract int MaxLodCount { get; }
-
-		/// <summary>
 		/// Each LOD's <c>screenSize</c> property, looked up once per array change (lookups allocate).
 		/// </summary>
 		private SerializedProperty[] _screenSizeProperties = Array.Empty<SerializedProperty>();
@@ -46,6 +41,15 @@ namespace Saesentsessis.Fuluma.Editor.Proxy
 		private float[] _screenSizes = Array.Empty<float>();
 		private int _cachedCount = -1;
 		private int _selected;
+
+		/// <summary>
+		/// Most LODs the asset's culling uses: the bar never offers to insert beyond it.
+		/// </summary>
+		protected abstract int MaxLodCount { get; }
+
+		private void OnEnable() => _lods = serializedObject.FindProperty(LodsPath);
+
+		private void OnDisable() => ScreenSizePreview.Hide();
 
 		/// <inheritdoc/>
 		public override void OnInspectorGUI()
@@ -73,9 +77,39 @@ namespace Saesentsessis.Fuluma.Editor.Proxy
 			UpdatePreview(sizes);
 		}
 
-		private void OnEnable() => _lods = serializedObject.FindProperty(LodsPath);
+		/// <summary>
+		/// Insert copies the LOD it goes before (its mesh settings included) and takes the upper half of its range on the bar's scale;
+		/// Delete removes the LOD, keeping at least one.
+		/// </summary>
+		internal void ApplyCommand(LodBarCommand command, int index, ReadOnlySpan<float> sizes)
+		{
+			var count = sizes.Length;
+			if (index < 0 || index >= count)
+				return;
 
-		private void OnDisable() => ScreenSizePreview.Hide();
+			switch (command)
+			{
+				case LodBarCommand.InsertBefore when count < MaxLodCount:
+				{
+					var top = FulumaGui.LodRangeTop(sizes, index);
+					var bottom = FulumaGui.LodRangeBottom(sizes, index);
+					var middle = FulumaGui.BarToScreenSize(0.5f * (FulumaGui.ScreenSizeToBar(top) + FulumaGui.ScreenSizeToBar(bottom)));
+
+					// Duplicates element `index` at `index`; the copy becomes the new, finer LOD.
+					_lods.InsertArrayElementAtIndex(index);
+					CacheScreenSizeProperties(_lods.arraySize);
+					_screenSizeProperties[index].floatValue = middle;
+					_selected = index;
+					break;
+				}
+
+				case LodBarCommand.Delete when count > 1:
+					_lods.DeleteArrayElementAtIndex(index);
+					CacheScreenSizeProperties(_lods.arraySize);
+					_selected = math.min(_selected, count - 2);
+					break;
+			}
+		}
 
 		/// <summary>
 		/// Reads every LOD's screen size into <see cref="_screenSizes"/>, refreshing the property cache when the array
@@ -115,40 +149,6 @@ namespace Saesentsessis.Fuluma.Editor.Proxy
 				var property = _screenSizeProperties[i];
 				if (property.floatValue != sizes[i])
 					property.floatValue = sizes[i];
-			}
-		}
-
-		/// <summary>
-		/// Insert copies the LOD it goes before (its mesh settings included) and takes the upper half of its range on the bar's scale;
-		/// Delete removes the LOD, keeping at least one.
-		/// </summary>
-		internal void ApplyCommand(LodBarCommand command, int index, ReadOnlySpan<float> sizes)
-		{
-			var count = sizes.Length;
-			if (index < 0 || index >= count)
-				return;
-
-			switch (command)
-			{
-				case LodBarCommand.InsertBefore when count < MaxLodCount:
-				{
-					var top = FulumaGui.LodRangeTop(sizes, index);
-					var bottom = FulumaGui.LodRangeBottom(sizes, index);
-					var middle = FulumaGui.BarToScreenSize(0.5f * (FulumaGui.ScreenSizeToBar(top) + FulumaGui.ScreenSizeToBar(bottom)));
-
-					// Duplicates element `index` at `index`; the copy becomes the new, finer LOD.
-					_lods.InsertArrayElementAtIndex(index);
-					CacheScreenSizeProperties(_lods.arraySize);
-					_screenSizeProperties[index].floatValue = middle;
-					_selected = index;
-					break;
-				}
-
-				case LodBarCommand.Delete when count > 1:
-					_lods.DeleteArrayElementAtIndex(index);
-					CacheScreenSizeProperties(_lods.arraySize);
-					_selected = math.min(_selected, count - 2);
-					break;
 			}
 		}
 

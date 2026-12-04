@@ -21,12 +21,6 @@ namespace Saesentsessis.Fuluma.Core
 		/// </summary>
 		public static LightHandle Null => default;
 
-		/// <summary>Whether both handles refer to the same slot, epoch, type and mode.</summary>
-		public static bool operator ==(LightHandle left, LightHandle right) => left.Equals(right);
-
-		/// <summary>Whether the handles differ in slot, epoch, type or mode.</summary>
-		public static bool operator !=(LightHandle left, LightHandle right) => !left.Equals(right);
-
 		/// <summary>
 		/// Slot inside the pool selected by <see cref="Type"/> and <see cref="Mode"/>.
 		/// </summary>
@@ -81,5 +75,11 @@ namespace Saesentsessis.Fuluma.Core
 		{
 			return HashCode.Combine(Slot, Epoch, (byte)Type, (byte)Mode);
 		}
+
+		/// <summary>Whether both handles refer to the same slot, epoch, type and mode.</summary>
+		public static bool operator ==(LightHandle left, LightHandle right) => left.Equals(right);
+
+		/// <summary>Whether the handles differ in slot, epoch, type or mode.</summary>
+		public static bool operator !=(LightHandle left, LightHandle right) => !left.Equals(right);
 	}
 }

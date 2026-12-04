@@ -30,21 +30,14 @@ namespace Saesentsessis.Fuluma.Editor.Lookup
 		/// </summary>
 		public const int Rows = 16;
 
-		public static readonly int Columns = PointLightChordTable.ColumnsFor(Rows);
-
 		/// <summary>
 		/// Cached previews before the cache is emptied (old versions of edited profiles pile up otherwise).
 		/// </summary>
 		private const int MaxCached = 64;
 
-		private static readonly Dictionary<PointLightChordSlice, Texture2D> Cache = new();
+		public static readonly int Columns = PointLightChordTable.ColumnsFor(Rows);
 
-		[InitializeOnLoadMethod]
-		private static void Register()
-		{
-			AssemblyReloadEvents.beforeAssemblyReload -= Clear;
-			AssemblyReloadEvents.beforeAssemblyReload += Clear;
-		}
+		private static readonly Dictionary<PointLightChordSlice, Texture2D> Cache = new();
 
 		/// <summary>
 		/// The preview of <paramref name="slice"/>: a Raw Table profile's texture, else a cached CPU bake.
@@ -77,6 +70,13 @@ namespace Saesentsessis.Fuluma.Editor.Lookup
 			}
 
 			Cache.Clear();
+		}
+
+		[InitializeOnLoadMethod]
+		private static void Register()
+		{
+			AssemblyReloadEvents.beforeAssemblyReload -= Clear;
+			AssemblyReloadEvents.beforeAssemblyReload += Clear;
 		}
 
 		private static Texture2D Bake(in PointLightChordSlice slice)

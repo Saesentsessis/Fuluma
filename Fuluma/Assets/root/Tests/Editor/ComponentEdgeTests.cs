@@ -22,6 +22,20 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 	{
 		private const float Tolerance = 1e-4f;
 
+		// ---------- Helpers ----------
+
+		private static ClipBoxReference Reference(FakeLightClipBox box, ClipBoxRole role)
+		{
+			Assert.IsTrue(box.TryGetRegistration(out _, out var handle), $"'{box.name}' should be registered.");
+			return new ClipBoxReference(handle, role);
+		}
+
+		private static LightHandle HandleOf(FakeLightComponent light)
+		{
+			Assert.IsTrue(light.TryGetRegistration(out _, out var handle), $"'{light.name}' should be registered.");
+			return handle;
+		}
+
 		private readonly List<Object> _created = new();
 		private LightStore _store;
 		private LightStore _otherStore;
@@ -226,17 +240,17 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 				var warm = Tinted(2000f);
 				Assert.Greater(warm.r, warm.b + 50, "2000 K is a warm color: the expectation itself should be tinted.");
-				Assert.AreEqual(ColorUtils.ToPackedRGBA(warm), Stored(), "Project and Light use color temperature: tinted.");
+				Assert.AreEqual(ColorUtils.ToPackedRgba(warm), Stored(), "Project and Light use color temperature: tinted.");
 
 				// A change of temperature is a change of color for the poll.
 				unityLight.colorTemperature = 10000f;
 				LinkedFakeLightSystem.PollAll();
 				var cold = Tinted(10000f);
 				Assert.Greater(cold.b, cold.r, "10000 K is a cold color.");
-				Assert.AreEqual(ColorUtils.ToPackedRGBA(cold), Stored(), "The new temperature after a poll.");
+				Assert.AreEqual(ColorUtils.ToPackedRgba(cold), Stored(), "The new temperature after a poll.");
 
 				// The Light doesn't use it: the plain filter color.
-				var white = ColorUtils.ToPackedRGBA(new Color32(255, 255, 255, 255));
+				var white = ColorUtils.ToPackedRgba(new Color32(255, 255, 255, 255));
 				unityLight.useColorTemperature = false;
 				LinkedFakeLightSystem.PollAll();
 				Assert.AreEqual(white, Stored(), "The Light doesn't use color temperature.");
@@ -244,7 +258,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				// The project doesn't use it.
 				unityLight.useColorTemperature = true;
 				LinkedFakeLightSystem.PollAll();
-				Assert.AreEqual(ColorUtils.ToPackedRGBA(cold), Stored());
+				Assert.AreEqual(ColorUtils.ToPackedRgba(cold), Stored());
 				GraphicsSettings.lightsUseColorTemperature = false;
 				LinkedFakeLightSystem.PollAll();
 				Assert.AreEqual(white, Stored(), "The project doesn't use color temperature.");
@@ -585,20 +599,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				new ClipBoxSlots(new ClipBoxSlot(a, ClipBoxRole.Keep), new ClipBoxSlot(b, ClipBoxRole.Keep), new ClipBoxSlot(a, ClipBoxRole.Keep))));
 			AssertBoxes(point, Reference(a, ClipBoxRole.Keep), Reference(b, ClipBoxRole.Keep));
 			LogAssert.NoUnexpectedReceived();
-		}
-
-		// ---------- Helpers ----------
-
-		private static ClipBoxReference Reference(FakeLightClipBox box, ClipBoxRole role)
-		{
-			Assert.IsTrue(box.TryGetRegistration(out _, out var handle), $"'{box.name}' should be registered.");
-			return new ClipBoxReference(handle, role);
-		}
-
-		private static LightHandle HandleOf(FakeLightComponent light)
-		{
-			Assert.IsTrue(light.TryGetRegistration(out _, out var handle), $"'{light.name}' should be registered.");
-			return handle;
 		}
 
 		private void AssertBoxes(FakeLightComponent light, params ClipBoxReference[] expected)

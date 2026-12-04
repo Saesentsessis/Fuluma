@@ -18,6 +18,11 @@ namespace Saesentsessis.Fuluma.Data
 		public const float MinClipBoxHalfExtent = 1.0e-5f;
 
 		/// <summary>
+		/// The largest finite half, 65504: brighter intensities are clamped to it.
+		/// </summary>
+		public const float MaxIntensity = 65504f;
+
+		/// <summary>
 		/// Packs a position and the rotation's +z axis as polar angles (see
 		/// <see cref="PackedTransformData.PackedDirection"/>). Roll is dropped.
 		/// </summary>
@@ -68,11 +73,6 @@ namespace Saesentsessis.Fuluma.Data
 		}
 
 		/// <summary>
-		/// The largest finite half, 65504: brighter intensities are clamped to it.
-		/// </summary>
-		public const float MaxIntensity = 65504f;
-
-		/// <summary>
 		/// An intensity as the GPU stores it: a half, clamped to [0, <see cref="MaxIntensity"/>]. Above that a half is
 		/// infinite, and the shader's 0 × ∞ turns every black color channel into NaN; a NaN intensity packs as 0 (dark).
 		/// </summary>
@@ -101,7 +101,7 @@ namespace Saesentsessis.Fuluma.Data
 
 			return new PackedSpotLightData
 			{
-				PackedColor = Utils.ColorUtils.ToPackedRGBA(data.Color),
+				PackedColor = Utils.ColorUtils.ToPackedRgba(data.Color),
 				Range = data.Range,
 				OneMinusCosOuter = outer,
 				Profile = data.Profile,
@@ -119,7 +119,7 @@ namespace Saesentsessis.Fuluma.Data
 		{
 			return new PackedPointLightData
 			{
-				PackedColor = Utils.ColorUtils.ToPackedRGBA(data.Color),
+				PackedColor = Utils.ColorUtils.ToPackedRgba(data.Color),
 				Intensity = PackIntensity(data.Intensity),
 				Profile = data.Profile
 			};

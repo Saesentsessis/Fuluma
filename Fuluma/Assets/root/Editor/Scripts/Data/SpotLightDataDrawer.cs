@@ -44,6 +44,23 @@ namespace Saesentsessis.Fuluma.Editor.Data
 
 		private static readonly GUIContent MixedAlphaNote = new("Alpha multiplies the intensity (0 = off, 1 = full).");
 
+		internal static void ApplyAngles(SerializedProperty inner, SerializedProperty outer, float innerValue, float outerValue,
+			bool innerChanged, bool outerChanged)
+		{
+			if (outerChanged)
+			{
+				outer.floatValue = outerValue;
+
+				// A smaller outer angle pulls the inner angle along (on every selected light it would exceed).
+				if (innerChanged == false && inner.hasMultipleDifferentValues == false && inner.floatValue > outerValue)
+					innerChanged = true;
+				innerValue = math.min(innerValue, outerValue);
+			}
+
+			if (innerChanged)
+				inner.floatValue = innerValue;
+		}
+
 		/// <summary>
 		/// Inner and outer angle as one min/max slider between two number fields. The inner angle never exceeds the outer
 		/// one: raising it past the outer angle stops at the outer angle, lowering the outer angle below it pulls it along.
@@ -99,32 +116,11 @@ namespace Saesentsessis.Fuluma.Editor.Data
 			EditorGUI.EndProperty();
 		}
 
-		internal static void ApplyAngles(SerializedProperty inner, SerializedProperty outer, float innerValue, float outerValue,
-			bool innerChanged, bool outerChanged)
-		{
-			if (outerChanged)
-			{
-				outer.floatValue = outerValue;
-
-				// A smaller outer angle pulls the inner angle along (on every selected light it would exceed).
-				if (innerChanged == false && inner.hasMultipleDifferentValues == false && inner.floatValue > outerValue)
-					innerChanged = true;
-				innerValue = math.min(innerValue, outerValue);
-			}
-
-			if (innerChanged)
-				inner.floatValue = innerValue;
-		}
-
 		private readonly GUIContent _alphaNote = new();
-		private byte _noteAlpha;
-		private float _noteIntensity = float.NaN;
 		private readonly LightProfileField _profile = new("Spot Light Profiles", feature => feature.SpotLightProfiles);
 
-		public override float GetPropertyHeight(SerializedProperty property, GUIContent label)
-		{
-			return RowCount * EditorGUIUtility.singleLineHeight + (RowCount - 1) * EditorGUIUtility.standardVerticalSpacing;
-		}
+		private byte _noteAlpha;
+		private float _noteIntensity = float.NaN;
 
 		public override void OnGUI(Rect position, SerializedProperty property, GUIContent label)
 		{
@@ -158,6 +154,11 @@ namespace Saesentsessis.Fuluma.Editor.Data
 				row.y += step;
 				_profile.Draw(row, step, property, property.FindPropertyRelative(nameof(SpotLightData.Profile)));
 			}
+		}
+
+		public override float GetPropertyHeight(SerializedProperty property, GUIContent label)
+		{
+			return RowCount * EditorGUIUtility.singleLineHeight + (RowCount - 1) * EditorGUIUtility.standardVerticalSpacing;
 		}
 
 		/// <summary>

@@ -31,8 +31,8 @@ namespace Saesentsessis.Fuluma.Editor.Components
 		private static readonly HashSet<Transform> ChangedTransforms = new();
 		private static readonly List<FakeLightComponent> Lights = new();
 		private static readonly List<FakeLightClipBox> Boxes = new();
-		private static bool s_flushScheduled;
-		private static bool s_applyEverything;
+		private static bool _flushScheduled;
+		private static bool _applyEverything;
 
 		static StaticPlacementFollower()
 		{
@@ -46,18 +46,18 @@ namespace Saesentsessis.Fuluma.Editor.Components
 		/// </summary>
 		internal static void Flush()
 		{
-			s_flushScheduled = false;
+			_flushScheduled = false;
 
 			if (EditorApplication.isPlayingOrWillChangePlaymode)
 			{
 				ChangedTransforms.Clear();
-				s_applyEverything = false;
+				_applyEverything = false;
 				return;
 			}
 
-			if (s_applyEverything)
+			if (_applyEverything)
 			{
-				s_applyEverything = false;
+				_applyEverything = false;
 				ChangedTransforms.Clear();
 
 				foreach (var light in Object.FindObjectsByType<FakeLightComponent>(FindObjectsSortMode.None))
@@ -115,16 +115,16 @@ namespace Saesentsessis.Fuluma.Editor.Components
 			if (EditorApplication.isPlayingOrWillChangePlaymode)
 				return;
 
-			s_applyEverything = true;
+			_applyEverything = true;
 			ScheduleFlush();
 		}
 
 		private static void ScheduleFlush()
 		{
-			if (s_flushScheduled)
+			if (_flushScheduled)
 				return;
 
-			s_flushScheduled = true;
+			_flushScheduled = true;
 			EditorApplication.delayCall += Flush;
 		}
 	}

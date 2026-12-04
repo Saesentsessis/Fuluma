@@ -31,14 +31,10 @@ namespace Saesentsessis.Fuluma.Editor.Data
 		private static readonly GUIContent MixedAlphaNote = new("Alpha multiplies the intensity (0 = off, 1 = full).");
 
 		private readonly GUIContent _alphaNote = new();
-		private byte _noteAlpha;
-		private float _noteIntensity = float.NaN;
 		private readonly LightProfileField _profile = new("Point Light Profiles", feature => feature.PointLightProfiles);
 
-		public override float GetPropertyHeight(SerializedProperty property, GUIContent label)
-		{
-			return RowCount * EditorGUIUtility.singleLineHeight + (RowCount - 1) * EditorGUIUtility.standardVerticalSpacing;
-		}
+		private byte _noteAlpha;
+		private float _noteIntensity = float.NaN;
 
 		public override void OnGUI(Rect position, SerializedProperty property, GUIContent label)
 		{
@@ -67,6 +63,11 @@ namespace Saesentsessis.Fuluma.Editor.Data
 				row.y += step;
 				_profile.Draw(row, step, property, property.FindPropertyRelative(nameof(PointLightData.Profile)));
 			}
+		}
+
+		public override float GetPropertyHeight(SerializedProperty property, GUIContent label)
+		{
+			return RowCount * EditorGUIUtility.singleLineHeight + (RowCount - 1) * EditorGUIUtility.standardVerticalSpacing;
 		}
 
 		/// <summary>

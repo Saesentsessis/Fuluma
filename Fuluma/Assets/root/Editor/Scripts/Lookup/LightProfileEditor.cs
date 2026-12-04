@@ -30,10 +30,6 @@ namespace Saesentsessis.Fuluma.Editor.Lookup
 		private const string UnreadableTableMessage =
 			"The texture isn't readable: CPU baking (Point Light Lookup Baking) uses the light model with the anisotropy below instead. Enable Read/Write in its import settings, or bake on the GPU.";
 
-		private static readonly string SmallTableMessage =
-			$"Smaller than the smallest table Fuluma bakes ({PointLightChordTable.MinRows} x {PointLightChordTable.ColumnsFor(PointLightChordTable.MinRows)}): "
-			+ "it is stretched to the feature's table size, and the glow between its few samples is only interpolated.";
-
 		private const string LowPrecisionMessage =
 			"8 bits per channel or block-compressed: the glow is a difference of two table values, so most of it is lost. Use R32F (or a 16-bit float format).";
 
@@ -46,7 +42,39 @@ namespace Saesentsessis.Fuluma.Editor.Lookup
 		private const string SrgbMessage =
 			"sRGB texture: its values are converted from sRGB when read, which distorts the table. Turn sRGB (Color Texture) off in its import settings.";
 
+		private static readonly string SmallTableMessage =
+			$"Smaller than the smallest table Fuluma bakes ({PointLightChordTable.MinRows} x {PointLightChordTable.ColumnsFor(PointLightChordTable.MinRows)}): "
+			+ "it is stretched to the feature's table size, and the glow between its few samples is only interpolated.";
+
 		private static readonly GUIContent AngularHeader = new("Spot Lights");
+
+		/// <summary>
+		/// What about the texture itself makes the glow wrong: too few texels, too few bits, a 0..1 range, an sRGB decode.
+		/// </summary>
+		private static void DrawFormatWarnings(Texture2D texture)
+		{
+			if (texture.height < PointLightChordTable.MinRows || texture.width < PointLightChordTable.ColumnsFor(PointLightChordTable.MinRows))
+				EditorGUILayout.HelpBox(SmallTableMessage, MessageType.Warning);
+
+			var format = texture.graphicsFormat;
+			if (GraphicsFormatUtility.IsCompressedFormat(format) || BytesPerComponent(format) < 2)
+				EditorGUILayout.HelpBox(LowPrecisionMessage, MessageType.Warning);
+
+			if (GraphicsFormatUtility.IsUNormFormat(format) || GraphicsFormatUtility.IsSNormFormat(format))
+				EditorGUILayout.HelpBox(NormalizedMessage, MessageType.Warning);
+
+			if (GraphicsFormatUtility.IsSRGBFormat(format))
+				EditorGUILayout.HelpBox(SrgbMessage, MessageType.Warning);
+		}
+
+		/// <summary>
+		/// Bytes per channel of an uncompressed format (packed formats like B10G11R11 count as under 2).
+		/// </summary>
+		private static float BytesPerComponent(GraphicsFormat format)
+		{
+			var components = GraphicsFormatUtility.GetComponentCount(format);
+			return components == 0 ? 0f : (float)GraphicsFormatUtility.GetBlockSize(format) / components;
+		}
 
 		private SerializedProperty _source;
 		private SerializedProperty _anisotropy;
@@ -179,34 +207,6 @@ namespace Saesentsessis.Fuluma.Editor.Lookup
 
 			EditorGUILayout.HelpBox(UnreadableTableMessage, MessageType.Warning);
 			EditorGUILayout.PropertyField(_anisotropy);
-		}
-
-		/// <summary>
-		/// What about the texture itself makes the glow wrong: too few texels, too few bits, a 0..1 range, an sRGB decode.
-		/// </summary>
-		private static void DrawFormatWarnings(Texture2D texture)
-		{
-			if (texture.height < PointLightChordTable.MinRows || texture.width < PointLightChordTable.ColumnsFor(PointLightChordTable.MinRows))
-				EditorGUILayout.HelpBox(SmallTableMessage, MessageType.Warning);
-
-			var format = texture.graphicsFormat;
-			if (GraphicsFormatUtility.IsCompressedFormat(format) || BytesPerComponent(format) < 2)
-				EditorGUILayout.HelpBox(LowPrecisionMessage, MessageType.Warning);
-
-			if (GraphicsFormatUtility.IsUNormFormat(format) || GraphicsFormatUtility.IsSNormFormat(format))
-				EditorGUILayout.HelpBox(NormalizedMessage, MessageType.Warning);
-
-			if (GraphicsFormatUtility.IsSRGBFormat(format))
-				EditorGUILayout.HelpBox(SrgbMessage, MessageType.Warning);
-		}
-
-		/// <summary>
-		/// Bytes per channel of an uncompressed format (packed formats like B10G11R11 count as under 2).
-		/// </summary>
-		private static float BytesPerComponent(GraphicsFormat format)
-		{
-			var components = GraphicsFormatUtility.GetComponentCount(format);
-			return components == 0 ? 0f : (float)GraphicsFormatUtility.GetBlockSize(format) / components;
 		}
 	}
 }

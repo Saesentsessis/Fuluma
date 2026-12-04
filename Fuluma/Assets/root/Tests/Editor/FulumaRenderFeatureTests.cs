@@ -32,29 +32,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		private const double MinimumChange = 1e-2;
 
 		/// <summary>
-		/// The settings <see cref="FulumaRenderFeature"/> applies to its existing passes instead of recreating them.
-		/// </summary>
-		public enum InPlaceSetting
-		{
-			LightIntensity,
-			UseClipBoxes,
-			ClipBoxPieceLimit,
-			UseNearPlaneFade,
-			NearPlaneFadeDistance,
-			UseWideConePrecision,
-			ScatteringPhase,
-			ScatteringAnisotropy,
-			DistanceFalloff,
-			LampGlare,
-			LightBufferScale,
-			LightBufferTiming,
-			MaxSpotLights,
-			MaxPointLights,
-			RenderPassEvent,
-			CameraLayers
-		}
-
-		/// <summary>
 		/// Whether the scene must look different after the change (so the comparison with a fresh feature isn't between
 		/// two pictures the setting never touched). The others may leave this scene's picture as it was.
 		/// </summary>
@@ -66,94 +43,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			InPlaceSetting.RenderPassEvent => false,
 			_ => true
 		};
-
-		/// <summary>
-		/// Some setters change the feature's passes in place instead of recreating them: they write the holder materials
-		/// and rely on a version counter to re-sync every material copy (per pool, clip class, quality and resolution),
-		/// on the culling camera picking up the new near-fade distance, and on the point pass switching its Fast LODs
-		/// between variants when the phase changes. The scene draws through all of those: spot and point lights, static
-		/// and dynamic, with clip boxes, an Accurate and a Fast LOD, small lights at full resolution and large ones through
-		/// the light buffer. It is rendered so every material copy exists, the setting is changed through its property,
-		/// and the next picture must be the one a feature created with that value draws (<c>Create()</c> rebuilds the
-		/// passes from the serialized settings).
-		/// <para>Guards a setting that changes in the Inspector or from code but not on screen until something else
-		/// recreates the pass: a stale material copy, culling distance or draw quality.</para>
-		/// </summary>
-		[Test]
-		public void Feature_InPlaceSetters_RenderLikeAFreshlyCreatedFeature([Values] InPlaceSetting setting,
-			[Values(false, true)] bool dynamicLights)
-		{
-			var spotDescriptor = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();
-			spotDescriptor.SetLods(new[]
-			{
-				new SpotLightProxyDescriptor(0.2f, LightQuality.Accurate, 16, 12, 9, 7, 4),
-				new SpotLightProxyDescriptor(0f, LightQuality.Fast, 10, 7, 4)
-			});
-			var pointDescriptor = ScriptableObject.CreateInstance<PointLightProxyArrayDescriptor>();
-			pointDescriptor.SetLods(new[]
-			{
-				PointLightProxyDescriptor.Octahedron(0.2f, 3),
-				PointLightProxyDescriptor.Octahedron(0f, 1, LightQuality.Fast)
-			});
-
-			var scene = new RenderScene(size: Size);
-			var feature = scene.Feature;
-			var previousMaxSpotLights = feature.MaxSpotLights;
-			var previousMaxPointLights = feature.MaxPointLights;
-			var previousEvent = feature.RenderPassEvent;
-			var previousLayers = feature.CameraLayers;
-
-			try
-			{
-				BuildScene(scene, spotDescriptor, pointDescriptor, dynamicLights);
-				Prepare(scene, setting);
-
-				// Twice: the light buffer's passes follow the camera's previous culling.
-				scene.RenderLightContribution();
-				var before = scene.RenderLightContribution();
-				Assert.Greater(PictureComparison.TotalGlow(before), 1.0, "The test scene should glow.");
-
-				var spotPass = feature.SpotLightRenderPass;
-				var pointPass = feature.PointLightRenderPass;
-				var lightBufferPass = feature.LightBufferPass;
-				Assert.IsNotNull(lightBufferPass, "The scene draws through the light buffer.");
-
-				Apply(feature, setting);
-				Assert.AreSame(spotPass, feature.SpotLightRenderPass, $"{setting} should keep the spot pass.");
-				Assert.AreSame(pointPass, feature.PointLightRenderPass, $"{setting} should keep the point pass.");
-				Assert.AreSame(lightBufferPass, feature.LightBufferPass, $"{setting} should keep the light buffer pass.");
-
-				scene.RenderLightContribution();
-				var inPlace = scene.RenderLightContribution();
-
-				feature.Create();
-				Assert.AreNotSame(spotPass, feature.SpotLightRenderPass, "Create() makes new passes.");
-
-				scene.RenderLightContribution();
-				var fresh = scene.RenderLightContribution();
-
-				var difference = PictureComparison.RelativeDifference(fresh, inPlace);
-				var change = PictureComparison.RelativeDifference(before, inPlace);
-				TestContext.WriteLine($"IN PLACE {setting} (dynamic {dynamicLights}): differs from a fresh feature by {difference:P4} of " +
-				                      $"the glow ({PictureComparison.TotalGlow(fresh):F1}); the change itself moved {change:P2}");
-
-				Assert.AreEqual(0, inPlace.BadPixelCount, "NaN, infinite or negative pixels after the in-place change.");
-				Assert.Less(difference, SamePictureTolerance,
-					$"After setting {setting} in place the picture differs from a freshly created feature's.");
-				if (ChangesThePicture(setting))
-					Assert.Greater(change, MinimumChange, $"Setting {setting} should change this scene's picture, or the comparison shows nothing.");
-			}
-			finally
-			{
-				feature.MaxSpotLights = previousMaxSpotLights;
-				feature.MaxPointLights = previousMaxPointLights;
-				feature.RenderPassEvent = previousEvent;
-				feature.CameraLayers = previousLayers;
-				scene.Dispose();
-				Object.DestroyImmediate(spotDescriptor);
-				Object.DestroyImmediate(pointDescriptor);
-			}
-		}
 
 		/// <summary>
 		/// Lights of both types near (large, Accurate LOD), far (small, Fast LOD) and around the camera (inside pass), some
@@ -254,6 +143,117 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				case InPlaceSetting.CameraLayers: feature.CameraLayers = 0; break;
 				default: throw new System.ArgumentOutOfRangeException(nameof(setting), setting, null);
 			}
+		}
+
+		/// <summary>
+		/// Some setters change the feature's passes in place instead of recreating them: they write the holder materials
+		/// and rely on a version counter to re-sync every material copy (per pool, clip class, quality and resolution),
+		/// on the culling camera picking up the new near-fade distance, and on the point pass switching its Fast LODs
+		/// between variants when the phase changes. The scene draws through all of those: spot and point lights, static
+		/// and dynamic, with clip boxes, an Accurate and a Fast LOD, small lights at full resolution and large ones through
+		/// the light buffer. It is rendered so every material copy exists, the setting is changed through its property,
+		/// and the next picture must be the one a feature created with that value draws (<c>Create()</c> rebuilds the
+		/// passes from the serialized settings).
+		/// <para>Guards a setting that changes in the Inspector or from code but not on screen until something else
+		/// recreates the pass: a stale material copy, culling distance or draw quality.</para>
+		/// </summary>
+		[Test]
+		public void Feature_InPlaceSetters_RenderLikeAFreshlyCreatedFeature([Values] InPlaceSetting setting,
+			[Values(false, true)] bool dynamicLights)
+		{
+			var spotDescriptor = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();
+			spotDescriptor.SetLods(new[]
+			{
+				new SpotLightProxyDescriptor(0.2f, LightQuality.Accurate, 16, 12, 9, 7, 4),
+				new SpotLightProxyDescriptor(0f, LightQuality.Fast, 10, 7, 4)
+			});
+			var pointDescriptor = ScriptableObject.CreateInstance<PointLightProxyArrayDescriptor>();
+			pointDescriptor.SetLods(new[]
+			{
+				PointLightProxyDescriptor.Octahedron(0.2f, 3),
+				PointLightProxyDescriptor.Octahedron(0f, 1, LightQuality.Fast)
+			});
+
+			var scene = new RenderScene(size: Size);
+			var feature = scene.Feature;
+			var previousMaxSpotLights = feature.MaxSpotLights;
+			var previousMaxPointLights = feature.MaxPointLights;
+			var previousEvent = feature.RenderPassEvent;
+			var previousLayers = feature.CameraLayers;
+
+			try
+			{
+				BuildScene(scene, spotDescriptor, pointDescriptor, dynamicLights);
+				Prepare(scene, setting);
+
+				// Twice: the light buffer's passes follow the camera's previous culling.
+				scene.RenderLightContribution();
+				var before = scene.RenderLightContribution();
+				Assert.Greater(PictureComparison.TotalGlow(before), 1.0, "The test scene should glow.");
+
+				var spotPass = feature.SpotLightRenderPass;
+				var pointPass = feature.PointLightRenderPass;
+				var lightBufferPass = feature.LightBufferPass;
+				Assert.IsNotNull(lightBufferPass, "The scene draws through the light buffer.");
+
+				Apply(feature, setting);
+				Assert.AreSame(spotPass, feature.SpotLightRenderPass, $"{setting} should keep the spot pass.");
+				Assert.AreSame(pointPass, feature.PointLightRenderPass, $"{setting} should keep the point pass.");
+				Assert.AreSame(lightBufferPass, feature.LightBufferPass, $"{setting} should keep the light buffer pass.");
+
+				scene.RenderLightContribution();
+				var inPlace = scene.RenderLightContribution();
+
+				feature.Create();
+				Assert.AreNotSame(spotPass, feature.SpotLightRenderPass, "Create() makes new passes.");
+
+				scene.RenderLightContribution();
+				var fresh = scene.RenderLightContribution();
+
+				var difference = PictureComparison.RelativeDifference(fresh, inPlace);
+				var change = PictureComparison.RelativeDifference(before, inPlace);
+				TestContext.WriteLine($"IN PLACE {setting} (dynamic {dynamicLights}): differs from a fresh feature by {difference:P4} of " +
+				                      $"the glow ({PictureComparison.TotalGlow(fresh):F1}); the change itself moved {change:P2}");
+
+				Assert.AreEqual(0, inPlace.BadPixelCount, "NaN, infinite or negative pixels after the in-place change.");
+				Assert.Less(difference, SamePictureTolerance,
+					$"After setting {setting} in place the picture differs from a freshly created feature's.");
+				if (ChangesThePicture(setting))
+					Assert.Greater(change, MinimumChange, $"Setting {setting} should change this scene's picture, or the comparison shows nothing.");
+			}
+			finally
+			{
+				feature.MaxSpotLights = previousMaxSpotLights;
+				feature.MaxPointLights = previousMaxPointLights;
+				feature.RenderPassEvent = previousEvent;
+				feature.CameraLayers = previousLayers;
+				scene.Dispose();
+				Object.DestroyImmediate(spotDescriptor);
+				Object.DestroyImmediate(pointDescriptor);
+			}
+		}
+
+		/// <summary>
+		/// The settings <see cref="FulumaRenderFeature"/> applies to its existing passes instead of recreating them.
+		/// </summary>
+		public enum InPlaceSetting
+		{
+			LightIntensity,
+			UseClipBoxes,
+			ClipBoxPieceLimit,
+			UseNearPlaneFade,
+			NearPlaneFadeDistance,
+			UseWideConePrecision,
+			ScatteringPhase,
+			ScatteringAnisotropy,
+			DistanceFalloff,
+			LampGlare,
+			LightBufferScale,
+			LightBufferTiming,
+			MaxSpotLights,
+			MaxPointLights,
+			RenderPassEvent,
+			CameraLayers
 		}
 	}
 }

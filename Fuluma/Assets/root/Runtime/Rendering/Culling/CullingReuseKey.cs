@@ -19,6 +19,15 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 	/// </remarks>
 	internal struct CullingReuseKey : IEquatable<CullingReuseKey>
 	{
+		/// <summary>
+		/// The identity a key stores for <paramref name="camera"/>.
+		/// </summary>
+#if UNITY_6000_3_OR_NEWER
+		public static EntityId IdOf(Camera camera) => camera.GetEntityId();
+#else
+		public static int IdOf(Camera camera) => camera.GetInstanceID();
+#endif
+
 		public Matrix4x4 View;
 		public Matrix4x4 Projection;
 
@@ -62,15 +71,6 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		public bool PartitionByClipClass;
 		public bool ConstantBuffers;
 		public bool ClipBoxesActive;
-
-		/// <summary>
-		/// The identity a key stores for <paramref name="camera"/>.
-		/// </summary>
-#if UNITY_6000_3_OR_NEWER
-		public static EntityId IdOf(Camera camera) => camera.GetEntityId();
-#else
-		public static int IdOf(Camera camera) => camera.GetInstanceID();
-#endif
 
 		public readonly unsafe bool Equals(CullingReuseKey other)
 		{

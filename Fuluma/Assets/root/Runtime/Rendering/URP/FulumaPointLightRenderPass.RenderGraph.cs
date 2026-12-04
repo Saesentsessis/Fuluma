@@ -19,18 +19,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 	/// </summary>
 	internal partial class FulumaPointLightRenderPass
 	{
-		/// <summary>
-		/// The chord table imported into the camera's graph while the draws read it (lookup table with a GPU bake), else
-		/// null: the draws declare it read, so the graph orders them after its bake and inserts the barrier a compute write
-		/// needs.
-		/// </summary>
-		private TextureHandle _lookupTexture;
-
-		/// <summary>
-		/// The colored table array (two-color gradient profiles), imported like <see cref="_lookupTexture"/>.
-		/// </summary>
-		private TextureHandle _coloredTexture;
-
 		private static void ExecutePass(RasterPassData data, RasterGraphContext context)
 		{
 			// Textures resolve only while the graph executes.
@@ -43,6 +31,18 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			ExecuteDraws(new RasterDrawCommands(context.cmd), data, lowResDepth);
 		}
+
+		/// <summary>
+		/// The chord table imported into the camera's graph while the draws read it (lookup table with a GPU bake), else
+		/// null: the draws declare it read, so the graph orders them after its bake and inserts the barrier a compute write
+		/// needs.
+		/// </summary>
+		private TextureHandle _lookupTexture;
+
+		/// <summary>
+		/// The colored table array (two-color gradient profiles), imported like <see cref="_lookupTexture"/>.
+		/// </summary>
+		private TextureHandle _coloredTexture;
 
 		/// <summary>
 		/// Records this camera's full-resolution draws: every light without a light buffer (or when the camera doesn't use
@@ -68,59 +68,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				return;
 
 			RecordFullResolutionPass(renderGraph, resources, frameData.Get<UniversalCameraData>().camera, drawSet);
-		}
-
-		/// <summary>
-		/// Once per camera, by whichever pass records it first (this one, or the light buffer's): consumes the culling
-		/// started for it (or starts it), sets the depth keywords and binds the mirror's buffers.
-		/// </summary>
-		/// <returns>False when nothing is drawn for this camera.</returns>
-		public bool TryPrepareCamera(RenderGraph renderGraph, ContextContainer frameData)
-		{
-			var context = frameData.GetOrCreate<FulumaCameraContext>();
-			if (context.IsCurrent(_preparedContext, _preparedGeneration))
-				return _preparedResult;
-
-			_preparedContext = context;
-			_preparedGeneration = context.Generation;
-			_preparedResult = TryPrepareCamera(renderGraph, frameData, frameData.Get<UniversalResourceData>(),
-				frameData.Get<UniversalCameraData>());
-			return _preparedResult;
-		}
-
-		public bool HadLightBufferLights(Camera camera) => LightBufferLightsLastFrame(camera);
-
-		/// <summary>
-		/// The lights the light buffer takes (with Large Only the large and camera-inside ones, else all) into its
-		/// <paramref name="targets"/>, outside pass depth-tested against its low-resolution depth.
-		/// </summary>
-		public void RecordLowResolutionDraw(RenderGraph renderGraph, ContextContainer frameData,
-			in DownsampledLightBuffer.Targets targets)
-		{
-			if (TryPrepareCamera(renderGraph, frameData) == false)
-				return;
-
-			var drawName = SplitsLargeLights ? FulumaProfiling.PointDrawLowResolutionName : FulumaProfiling.PointDrawName;
-			var drawSampler = SplitsLargeLights ? FulumaProfiling.PointDrawLowResolutionSampler : FulumaProfiling.PointDrawSampler;
-			using var builder = renderGraph.AddRasterRenderPass(drawName, out RasterPassData data, drawSampler);
-			builder.SetRenderAttachment(targets.Light, 0);
-			if (_useSceneDepth)
-			{
-				builder.SetRenderAttachmentDepth(targets.Depth, AccessFlags.Read);
-				builder.UseTexture(targets.RawDepth);
-			}
-
-			builder.AllowGlobalStateModification(false);
-			if (_lookupTexture.IsValid())
-				builder.UseTexture(_lookupTexture);
-
-			if (_coloredTexture.IsValid())
-				builder.UseTexture(_coloredTexture);
-
-			FillPassData(data, lowResolution: true, frameData.Get<UniversalCameraData>().camera,
-				SplitsLargeLights ? DrawSet.Large : DrawSet.All);
-			data.LowResDepth = targets.RawDepth;
-			builder.SetRenderFunc(static (RasterPassData pData, RasterGraphContext context) => ExecutePass(pData, context));
 		}
 
 		private bool TryPrepareCamera(RenderGraph renderGraph, ContextContainer frameData, UniversalResourceData resources,
@@ -194,6 +141,59 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			// The fragment program reads the _CameraDepthTexture copy; the attachment itself is only depth-tested.
 			builder.SetRenderAttachmentDepth(resources.activeDepthTexture, AccessFlags.Read);
 			builder.UseTexture(resources.cameraDepthTexture);
+		}
+
+		/// <summary>
+		/// Once per camera, by whichever pass records it first (this one, or the light buffer's): consumes the culling
+		/// started for it (or starts it), sets the depth keywords and binds the mirror's buffers.
+		/// </summary>
+		/// <returns>False when nothing is drawn for this camera.</returns>
+		public bool TryPrepareCamera(RenderGraph renderGraph, ContextContainer frameData)
+		{
+			var context = frameData.GetOrCreate<FulumaCameraContext>();
+			if (context.IsCurrent(_preparedContext, _preparedGeneration))
+				return _preparedResult;
+
+			_preparedContext = context;
+			_preparedGeneration = context.Generation;
+			_preparedResult = TryPrepareCamera(renderGraph, frameData, frameData.Get<UniversalResourceData>(),
+				frameData.Get<UniversalCameraData>());
+			return _preparedResult;
+		}
+
+		public bool HadLightBufferLights(Camera camera) => LightBufferLightsLastFrame(camera);
+
+		/// <summary>
+		/// The lights the light buffer takes (with Large Only the large and camera-inside ones, else all) into its
+		/// <paramref name="targets"/>, outside pass depth-tested against its low-resolution depth.
+		/// </summary>
+		public void RecordLowResolutionDraw(RenderGraph renderGraph, ContextContainer frameData,
+			in LightBufferTargets targets)
+		{
+			if (TryPrepareCamera(renderGraph, frameData) == false)
+				return;
+
+			var drawName = SplitsLargeLights ? FulumaProfiling.PointDrawLowResolutionName : FulumaProfiling.PointDrawName;
+			var drawSampler = SplitsLargeLights ? FulumaProfiling.PointDrawLowResolutionSampler : FulumaProfiling.PointDrawSampler;
+			using var builder = renderGraph.AddRasterRenderPass(drawName, out RasterPassData data, drawSampler);
+			builder.SetRenderAttachment(targets.Light, 0);
+			if (_useSceneDepth)
+			{
+				builder.SetRenderAttachmentDepth(targets.Depth, AccessFlags.Read);
+				builder.UseTexture(targets.RawDepth);
+			}
+
+			builder.AllowGlobalStateModification(false);
+			if (_lookupTexture.IsValid())
+				builder.UseTexture(_lookupTexture);
+
+			if (_coloredTexture.IsValid())
+				builder.UseTexture(_coloredTexture);
+
+			FillPassData(data, lowResolution: true, frameData.Get<UniversalCameraData>().camera,
+				SplitsLargeLights ? DrawSet.Large : DrawSet.All);
+			data.LowResDepth = targets.RawDepth;
+			builder.SetRenderFunc(static (RasterPassData pData, RasterGraphContext context) => ExecutePass(pData, context));
 		}
 
 		private readonly struct RasterDrawCommands : IDrawCommands

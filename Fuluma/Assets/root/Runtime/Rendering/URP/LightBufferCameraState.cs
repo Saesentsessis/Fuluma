@@ -44,7 +44,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// <summary>
 		/// The light buffer's targets the early pass drew into.
 		/// </summary>
-		public DownsampledLightBuffer.Targets EarlyTargets;
+		public LightBufferTargets EarlyTargets;
 
 		/// <summary>
 		/// The depth the early pass downsampled (the prepass texture, or the primed depth attachment), which the depth-aware

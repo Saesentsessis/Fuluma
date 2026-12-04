@@ -39,6 +39,13 @@ namespace Saesentsessis.Fuluma.Core.Pools
 		/// </summary>
 		[NativeDisableParallelForRestriction] public NativeArray<int3> BatchResults;
 
+		private bool TryGetDenseIndex(in LightHandle handle, out int dense)
+		{
+			dense = -1;
+			return handle.Epoch == Epoch && handle.Type == FakeLightType.Point && handle.Mode == LightTransformMode.Static
+			       && PointLightPool.TryGetDenseIndex(Allocator, handle.Slot, out dense);
+		}
+
 		public void Execute(int start, int count)
 		{
 			var lowest = int.MaxValue;
@@ -66,13 +73,6 @@ namespace Saesentsessis.Fuluma.Core.Pools
 			}
 
 			BatchResults[start / BatchSize] = new int3(lowest, highest, moved);
-		}
-
-		private bool TryGetDenseIndex(in LightHandle handle, out int dense)
-		{
-			dense = -1;
-			return handle.Epoch == Epoch && handle.Type == FakeLightType.Point && handle.Mode == LightTransformMode.Static
-			       && PointLightPool.TryGetDenseIndex(Allocator, handle.Slot, out dense);
 		}
 	}
 }

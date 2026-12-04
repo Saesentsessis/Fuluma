@@ -17,14 +17,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 	/// </summary>
 	public class ProxyDescriptorEdgeTests
 	{
-		private LightStore _store;
-
-		[SetUp]
-		public void SetUp() => _store = ScriptableObject.CreateInstance<LightStore>();
-
-		[TearDown]
-		public void TearDown() => Object.DestroyImmediate(_store);
-
 		private static readonly string[] SpotKinds =
 		{
 			"no LODs", "nine LODs", "a missing LOD", "a band of two vertices", "no bands", "a negative band", "a huge band",
@@ -84,6 +76,14 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 					};
 			}
 		}
+
+		private LightStore _store;
+
+		[SetUp]
+		public void SetUp() => _store = ScriptableObject.CreateInstance<LightStore>();
+
+		[TearDown]
+		public void TearDown() => Object.DestroyImmediate(_store);
 
 		/// <summary>
 		/// A proxy descriptor asset can hold anything: an emptied LOD list, more LODs than the eight the culler has

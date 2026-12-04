@@ -133,18 +133,79 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			return c.w > 0f && math.abs(c.x) <= c.w && math.abs(c.y) <= c.w && math.abs(c.z) <= c.w;
 		}
 
-		private LightStore _store;
-		private SpotLightCuller _culler;
-		private GameObject _cameraObject;
-		private Camera _camera;
-		private float[] _lodScreenSizes;
-		private SpotLightProxyShape[] _lodShapes;
+		/// <summary>
+		/// The default descriptor asset's LODs (five, down to a 3-segment rim): each one's proxy-space mesh, and the
+		/// screen sizes and shapes <see cref="SpotLightProxyMeshBuilder.CreateLods(SpotLightProxyArrayDescriptor, int)"/>
+		/// gives the pass.
+		/// </summary>
+		private static ProxyLod[] BuildProxyLods(out float[] screenSizes, out SpotLightProxyShape[] shapes)
+		{
+			var descriptor = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();
+			var data = descriptor.CreateData(Allocator.Persistent);
+			var built = SpotLightProxyMeshBuilder.CreateLods(descriptor);
+
+			try
+			{
+				screenSizes = built.ScreenSizes;
+				shapes = built.Shapes;
+
+				var lods = new ProxyLod[built.Count];
+				for (var lod = 0; lod < lods.Length; lod++)
+				{
+					var mesh = SpotLightProxyMeshBuilder.Create(data, lod, out _);
+					lods[lod] = new ProxyLod { Vertices = mesh.vertices, Indices = mesh.GetIndices(0), Shape = built.Shapes[lod] };
+					Object.DestroyImmediate(mesh);
+				}
+
+				return lods;
+			}
+			finally
+			{
+				data.Dispose();
+				Object.DestroyImmediate(built.Mesh);
+				Object.DestroyImmediate(descriptor);
+			}
+		}
+
+		/// <summary>
+		/// The faces of the region no outside-pass proxy may enter, in world space: the near rectangle, and with a fade
+		/// distance also the rectangle at near + fade and the four frustum sides between them.
+		/// </summary>
+		private static List<Vector3[]> NearRegion(Camera camera, float fadeDistance)
+		{
+			Vector3[] Rectangle(float depth) => new[]
+			{
+				camera.ViewportToWorldPoint(new Vector3(0f, 0f, depth)), camera.ViewportToWorldPoint(new Vector3(1f, 0f, depth)),
+				camera.ViewportToWorldPoint(new Vector3(1f, 1f, depth)), camera.ViewportToWorldPoint(new Vector3(0f, 1f, depth))
+			};
+
+			var near = Rectangle(camera.nearClipPlane);
+			var faces = new List<Vector3[]> { near };
+			if (fadeDistance <= 0f)
+				return faces;
+
+			var far = Rectangle(camera.nearClipPlane + fadeDistance);
+			faces.Add(far);
+			for (var i = 0; i < 4; i++)
+			{
+				var next = (i + 1) % 4;
+				faces.Add(new[] { near[i], near[next], far[next], far[i] });
+			}
+
+			return faces;
+		}
 
 		// Scratch lists of Culling_OutsideLights_NeverReachTheNearPlane's geometric check.
 		private readonly List<Vector3> _proxyVertices = new();
 		private readonly List<(Vector3 normal, float offset)> _proxyPlanes = new();
 		private readonly List<Vector3> _polygonA = new();
 		private readonly List<Vector3> _polygonB = new();
+		private LightStore _store;
+		private SpotLightCuller _culler;
+		private GameObject _cameraObject;
+		private Camera _camera;
+		private float[] _lodScreenSizes;
+		private SpotLightProxyShape[] _lodShapes;
 
 		[SetUp]
 		public void SetUp()
@@ -936,67 +997,54 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		}
 
 		/// <summary>
-		/// A test light as the culler and the vertex shader see it.
+		/// CPU time of culling 65536 static lights for one camera (schedule + complete, Burst, all worker threads). Two
+		/// scenes: lights all around the camera (about a sixth visible) and all in front of it; with the built-in LOD set
+		/// (<see cref="SpotLightCullingJob"/>) and with LOD0 only (<see cref="SpotLightCullingFastJob"/>).
 		/// </summary>
-		private readonly struct ProxyLight
+		[Test]
+		public void Benchmark_Culling65536Lights([Values(false, true)] bool allInFront, [Values(true, false)] bool lods,
+			[Values(false, true)] bool splitLargeLights)
 		{
-			public readonly Vector3 Position;
-			public readonly Quaternion Rotation;
-			public readonly float Range;
-			public readonly float CosOuter;
+			if (string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("FULUMA_BENCHMARK")))
+				Assert.Ignore("Set FULUMA_BENCHMARK=1 to run the benchmark.");
 
-			public ProxyLight(Vector3 position, Quaternion rotation, float range, float cosOuter)
+			const int count = 65536;
+			var scene = (allInFront ? "all in front" : "all around") + (lods ? ", LODs" : ", no LODs (fast job)")
+			            + (splitLargeLights ? ", large lights split off" : "");
+
+			_camera.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+			AddBenchmarkLights(count, allInFront);
+
+			var largeScreenSize = splitLargeLights ? LightBufferScaling.DefaultLargeLightScreenSize : 0f;
+			var cullingCamera = lods ? CullingCamera(largeScreenSize) : SingleLodCullingCamera(largeScreenSize);
+			void CullAll() => CullOnce(cullingCamera, count);
+
+			var samples = TimeMilliseconds(CullAll);
+			TestContext.WriteLine($"BENCHMARK culling {count} lights ({scene}), {SystemInfo.processorType}, " +
+			                      $"{JobsUtility.JobWorkerCount} workers: {Percentiles(samples)}, visible {_culler.Visible} " +
+			                      $"(inside {StaticInside().Length}, outside per LOD {OutsidePerLod()}, low resolution {_culler.LowResolutionLights})");
+
+			// Same work on one thread (no workers: jobs run on the main thread): the job's own cost, without scheduling
+			// and work-stealing noise. What a single mobile core would spend, scaled by its speed.
+			samples = WithoutJobWorkers(() => TimeMilliseconds(CullAll));
+			TestContext.WriteLine($"BENCHMARK culling {count} lights ({scene}), single thread: {Percentiles(samples)} " +
+			                      $"({Median(samples) * 1e6 / count:F1} ns per light)");
+
+			// Main-thread cost of uploading the visible indices (compacting them, then SetData), when there is a graphics
+			// device. Complete again first: an upload compacts once per Complete.
+			if (GpuRequirement.HasGraphicsDevice == false)
+				return;
+
+			samples = TimeMilliseconds(() =>
 			{
-				Position = position;
-				Rotation = rotation;
-				Range = range;
-				CosOuter = cosOuter;
-			}
+				_culler.Complete(MaxLights);
+				_culler.Upload();
+			}, warmUp: 1);
+			TestContext.WriteLine($"BENCHMARK upload of {_culler.Visible} visible indices ({SystemInfo.graphicsDeviceType}): " +
+			                      $"{Percentiles(samples)}");
 		}
 
-		/// <summary>
-		/// One LOD's proxy mesh in proxy space, with the shape the vertex shader maps it by.
-		/// </summary>
-		private sealed class ProxyLod
-		{
-			public Vector3[] Vertices;
-			public int[] Indices;
-			public SpotLightProxyShape Shape;
-		}
-
-		/// <summary>
-		/// The default descriptor asset's LODs (five, down to a 3-segment rim): each one's proxy-space mesh, and the
-		/// screen sizes and shapes <see cref="SpotLightProxyMeshBuilder.CreateLods(SpotLightProxyArrayDescriptor, int)"/>
-		/// gives the pass.
-		/// </summary>
-		private static ProxyLod[] BuildProxyLods(out float[] screenSizes, out SpotLightProxyShape[] shapes)
-		{
-			var descriptor = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();
-			var data = descriptor.CreateData(Allocator.Persistent);
-			var built = SpotLightProxyMeshBuilder.CreateLods(descriptor);
-
-			try
-			{
-				screenSizes = built.ScreenSizes;
-				shapes = built.Shapes;
-
-				var lods = new ProxyLod[built.Count];
-				for (var lod = 0; lod < lods.Length; lod++)
-				{
-					var mesh = SpotLightProxyMeshBuilder.Create(data, lod, out _);
-					lods[lod] = new ProxyLod { Vertices = mesh.vertices, Indices = mesh.GetIndices(0), Shape = built.Shapes[lod] };
-					Object.DestroyImmediate(mesh);
-				}
-
-				return lods;
-			}
-			finally
-			{
-				data.Dispose();
-				Object.DestroyImmediate(built.Mesh);
-				Object.DestroyImmediate(descriptor);
-			}
-		}
+		// ---------- Helpers ----------
 
 		/// <summary>
 		/// Static lights of random size, angle and direction, each within reach of the camera: no farther than 1.3 times
@@ -1030,34 +1078,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			}
 
 			return lights;
-		}
-
-		/// <summary>
-		/// The faces of the region no outside-pass proxy may enter, in world space: the near rectangle, and with a fade
-		/// distance also the rectangle at near + fade and the four frustum sides between them.
-		/// </summary>
-		private static List<Vector3[]> NearRegion(Camera camera, float fadeDistance)
-		{
-			Vector3[] Rectangle(float depth) => new[]
-			{
-				camera.ViewportToWorldPoint(new Vector3(0f, 0f, depth)), camera.ViewportToWorldPoint(new Vector3(1f, 0f, depth)),
-				camera.ViewportToWorldPoint(new Vector3(1f, 1f, depth)), camera.ViewportToWorldPoint(new Vector3(0f, 1f, depth))
-			};
-
-			var near = Rectangle(camera.nearClipPlane);
-			var faces = new List<Vector3[]> { near };
-			if (fadeDistance <= 0f)
-				return faces;
-
-			var far = Rectangle(camera.nearClipPlane + fadeDistance);
-			faces.Add(far);
-			for (var i = 0; i < 4; i++)
-			{
-				var next = (i + 1) % 4;
-				faces.Add(new[] { near[i], near[next], far[next], far[i] });
-			}
-
-			return faces;
 		}
 
 		/// <summary>
@@ -1152,54 +1172,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		}
 
 		/// <summary>
-		/// CPU time of culling 65536 static lights for one camera (schedule + complete, Burst, all worker threads). Two
-		/// scenes: lights all around the camera (about a sixth visible) and all in front of it; with the built-in LOD set
-		/// (<see cref="SpotLightCullingJob"/>) and with LOD0 only (<see cref="SpotLightCullingFastJob"/>).
-		/// </summary>
-		[Test]
-		public void Benchmark_Culling65536Lights([Values(false, true)] bool allInFront, [Values(true, false)] bool lods,
-			[Values(false, true)] bool splitLargeLights)
-		{
-			if (string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("FULUMA_BENCHMARK")))
-				Assert.Ignore("Set FULUMA_BENCHMARK=1 to run the benchmark.");
-
-			const int count = 65536;
-			var scene = (allInFront ? "all in front" : "all around") + (lods ? ", LODs" : ", no LODs (fast job)")
-			            + (splitLargeLights ? ", large lights split off" : "");
-
-			_camera.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
-			AddBenchmarkLights(count, allInFront);
-
-			var largeScreenSize = splitLargeLights ? LightBufferScaling.DefaultLargeLightScreenSize : 0f;
-			var cullingCamera = lods ? CullingCamera(largeScreenSize) : SingleLodCullingCamera(largeScreenSize);
-			void CullAll() => CullOnce(cullingCamera, count);
-
-			var samples = TimeMilliseconds(CullAll);
-			TestContext.WriteLine($"BENCHMARK culling {count} lights ({scene}), {SystemInfo.processorType}, " +
-			                      $"{JobsUtility.JobWorkerCount} workers: {Percentiles(samples)}, visible {_culler.Visible} " +
-			                      $"(inside {StaticInside().Length}, outside per LOD {OutsidePerLod()}, low resolution {_culler.LowResolutionLights})");
-
-			// Same work on one thread (no workers: jobs run on the main thread): the job's own cost, without scheduling
-			// and work-stealing noise. What a single mobile core would spend, scaled by its speed.
-			samples = WithoutJobWorkers(() => TimeMilliseconds(CullAll));
-			TestContext.WriteLine($"BENCHMARK culling {count} lights ({scene}), single thread: {Percentiles(samples)} " +
-			                      $"({Median(samples) * 1e6 / count:F1} ns per light)");
-
-			// Main-thread cost of uploading the visible indices (compacting them, then SetData), when there is a graphics
-			// device. Complete again first: an upload compacts once per Complete.
-			if (GpuRequirement.HasGraphicsDevice == false)
-				return;
-
-			samples = TimeMilliseconds(() =>
-			{
-				_culler.Complete(MaxLights);
-				_culler.Upload();
-			}, warmUp: 1);
-			TestContext.WriteLine($"BENCHMARK upload of {_culler.Visible} visible indices ({SystemInfo.graphicsDeviceType}): " +
-			                      $"{Percentiles(samples)}");
-		}
-
-		/// <summary>
 		/// Static lights of random size and direction, all around the camera or all in front of it.
 		/// </summary>
 		private void AddBenchmarkLights(int count, bool allInFront)
@@ -1219,8 +1191,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				_store.AddSpotLight(new Placement { Position = position, Rotation = Quaternion.LookRotation(RandomDirection(random)) }, data);
 			}
 		}
-
-		// ---------- Helpers ----------
 
 		private void Cull(int maxLights = MaxLights)
 		{
@@ -1304,5 +1274,34 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 		private string OutsidePerLod()
 			=> string.Join("/", Enumerable.Range(0, _culler.LodCount).Select(lod => _culler.OutsideDraw(LightTransformMode.Static, lod).length));
+
+		/// <summary>
+		/// A test light as the culler and the vertex shader see it.
+		/// </summary>
+		private readonly struct ProxyLight
+		{
+			public readonly Vector3 Position;
+			public readonly Quaternion Rotation;
+			public readonly float Range;
+			public readonly float CosOuter;
+
+			public ProxyLight(Vector3 position, Quaternion rotation, float range, float cosOuter)
+			{
+				Position = position;
+				Rotation = rotation;
+				Range = range;
+				CosOuter = cosOuter;
+			}
+		}
+
+		/// <summary>
+		/// One LOD's proxy mesh in proxy space, with the shape the vertex shader maps it by.
+		/// </summary>
+		private sealed class ProxyLod
+		{
+			public Vector3[] Vertices;
+			public int[] Indices;
+			public SpotLightProxyShape Shape;
+		}
 	}
 }

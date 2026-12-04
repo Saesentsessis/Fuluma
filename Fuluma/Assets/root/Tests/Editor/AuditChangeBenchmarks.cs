@@ -92,6 +92,14 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		private static void Report(string name, (double ms, double bytes) result)
 			=> TestContext.WriteLine($"BENCH {name}: {result.ms * 1000.0:F3} us/call, {result.bytes:F0} B managed/call");
 
+		private static long Heap()
+		{
+			GC.Collect();
+			GC.WaitForPendingFinalizers();
+			GC.Collect();
+			return GC.GetTotalMemory(true);
+		}
+
 		[Test]
 		public void Benchmark_ProxyMeshBuilds()
 		{
@@ -183,11 +191,11 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var used = new[] { true, true, false, true };
 			using (var holder = new PointLightChordTableHolder(null, null))
 			{
-				holder.Update(rows, slices, used, LookupTableBaking.CPU);
+				holder.Update(rows, slices, used, LookupTableBaking.Cpu);
 				holder.BeforeCamera();
 
 				// Per frame, nothing changed.
-				Report("holder Update, unchanged (4 slices)", Time(() => holder.Update(rows, slices, used, LookupTableBaking.CPU), 10000));
+				Report("holder Update, unchanged (4 slices)", Time(() => holder.Update(rows, slices, used, LookupTableBaking.Cpu), 10000));
 				Report("holder BeforeCamera, nothing pending", Time(() => holder.BeforeCamera(), 10000));
 				Report("holder GpuBakePending (4 slices)", Time(() => _ = holder.GpuBakePending, 10000));
 			}
@@ -209,14 +217,14 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 					var rawSlices = new PointLightChordSlice[1];
 					rawSlices[0] = new PointLightChordSlice(ChordTableReference.Model(0f), profile);
 					var rawUsed = new[] { true };
-					holder.Update(rows, rawSlices, rawUsed, LookupTableBaking.CPU);
+					holder.Update(rows, rawSlices, rawUsed, LookupTableBaking.Cpu);
 					holder.BeforeCamera();
 
 					Report($"raw table CPU bake {format} {width}x{height} -> {rows} rows (Update)", Time(() =>
 					{
 						profile.MarkChanged();
 						rawSlices[0] = new PointLightChordSlice(ChordTableReference.Model(0f), profile);
-						holder.Update(rows, rawSlices, rawUsed, LookupTableBaking.CPU);
+						holder.Update(rows, rawSlices, rawUsed, LookupTableBaking.Cpu);
 					}, 5));
 					holder.BeforeCamera();
 				}
@@ -442,14 +450,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 				Object.DestroyImmediate(store);
 			}
-		}
-
-		private static long Heap()
-		{
-			GC.Collect();
-			GC.WaitForPendingFinalizers();
-			GC.Collect();
-			return GC.GetTotalMemory(true);
 		}
 	}
 }

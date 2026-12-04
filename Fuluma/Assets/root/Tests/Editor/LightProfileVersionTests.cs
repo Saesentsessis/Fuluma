@@ -17,19 +17,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 	{
 		private static readonly PointLightChordModel Model = new(0.3f, DistanceFalloff.RangeScaled, LampGlare.None);
 
-		private LightProfile _profile;
-
-		[SetUp]
-		public void SetUp()
-		{
-			_profile = ScriptableObject.CreateInstance<SpotLightProfile>();
-			_profile.ColorMode = LightProfileColorMode.TwoColorGradient;
-			Validate(_profile);
-		}
-
-		[TearDown]
-		public void TearDown() => Object.DestroyImmediate(_profile);
-
 		/// <summary>
 		/// What the Inspector does: write a serialized field, then OnValidate (called directly: whether
 		/// ApplyModifiedProperties calls it depends on the context; a second call changes nothing).
@@ -55,9 +42,18 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			}
 		}
 
-		private (PointLightChordSlice chord, PointLightChordSlice gradient, int color, int angular) Snapshot()
-			=> (new PointLightChordSlice(Model, _profile), new PointLightChordSlice(Model, _profile, colored: true), _profile.ColorVersion,
-				((SpotLightProfile)_profile).AngularVersion);
+		private LightProfile _profile;
+
+		[SetUp]
+		public void SetUp()
+		{
+			_profile = ScriptableObject.CreateInstance<SpotLightProfile>();
+			_profile.ColorMode = LightProfileColorMode.TwoColorGradient;
+			Validate(_profile);
+		}
+
+		[TearDown]
+		public void TearDown() => Object.DestroyImmediate(_profile);
 
 		[Test]
 		public void InspectorColorEdit_RebakesNoSlice()
@@ -143,5 +139,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.AreNotEqual(before.chord, after.chord);
 			Assert.AreNotEqual(before.gradient, after.gradient);
 		}
+
+		private (PointLightChordSlice chord, PointLightChordSlice gradient, int color, int angular) Snapshot()
+			=> (new PointLightChordSlice(Model, _profile), new PointLightChordSlice(Model, _profile, colored: true), _profile.ColorVersion,
+				((SpotLightProfile)_profile).AngularVersion);
 	}
 }

@@ -26,13 +26,6 @@ namespace Saesentsessis.Fuluma.Editor.Tools
 #endif
 	public static class SpotLightShaderDump
 	{
-		// Each shader goes to its own subfolder, so variants can be dumped side by side for comparison (add entries here).
-		// A property: the variant tables are declared below, and static fields initialize in declaration order.
-		private static (string name, string folder, string[][] variants)[] Shaders => new[]
-		{
-			("Hidden/Fuluma/Analytical/SpotLight", "SpotLight", DepthVariants),
-			("Hidden/Fuluma/Analytical/PointLight", "PointLight", PointVariants)
-		};
 		private const string DefaultDirectory = "Temp/FulumaShaderDump";
 		private const string DirectoryArgument = "-fulumaShaderDumpDir";
 
@@ -102,12 +95,14 @@ namespace Saesentsessis.Fuluma.Editor.Tools
 				.Select(target => target.Value)
 				.ToArray();
 
-		[MenuItem("Tools/Fuluma/Dump Spot Light Shader")]
-		private static void DumpFromMenu()
+		// Each shader goes to its own subfolder, so variants can be dumped side by side for comparison (add entries here).
+		// A property, not a field: it reads the variant tables whatever their declaration order (static fields initialize
+		// in declaration order).
+		private static (string name, string folder, string[][] variants)[] Shaders => new[]
 		{
-			var directory = Dump(DefaultDirectory);
-			EditorUtility.RevealInFinder(directory);
-		}
+			("Hidden/Fuluma/Analytical/SpotLight", "SpotLight", DepthVariants),
+			("Hidden/Fuluma/Analytical/PointLight", "PointLight", PointVariants)
+		};
 
 		/// <summary>
 		/// Entry point for <c>-executeMethod</c>; reads the output folder from <c>-fulumaShaderDumpDir</c>.
@@ -134,6 +129,13 @@ namespace Saesentsessis.Fuluma.Editor.Tools
 				DumpShader(name, Path.Combine(directory, folder), variants);
 
 			return directory;
+		}
+
+		[MenuItem("Tools/Fuluma/Dump Spot Light Shader")]
+		private static void DumpFromMenu()
+		{
+			var directory = Dump(DefaultDirectory);
+			EditorUtility.RevealInFinder(directory);
 		}
 
 		private static void DumpShader(string shaderName, string directory, string[][] variants)

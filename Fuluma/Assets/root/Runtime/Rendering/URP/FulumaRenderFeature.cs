@@ -52,7 +52,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// MeshGen) crashes the Editor; URP creates its renderers, and so this feature, while Unity loads its assets at
 		/// startup. Set by the first deferred <see cref="Create"/>; a domain load resets it.
 		/// </summary>
-		private static bool s_scriptsLoaded;
+		private static bool _scriptsLoaded;
 #endif
 
 		/// <summary>
@@ -172,7 +172,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		[SerializeField, Range(PointLightChordTable.MinRows, PointLightChordTable.MaxRows)] private int lookupTableRows = PointLightChordTable.Rows;
 
 		[Tooltip("How the lookup table is baked: compute shader, a full-screen triangle (devices without compute shaders), or a CPU job. Each falls back to the next one when the device can't do it.")]
-		[SerializeField] private LookupTableBaking lookupTableBaking = LookupTableBaking.PreferGPUCompute;
+		[SerializeField] private LookupTableBaking lookupTableBaking = LookupTableBaking.PreferGpuCompute;
 
 		[Tooltip("How the lookup table lays out its columns, each row along its own chord through the light. Sqrt Chord Columns (default): the cheapest shading, accurate from every viewpoint (rays very close to a Point lamp glare are a little less accurate). Accurate Chord Columns: denser at the ray's closest point to the lamp, also accurate there, for about a fifth more point light shading. Changing it rebakes the table.")]
 		[SerializeField] private PointLightLookupAccuracy lookupTableAccuracy = PointLightLookupAccuracy.SqrtChordColumns;
@@ -218,10 +218,22 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		[Tooltip("Hidden/Fuluma/LightBuffer by default (filled in by the Editor when empty, so builds include it). Only used with a downsampled light buffer.")]
 		[SerializeField] private Shader lightBufferShader;
 
-		// GPU culling isn't implemented yet (PreferGPU falls back to the CPU): kept serialized, hidden until it is.
+		// GPU culling isn't implemented yet (PreferGpu falls back to the CPU): kept serialized, hidden until it is.
 		[SerializeField, HideInInspector] private Shader cullingShader;
 
-		[SerializeField, HideInInspector] private CullingBackend cullingBackend = CullingBackend.PreferGPU;
+		[SerializeField, HideInInspector] private CullingBackend cullingBackend = CullingBackend.PreferGpu;
+
+		/// <summary>
+		/// Compatibility path: what the passes share about the camera being rendered, reset per camera in
+		/// <see cref="AddRenderPasses"/> (the RenderGraph path keeps it in URP's <c>frameData</c>).
+		/// </summary>
+		private readonly FulumaCameraContext _compatibilityContext = new();
+
+		/// <summary>
+		/// Tests only: an empty shader field stays empty (no default shader assigned or found), so a missing shader can
+		/// be tested in the Editor. Takes effect at the next <see cref="Create"/>.
+		/// </summary>
+		[System.NonSerialized] internal bool KeepEmptyShadersForTests;
 
 		private FulumaSpotLightRenderPass _spotLightRenderPass;
 
@@ -236,18 +248,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// The downsampled light buffer every light pass draws into; null at full resolution.
 		/// </summary>
 		private FulumaLightBufferPass _lightBufferPass;
-
-		/// <summary>
-		/// Compatibility path: what the passes share about the camera being rendered, reset per camera in
-		/// <see cref="AddRenderPasses"/> (the RenderGraph path keeps it in URP's <c>frameData</c>).
-		/// </summary>
-		private readonly FulumaCameraContext _compatibilityContext = new();
-
-		/// <summary>
-		/// Tests only: an empty shader field stays empty (no default shader assigned or found), so a missing shader can
-		/// be tested in the Editor. Takes effect at the next <see cref="Create"/>.
-		/// </summary>
-		[System.NonSerialized] internal bool KeepEmptyShadersForTests;
 
 		private bool _forceGeneralClipVariant;
 		private bool _profiledFastAsAccurate;
@@ -612,13 +612,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// Frees, at the next frame, every lookup table slice no light uses (in every feature), without waiting for
-		/// <see cref="LookupTableReleaseDelay"/>, and shrinks the lookup table as far as its strategy allows.
-		/// </summary>
-		public void ReleaseUnusedLookupSlices() => LookupTableRegistry.ReleaseUnused();
-
-		/// <summary>
-		/// The lookup table's compute bake (<see cref="LookupTableBaking.PreferGPUCompute"/>); null: that bake
+		/// The lookup table's compute bake (<see cref="LookupTableBaking.PreferGpuCompute"/>); null: that bake
 		/// falls back. Changing it recreates the passes.
 		/// </summary>
 		public ComputeShader LookupTableComputeShader
@@ -635,7 +629,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// The lookup table's full-screen triangle bake (<see cref="LookupTableBaking.GPURaster"/>,
+		/// The lookup table's full-screen triangle bake (<see cref="LookupTableBaking.GpuRaster"/>,
 		/// <c>Hidden/Fuluma/PointChordTableBake</c>); null: that bake falls back. Changing it recreates the passes.
 		/// </summary>
 		public Shader LookupTableRasterShader
@@ -1043,6 +1037,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		internal bool RecreatePending => _recreatePending;
 
 		/// <summary>
+		/// Frees, at the next frame, every lookup table slice no light uses (in every feature), without waiting for
+		/// <see cref="LookupTableReleaseDelay"/>, and shrinks the lookup table as far as its strategy allows.
+		/// </summary>
+		public void ReleaseUnusedLookupSlices() => LookupTableRegistry.ReleaseUnused();
+
+		/// <summary>
 		/// (Re)creates the spot light, point light and light buffer passes from the current settings. URP calls it when the
 		/// renderer is built and when the feature changes in the inspector; in the Editor it also fills empty shader fields
 		/// with the default shaders. A light pass whose shader can't be found logs an error and draws nothing; the light
@@ -1054,7 +1054,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			StopWaitingForRecreate();
 
 #if UNITY_EDITOR && !UNITY_6000_0_OR_NEWER
-			if (s_scriptsLoaded == false)
+			if (_scriptsLoaded == false)
 			{
 				// Shader references need no Burst, and a player build started right after loading (-executeMethod, before
 				// any delayCall) needs them to include the shaders.
@@ -1154,34 +1154,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					_lightBufferPass.RendererData = FindRendererData();
 				}
 				renderer.EnqueuePass(_lightBufferPass.BeforeOpaquesPass);
-			}
-		}
-
-		/// <summary>
-		/// Disposes the light passes (their materials, proxy meshes and holds on the store's GPU buffers) and the light
-		/// buffer pass.
-		/// </summary>
-		protected override void Dispose(bool disposing)
-		{
-			base.Dispose(disposing);
-			StopWaitingForRecreate();
-
-			if (_spotLightRenderPass != null)
-			{
-				_spotLightRenderPass.Dispose();
-				_spotLightRenderPass = null;
-			}
-
-			if (_pointLightRenderPass != null)
-			{
-				_pointLightRenderPass.Dispose();
-				_pointLightRenderPass = null;
-			}
-
-			if (_lightBufferPass != null)
-			{
-				_lightBufferPass.Dispose();
-				_lightBufferPass = null;
 			}
 		}
 
@@ -1388,11 +1360,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		
 #if UNITY_EDITOR && !UNITY_6000_0_OR_NEWER
 		/// <summary>
-		/// The <see cref="Create"/> a domain load deferred (Unity 2022.3 Editor; see <see cref="s_scriptsLoaded"/>).
+		/// The <see cref="Create"/> a domain load deferred (Unity 2022.3 Editor; see <see cref="_scriptsLoaded"/>).
 		/// </summary>
 		private void CreateAfterScriptsLoaded()
 		{
-			s_scriptsLoaded = true;
+			_scriptsLoaded = true;
 
 			// Destroyed, or already created by a later call.
 			if (this == null || _spotLightRenderPass != null)
@@ -1462,8 +1434,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			if ((uint)gpuBufferType > (uint)GpuBufferType.Constant)
 				gpuBufferType = GpuBufferType.Auto;
 
-			if ((uint)lookupTableBaking > (uint)LookupTableBaking.CPU)
-				lookupTableBaking = LookupTableBaking.PreferGPUCompute;
+			if ((uint)lookupTableBaking > (uint)LookupTableBaking.Cpu)
+				lookupTableBaking = LookupTableBaking.PreferGpuCompute;
 
 			if ((uint)lookupTableAccuracy > (uint)PointLightLookupAccuracy.AccurateChordColumns)
 				lookupTableAccuracy = PointLightLookupAccuracy.SqrtChordColumns;
@@ -1528,5 +1500,33 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			}
 		}
 #endif
+
+		/// <summary>
+		/// Disposes the light passes (their materials, proxy meshes and holds on the store's GPU buffers) and the light
+		/// buffer pass.
+		/// </summary>
+		protected override void Dispose(bool disposing)
+		{
+			base.Dispose(disposing);
+			StopWaitingForRecreate();
+
+			if (_spotLightRenderPass != null)
+			{
+				_spotLightRenderPass.Dispose();
+				_spotLightRenderPass = null;
+			}
+
+			if (_pointLightRenderPass != null)
+			{
+				_pointLightRenderPass.Dispose();
+				_pointLightRenderPass = null;
+			}
+
+			if (_lightBufferPass != null)
+			{
+				_lightBufferPass.Dispose();
+				_lightBufferPass = null;
+			}
+		}
 	}
 }

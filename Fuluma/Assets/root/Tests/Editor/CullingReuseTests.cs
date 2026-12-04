@@ -24,6 +24,48 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		private static readonly Vector3 LightPosition = new(-3f, 0f, 6f);
 		private static readonly Quaternion LightRotation = Quaternion.LookRotation(Vector3.right);
 
+		/// <summary>
+		/// One spot light seen from the side, <see cref="Frames"/> frames: <paramref name="change"/> before the second,
+		/// <paramref name="secondChange"/> before the third.
+		/// </summary>
+		private static (bool[] reused, LightContribution[] frames) RenderSpot(Action<RenderScene> setup = null,
+			Action<RenderScene, IReadOnlyList<LightHandle>> change = null, Action<RenderScene, IReadOnlyList<LightHandle>> secondChange = null)
+		{
+			var reused = new bool[Frames];
+			using var scene = new RenderScene();
+			scene.SetCamera(Vector3.zero, Vector3.forward);
+			setup?.Invoke(scene);
+			scene.AddLight(LightPosition, LightRotation);
+			var frames = scene.RenderFrames(Frames, (frame, lights) =>
+			{
+				if (frame == 1)
+					change?.Invoke(scene, lights);
+				else if (frame == 2)
+					secondChange?.Invoke(scene, lights);
+			}, frame => reused[frame] = scene.Feature.SpotLightRenderPass.LastCullingReused);
+
+			return (reused, frames);
+		}
+
+		private static float Total(LightContribution glow)
+		{
+			var total = 0f;
+			for (var y = 0; y < glow.Size; y++)
+			for (var x = 0; x < glow.Size; x++)
+				total += TestImages.Luminance(glow.Pixel(x, y));
+			return total;
+		}
+
+		private static void AssertSamePicture(LightContribution expected, LightContribution actual)
+		{
+			var worst = 0f;
+			for (var y = 0; y < expected.Size; y++)
+			for (var x = 0; x < expected.Size; x++)
+				worst = math.max(worst, math.abs(TestImages.Luminance(actual.Pixel(x, y)) - TestImages.Luminance(expected.Pixel(x, y))));
+
+			Assert.Less(worst, 1e-5f, "A reused culling draws what the culling it reuses drew.");
+		}
+
 		[Test]
 		public void UnchangedFrames_ReuseTheCulling_AndDrawTheSamePicture()
 		{
@@ -221,48 +263,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			{
 				Object.DestroyImmediate(camera.gameObject);
 			}
-		}
-
-		/// <summary>
-		/// One spot light seen from the side, <see cref="Frames"/> frames: <paramref name="change"/> before the second,
-		/// <paramref name="secondChange"/> before the third.
-		/// </summary>
-		private static (bool[] reused, LightContribution[] frames) RenderSpot(Action<RenderScene> setup = null,
-			Action<RenderScene, IReadOnlyList<LightHandle>> change = null, Action<RenderScene, IReadOnlyList<LightHandle>> secondChange = null)
-		{
-			var reused = new bool[Frames];
-			using var scene = new RenderScene();
-			scene.SetCamera(Vector3.zero, Vector3.forward);
-			setup?.Invoke(scene);
-			scene.AddLight(LightPosition, LightRotation);
-			var frames = scene.RenderFrames(Frames, (frame, lights) =>
-			{
-				if (frame == 1)
-					change?.Invoke(scene, lights);
-				else if (frame == 2)
-					secondChange?.Invoke(scene, lights);
-			}, frame => reused[frame] = scene.Feature.SpotLightRenderPass.LastCullingReused);
-
-			return (reused, frames);
-		}
-
-		private static float Total(LightContribution glow)
-		{
-			var total = 0f;
-			for (var y = 0; y < glow.Size; y++)
-			for (var x = 0; x < glow.Size; x++)
-				total += TestImages.Luminance(glow.Pixel(x, y));
-			return total;
-		}
-
-		private static void AssertSamePicture(LightContribution expected, LightContribution actual)
-		{
-			var worst = 0f;
-			for (var y = 0; y < expected.Size; y++)
-			for (var x = 0; x < expected.Size; x++)
-				worst = math.max(worst, math.abs(TestImages.Luminance(actual.Pixel(x, y)) - TestImages.Luminance(expected.Pixel(x, y))));
-
-			Assert.Less(worst, 1e-5f, "A reused culling draws what the culling it reuses drew.");
 		}
 	}
 }

@@ -55,18 +55,18 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		private const GraphicsFormat RawDepthFormat = GraphicsFormat.R32_UInt;
 
-		private static readonly int DownsampleSizesId = Shader.PropertyToID("_FulumaDownsampleSizes");
-		private static readonly int LowResSizeId = Shader.PropertyToID("_FulumaLowResSize");
-		private static readonly int LowResDepthId = Shader.PropertyToID("_FulumaLowResDepth");
-		private static readonly int CameraDepthId = Shader.PropertyToID("_FulumaCameraDepth");
-		private static readonly Vector4 FullScaleBias = new(1f, 1f, 0f, 0f);
-
 		// Unity 2022.3 names the format usages FormatUsage; Unity 6 GraphicsFormatUsage.
 #if UNITY_6000_0_OR_NEWER
 		private const GraphicsFormatUsage BlendUsage = GraphicsFormatUsage.Blend;
 #else
 		private const FormatUsage BlendUsage = FormatUsage.Blend;
 #endif
+
+		private static readonly int DownsampleSizesId = Shader.PropertyToID("_FulumaDownsampleSizes");
+		private static readonly int LowResSizeId = Shader.PropertyToID("_FulumaLowResSize");
+		private static readonly int LowResDepthId = Shader.PropertyToID("_FulumaLowResDepth");
+		private static readonly int CameraDepthId = Shader.PropertyToID("_FulumaCameraDepth");
+		private static readonly Vector4 FullScaleBias = new(1f, 1f, 0f, 0f);
 
 		/// <summary>
 		/// <c>ceil(size × scale)</c>, at least 1. The small slack keeps float rounding from adding a pixel when the product is
@@ -88,6 +88,19 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				? GraphicsFormat.R16G16B16A16_SFloat
 				: GraphicsFormat.None;
 		}
+
+		/// <summary>
+		/// The downsample's camera and low-resolution sizes. URP records and executes one camera before recording the next,
+		/// so this holds for this camera's pass.
+		/// </summary>
+		private static void SetDownsampleSizes(Material material, int cameraWidth, int cameraHeight, int width, int height)
+			=> material.SetVector(DownsampleSizesId, new Vector4(cameraWidth, cameraHeight, width, height));
+
+		/// <summary>
+		/// The depth-aware composite's low-resolution size.
+		/// </summary>
+		private static void SetCompositeSize(Material material, Vector2Int size)
+			=> material.SetVector(LowResSizeId, new Vector4(size.x, size.y, 0f, 0f));
 
 		/// <summary>
 		/// Float formats the light buffer prefers, or <see cref="GraphicsFormat.None"/> for the camera's (see
@@ -135,16 +148,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		private int CompositePass => Upsample == LightBufferUpsample.DepthAware ? DepthAwareCompositePass : BilinearCompositePass;
 
-		public void Dispose()
-		{
-			if (_material == null)
-				return;
-
-			OnDisposing();
-			CoreUtils.Destroy(_material);
-			_material = null;
-		}
-
 		/// <summary>
 		/// Lets a render path create what it needs beside the material.
 		/// </summary>
@@ -154,19 +157,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// Lets a render path release what <see cref="OnCreated"/> or its passes created.
 		/// </summary>
 		partial void OnDisposing();
-
-		/// <summary>
-		/// The downsample's camera and low-resolution sizes. URP records and executes one camera before recording the next,
-		/// so this holds for this camera's pass.
-		/// </summary>
-		private static void SetDownsampleSizes(Material material, int cameraWidth, int cameraHeight, int width, int height)
-			=> material.SetVector(DownsampleSizesId, new Vector4(cameraWidth, cameraHeight, width, height));
-
-		/// <summary>
-		/// The depth-aware composite's low-resolution size.
-		/// </summary>
-		private static void SetCompositeSize(Material material, Vector2Int size)
-			=> material.SetVector(LowResSizeId, new Vector4(size.x, size.y, 0f, 0f));
 
 		/// <summary>
 		/// The glow's format for a camera whose color target has <paramref name="cameraFormat"/>.
@@ -184,6 +174,16 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			if (cameraDepth != null)
 				_material.SetTexture(CameraDepthId, cameraDepth);
+		}
+
+		public void Dispose()
+		{
+			if (_material == null)
+				return;
+
+			OnDisposing();
+			CoreUtils.Destroy(_material);
+			_material = null;
 		}
 	}
 }

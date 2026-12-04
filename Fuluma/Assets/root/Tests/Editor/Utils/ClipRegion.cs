@@ -20,26 +20,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		/// </summary>
 		public const int MaxBoxes = 4;
 
-		private readonly PackedClipBoxData _box0, _box1, _box2, _box3;
-
-		/// <summary>
-		/// Bit i set: box i is a keep box (else a subtract box).
-		/// </summary>
-		private readonly int _keepMask;
-
-		private readonly int _count;
-
-		private ClipRegion(PackedClipBoxData box0, PackedClipBoxData box1, PackedClipBoxData box2, PackedClipBoxData box3,
-			int keepMask, int count)
-		{
-			_box0 = box0;
-			_box1 = box1;
-			_box2 = box2;
-			_box3 = box3;
-			_keepMask = keepMask;
-			_count = count;
-		}
-
 		/// <summary>
 		/// The region of a light referencing <paramref name="boxes"/> (at most <see cref="MaxBoxes"/>; none: unlimited).
 		/// </summary>
@@ -60,6 +40,26 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			}
 
 			return new ClipRegion(packed[0], packed[1], packed[2], packed[3], keepMask, boxes.Length);
+		}
+
+		private readonly PackedClipBoxData _box0, _box1, _box2, _box3;
+
+		/// <summary>
+		/// Bit i set: box i is a keep box (else a subtract box).
+		/// </summary>
+		private readonly int _keepMask;
+
+		private readonly int _count;
+
+		private ClipRegion(PackedClipBoxData box0, PackedClipBoxData box1, PackedClipBoxData box2, PackedClipBoxData box3,
+			int keepMask, int count)
+		{
+			_box0 = box0;
+			_box1 = box1;
+			_box2 = box2;
+			_box3 = box3;
+			_keepMask = keepMask;
+			_count = count;
 		}
 
 		/// <summary>

@@ -69,17 +69,11 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 		private static readonly Dictionary<MirrorKey, LightGpuMirror> Mirrors = new();
 
 		/// <summary>
-		/// Between <c>beginContextRendering</c> and <c>endContextRendering</c>: mirrors released then are kept (and
-		/// disposed at the end of the frame unless acquired again), see <see cref="Release"/>.
-		/// </summary>
-		private static bool _renderingFrame;
-
-		/// <summary>
 		/// Reused by <see cref="OnEndContextRendering"/> to collect mirrors left unreferenced during the frame.
 		/// </summary>
 		private static readonly List<LightGpuMirror> Unreferenced = new();
 
-		internal static int MirrorCount => Mirrors.Count;
+		private static readonly Dictionary<object, (LightStore Store, string Stack)> TracedHolders = new();
 
 		/// <summary>
 		/// Editor only, for tests: when true, holders that call <see cref="TraceHolder"/> are recorded with the stack that
@@ -88,7 +82,46 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 		/// </summary>
 		internal static bool TraceHoldersForTests;
 
-		private static readonly Dictionary<object, (LightStore Store, string Stack)> TracedHolders = new();
+		/// <summary>
+		/// Between <c>beginContextRendering</c> and <c>endContextRendering</c>: mirrors released then are kept (and
+		/// disposed at the end of the frame unless acquired again), see <see cref="Release"/>.
+		/// </summary>
+		private static bool _renderingFrame;
+
+		internal static int MirrorCount => Mirrors.Count;
+
+		/// <summary>
+		/// Returns the mirror of <paramref name="store"/>, creating it if needed. Pair with <see cref="Release"/>.
+		/// </summary>
+		/// <param name="initialCapacity">Spot light capacity hint, used only when the mirror is created; buffers grow as
+		/// needed.</param>
+		/// <param name="initialClipBoxCapacity">Clip box capacity hint, likewise.</param>
+		/// <param name="ringLength">Buffers per ring of per-frame data (<see cref="MinimumRingLength"/> to
+		/// <see cref="MaximumRingLength"/>), likewise used only when the mirror is created.</param>
+		/// <param name="constantBuffers">For passes drawing through constant buffers: a mirror without GPU buffers, which
+		/// only syncs the store's dynamic lights and boxes each frame (the passes gather what they draw from the store).
+		/// One mirror per store and kind.</param>
+		/// <param name="initialPointCapacity">Point light capacity hint, likewise.</param>
+		public static LightGpuMirror Acquire(LightStore store, int initialCapacity, int initialClipBoxCapacity,
+			int ringLength = DefaultRingLength, bool constantBuffers = false, int initialPointCapacity = MinimumCapacity)
+		{
+			if (store == null)
+				throw new ArgumentNullException(nameof(store));
+
+			var key = new MirrorKey(store, constantBuffers);
+			if (Mirrors.TryGetValue(key, out var mirror) == false)
+			{
+				mirror = new LightGpuMirror(store, initialCapacity, initialPointCapacity, initialClipBoxCapacity, ringLength,
+					constantBuffers);
+				Mirrors.Add(key, mirror);
+
+				if (Mirrors.Count == 1)
+					Subscribe();
+			}
+
+			mirror._refCount++;
+			return mirror;
+		}
 
 		/// <summary>
 		/// Records <paramref name="holder"/> (a pass acquiring a mirror of <paramref name="store"/>) while tracing is on.
@@ -141,39 +174,6 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 			}
 
 			return text.ToString();
-		}
-
-		/// <summary>
-		/// Returns the mirror of <paramref name="store"/>, creating it if needed. Pair with <see cref="Release"/>.
-		/// </summary>
-		/// <param name="initialCapacity">Spot light capacity hint, used only when the mirror is created; buffers grow as
-		/// needed.</param>
-		/// <param name="initialClipBoxCapacity">Clip box capacity hint, likewise.</param>
-		/// <param name="ringLength">Buffers per ring of per-frame data (<see cref="MinimumRingLength"/> to
-		/// <see cref="MaximumRingLength"/>), likewise used only when the mirror is created.</param>
-		/// <param name="constantBuffers">For passes drawing through constant buffers: a mirror without GPU buffers, which
-		/// only syncs the store's dynamic lights and boxes each frame (the passes gather what they draw from the store).
-		/// One mirror per store and kind.</param>
-		/// <param name="initialPointCapacity">Point light capacity hint, likewise.</param>
-		public static LightGpuMirror Acquire(LightStore store, int initialCapacity, int initialClipBoxCapacity,
-			int ringLength = DefaultRingLength, bool constantBuffers = false, int initialPointCapacity = MinimumCapacity)
-		{
-			if (store == null)
-				throw new ArgumentNullException(nameof(store));
-
-			var key = new MirrorKey(store, constantBuffers);
-			if (Mirrors.TryGetValue(key, out var mirror) == false)
-			{
-				mirror = new LightGpuMirror(store, initialCapacity, initialPointCapacity, initialClipBoxCapacity, ringLength,
-					constantBuffers);
-				Mirrors.Add(key, mirror);
-
-				if (Mirrors.Count == 1)
-					Subscribe();
-			}
-
-			mirror._refCount++;
-			return mirror;
 		}
 
 		/// <summary>
@@ -448,15 +448,6 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 			ClipBoxes.CompleteUploads();
 		}
 
-		public void Dispose()
-		{
-			CompleteUploads();
-
-			SpotLights.Dispose();
-			PointLights.Dispose();
-			ClipBoxes.Dispose();
-		}
-
 		/// <summary>
 		/// Constant-buffer mirrors: counts, and the dynamic lights' and boxes' syncs once per frame unless a structured
 		/// mirror of the same store does them (the passes' record gathers read the store after
@@ -482,6 +473,15 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 			}
 
 			JobHandle.ScheduleBatchedJobs();
+		}
+
+		public void Dispose()
+		{
+			CompleteUploads();
+
+			SpotLights.Dispose();
+			PointLights.Dispose();
+			ClipBoxes.Dispose();
 		}
 
 		/// <summary>

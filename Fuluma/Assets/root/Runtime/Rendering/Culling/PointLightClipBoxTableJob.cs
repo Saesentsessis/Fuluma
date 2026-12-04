@@ -52,48 +52,6 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		/// </summary>
 		public NativeArray<int> Stats;
 
-		public void Execute()
-		{
-			for (var box = 0; box < Remap.Length; box++)
-				Remap[box] = -1;
-
-			var used = 0;
-			var needed = 0;
-			var skipped = 0;
-			var storeBoxCount = StoreBoxes.Length / PointLightRecords.BoxRows;
-
-			for (var light = 0; light < LightCount; light++)
-			{
-				var row = PointLightRecords.Row(light);
-				// The references are the data row's zw; its xy (the light data) stay as they are.
-				var data = Records[row + PointLightRecords.DataRow];
-				if (data.z == uint.MaxValue && data.w == uint.MaxValue)
-					continue;
-
-				var fits = true;
-				data.z = Remap16(data.z, storeBoxCount, ref used, ref needed, ref fits);
-				data.w = Remap16(data.w, storeBoxCount, ref used, ref needed, ref fits);
-
-				if (fits)
-				{
-					Records[row + PointLightRecords.DataRow] = data;
-					continue;
-				}
-
-				// Range 0 (the float's bits are 0 too): the proxy collapses onto the light's position and draws nothing.
-				var transform = Records[row];
-				transform.w = 0u;
-				Records[row] = transform;
-				data = Records[row + PointLightRecords.DataRow];
-				Records[row + PointLightRecords.DataRow] = new uint4(data.xy, uint.MaxValue, uint.MaxValue);
-				skipped++;
-			}
-
-			Stats[SkippedLightsStat] = skipped;
-			Stats[UsedBoxesStat] = used;
-			Stats[NeededBoxesStat] = needed;
-		}
-
 		/// <summary>
 		/// Both 16-bit references of <paramref name="pair"/> rewritten to table indices (Subtract bit kept).
 		/// </summary>
@@ -137,6 +95,48 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			}
 
 			return (uint)tableIndex | (reference & SubtractBit);
+		}
+
+		public void Execute()
+		{
+			for (var box = 0; box < Remap.Length; box++)
+				Remap[box] = -1;
+
+			var used = 0;
+			var needed = 0;
+			var skipped = 0;
+			var storeBoxCount = StoreBoxes.Length / PointLightRecords.BoxRows;
+
+			for (var light = 0; light < LightCount; light++)
+			{
+				var row = PointLightRecords.Row(light);
+				// The references are the data row's zw; its xy (the light data) stay as they are.
+				var data = Records[row + PointLightRecords.DataRow];
+				if (data.z == uint.MaxValue && data.w == uint.MaxValue)
+					continue;
+
+				var fits = true;
+				data.z = Remap16(data.z, storeBoxCount, ref used, ref needed, ref fits);
+				data.w = Remap16(data.w, storeBoxCount, ref used, ref needed, ref fits);
+
+				if (fits)
+				{
+					Records[row + PointLightRecords.DataRow] = data;
+					continue;
+				}
+
+				// Range 0 (the float's bits are 0 too): the proxy collapses onto the light's position and draws nothing.
+				var transform = Records[row];
+				transform.w = 0u;
+				Records[row] = transform;
+				data = Records[row + PointLightRecords.DataRow];
+				Records[row + PointLightRecords.DataRow] = new uint4(data.xy, uint.MaxValue, uint.MaxValue);
+				skipped++;
+			}
+
+			Stats[SkippedLightsStat] = skipped;
+			Stats[UsedBoxesStat] = used;
+			Stats[NeededBoxesStat] = needed;
 		}
 	}
 }

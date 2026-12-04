@@ -24,39 +24,6 @@ namespace Saesentsessis.Fuluma.Editor.Proxy
 		private static readonly string[] OctahedronPaths = { "resolution", "mapping" };
 		private static readonly string[] BandedPaths = { "bandResolutions" };
 
-		/// <inheritdoc/>
-		public override float GetPropertyHeight(SerializedProperty property, GUIContent label)
-		{
-			var height = EditorGUIUtility.singleLineHeight;
-			if (!property.isExpanded)
-				return height;
-
-			height += ChildrenHeight(property, CommonPaths);
-			height += ChildrenHeight(property, MeshPaths(property));
-			return height;
-		}
-
-		/// <inheritdoc/>
-		public override void OnGUI(Rect position, SerializedProperty property, GUIContent label)
-		{
-			EditorGUI.BeginProperty(position, label, property);
-
-			var line = new Rect(position.x, position.y, position.width, EditorGUIUtility.singleLineHeight);
-			property.isExpanded = EditorGUI.Foldout(line, property.isExpanded, label, true);
-
-			if (property.isExpanded)
-			{
-				using (new EditorGUI.IndentLevelScope())
-				{
-					var y = line.yMax;
-					y = DrawChildren(position, y, property, CommonPaths);
-					DrawChildren(position, y, property, MeshPaths(property));
-				}
-			}
-
-			EditorGUI.EndProperty();
-		}
-
 		/// <summary>
 		/// The fields of the LOD's current mesh.
 		/// </summary>
@@ -94,6 +61,39 @@ namespace Saesentsessis.Fuluma.Editor.Proxy
 			}
 
 			return y;
+		}
+
+		/// <inheritdoc/>
+		public override void OnGUI(Rect position, SerializedProperty property, GUIContent label)
+		{
+			EditorGUI.BeginProperty(position, label, property);
+
+			var line = new Rect(position.x, position.y, position.width, EditorGUIUtility.singleLineHeight);
+			property.isExpanded = EditorGUI.Foldout(line, property.isExpanded, label, true);
+
+			if (property.isExpanded)
+			{
+				using (new EditorGUI.IndentLevelScope())
+				{
+					var y = line.yMax;
+					y = DrawChildren(position, y, property, CommonPaths);
+					DrawChildren(position, y, property, MeshPaths(property));
+				}
+			}
+
+			EditorGUI.EndProperty();
+		}
+
+		/// <inheritdoc/>
+		public override float GetPropertyHeight(SerializedProperty property, GUIContent label)
+		{
+			var height = EditorGUIUtility.singleLineHeight;
+			if (!property.isExpanded)
+				return height;
+
+			height += ChildrenHeight(property, CommonPaths);
+			height += ChildrenHeight(property, MeshPaths(property));
+			return height;
 		}
 	}
 }

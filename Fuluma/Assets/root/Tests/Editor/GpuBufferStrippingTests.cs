@@ -44,34 +44,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			return FulumaShaderStrippingSource.VariantsOf(schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.GpuBufferType)));
 		}
 
-		/// <summary>
-		/// An in-memory URP asset whose renderer holds one Fuluma feature with <paramref name="type"/>.
-		/// </summary>
-		private sealed class FeatureAsset : IDisposable
-		{
-			public FeatureAsset(GpuBufferType type)
-			{
-				Feature = ScriptableObject.CreateInstance<FulumaRenderFeature>();
-				Feature.name = "Test Feature";
-				Feature.GpuBufferType = type;
-				Renderer = ScriptableObject.CreateInstance<UniversalRendererData>();
-				Renderer.rendererFeatures.Add(Feature);
-				Asset = UniversalRenderPipelineAsset.Create(Renderer);
-			}
-
-			public FulumaRenderFeature Feature { get; }
-			public UniversalRendererData Renderer { get; }
-			public UniversalRenderPipelineAsset Asset { get; }
-			public IReadOnlyList<RenderPipelineAsset> Assets => new RenderPipelineAsset[] { Asset };
-
-			public void Dispose()
-			{
-				Object.DestroyImmediate(Asset);
-				Object.DestroyImmediate(Renderer);
-				Object.DestroyImmediate(Feature);
-			}
-		}
-
 		private static ShaderStrippingSettings CustomDenying(params int[] bufferTypeValues)
 		{
 			var settings = new ShaderStrippingSettings { Mode = StrippingMode.Custom };
@@ -81,6 +53,12 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				settings.DefaultSelection.Deny(schema, group, value);
 
 			return settings;
+		}
+
+		private static ShaderCompilerPlatform ShaderCompilerPlatformOf(GraphicsDeviceType api)
+		{
+			Assert.IsTrue(GraphicsApiPlatforms.TryGetCompilerPlatform(api, out var platform), api.ToString());
+			return platform;
 		}
 
 		// ---------- Tests ----------
@@ -368,12 +346,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			}
 		}
 
-		private static ShaderCompilerPlatform ShaderCompilerPlatformOf(GraphicsDeviceType api)
-		{
-			Assert.IsTrue(GraphicsApiPlatforms.TryGetCompilerPlatform(api, out var platform), api.ToString());
-			return platform;
-		}
-
 		/// <summary>
 		/// The build check has nothing to say when no pipeline asset holds a Fuluma feature, when every feature is
 		/// inactive (unless inactive sources are counted), when the build has no graphics API it knows, or outside Custom
@@ -434,6 +406,34 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.AreEqual("structured buffer and 16 KB constant buffer and 64 KB constant buffer",
 				FulumaBufferTypeBuildCheck.NamesOf(All));
 			Assert.AreEqual("64 KB constant buffer", FulumaBufferTypeBuildCheck.NamesOf(Large));
+		}
+
+		/// <summary>
+		/// An in-memory URP asset whose renderer holds one Fuluma feature with <paramref name="type"/>.
+		/// </summary>
+		private sealed class FeatureAsset : IDisposable
+		{
+			public FeatureAsset(GpuBufferType type)
+			{
+				Feature = ScriptableObject.CreateInstance<FulumaRenderFeature>();
+				Feature.name = "Test Feature";
+				Feature.GpuBufferType = type;
+				Renderer = ScriptableObject.CreateInstance<UniversalRendererData>();
+				Renderer.rendererFeatures.Add(Feature);
+				Asset = UniversalRenderPipelineAsset.Create(Renderer);
+			}
+
+			public FulumaRenderFeature Feature { get; }
+			public UniversalRendererData Renderer { get; }
+			public UniversalRenderPipelineAsset Asset { get; }
+			public IReadOnlyList<RenderPipelineAsset> Assets => new RenderPipelineAsset[] { Asset };
+
+			public void Dispose()
+			{
+				Object.DestroyImmediate(Asset);
+				Object.DestroyImmediate(Renderer);
+				Object.DestroyImmediate(Feature);
+			}
 		}
 	}
 }

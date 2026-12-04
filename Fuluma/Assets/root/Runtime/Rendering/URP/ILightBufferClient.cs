@@ -43,7 +43,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// <summary>
 		/// Records the draws of the pass's lights for the buffer into <paramref name="targets"/>.
 		/// </summary>
-		void RecordLowResolutionDraw(RenderGraph renderGraph, ContextContainer frameData, in DownsampledLightBuffer.Targets targets);
+		void RecordLowResolutionDraw(RenderGraph renderGraph, ContextContainer frameData, in LightBufferTargets targets);
 #endif
 
 #if FULUMA_COMPATIBILITY_PATH

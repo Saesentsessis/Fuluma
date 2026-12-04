@@ -27,6 +27,209 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			yield return FulumaShaderKeywords.LightBuffer;
 		}
 
+		private static DrawSetup[] DrawSetups() => new[]
+		{
+			new DrawSetup { Name = "defaults" },
+			new DrawSetup { Name = "MSAA 4", Msaa = 4 },
+			new DrawSetup { Name = "no scene depth", SceneDepth = false },
+			new DrawSetup { Name = "buffer 0.5, depth aware", Scale = 0.5f },
+			new DrawSetup { Name = "buffer 0.5, large only, bilinear", Scale = 0.5f, Lights = LightBufferLights.LargeOnly, Upsample = LightBufferUpsample.Bilinear },
+			new DrawSetup { Name = "buffer 0.25, before opaques", Scale = 0.25f, Timing = LightBufferTiming.BeforeOpaques },
+			new DrawSetup { Name = "buffer 0.5, large only, before opaques", Scale = 0.5f, Lights = LightBufferLights.LargeOnly, Timing = LightBufferTiming.BeforeOpaques },
+			new DrawSetup { Name = "buffer 0.5, auto timing", Scale = 0.5f, Timing = LightBufferTiming.Auto },
+			new DrawSetup { Name = "buffer 0.5, MSAA 4", Scale = 0.5f, Msaa = 4 },
+			new DrawSetup { Name = "buffer 0.5, large only, MSAA 4", Scale = 0.5f, Lights = LightBufferLights.LargeOnly, Msaa = 4 },
+			new DrawSetup { Name = "buffer 0.5, no scene depth", Scale = 0.5f, SceneDepth = false },
+			new DrawSetup { Name = "clip boxes off", ClipBoxes = false },
+			new DrawSetup { Name = "general clip variant forced", ForceGeneralClipVariant = true },
+			new DrawSetup { Name = "near fade off", NearFade = false },
+			new DrawSetup { Name = "wide cones", WideCones = true },
+			new DrawSetup { Name = "Henyey-Greenstein, Fast LODs", Phase = ScatteringPhase.HenyeyGreenstein, FastLods = true },
+			new DrawSetup { Name = "isotropic, Fast LODs", FastLods = true },
+			new DrawSetup { Name = "Unity falloff, point lamp", Falloff = DistanceFalloff.Unity, Glare = LampGlare.Point },
+			new DrawSetup { Name = "prefer structured", BufferType = GpuBufferType.PreferStructured },
+			new DrawSetup { Name = "constant buffers", BufferType = GpuBufferType.Constant },
+			new DrawSetup { Name = "constant buffers, 16 KB windows, large only", BufferType = GpuBufferType.Constant, SmallConstantWindow = true, Scale = 0.5f, Lights = LightBufferLights.LargeOnly },
+			new DrawSetup { Name = "constant buffers, MSAA 4, everything on", BufferType = GpuBufferType.Constant, Msaa = 4, WideCones = true, Phase = ScatteringPhase.HenyeyGreenstein, Falloff = DistanceFalloff.Unity, Glare = LampGlare.Point, FastLods = true, Scale = 0.5f },
+			new DrawSetup { Name = "structured, everything on, no near fade", BufferType = GpuBufferType.PreferStructured, WideCones = true, Phase = ScatteringPhase.HenyeyGreenstein, Falloff = DistanceFalloff.Unity, Glare = LampGlare.Point, FastLods = true, Scale = 0.5f, Lights = LightBufferLights.LargeOnly, NearFade = false }
+		};
+
+		/// <summary>
+		/// Renders the test scene with <paramref name="setup"/> through newly created passes (static lights, then dynamic
+		/// ones) and checks every Fuluma material against the feature's Automatic patterns.
+		/// </summary>
+		/// <returns>The number of materials checked.</returns>
+		private static int DrawAndCheck(DrawSetup setup, HashSet<string> seenKeywords)
+		{
+			var spotDescriptor = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();
+			spotDescriptor.SetLods(new[]
+			{
+				new SpotLightProxyDescriptor(0.2f, LightQuality.Accurate, 16, 12, 9, 7, 4),
+				new SpotLightProxyDescriptor(0f, LightQuality.Fast, 10, 7, 4)
+			});
+			var pointDescriptor = ScriptableObject.CreateInstance<PointLightProxyArrayDescriptor>();
+			pointDescriptor.SetLods(new[]
+			{
+				PointLightProxyDescriptor.Octahedron(0.2f, 3),
+				PointLightProxyDescriptor.Octahedron(0f, 1, LightQuality.Fast)
+			});
+
+			var scene = new RenderScene(setup.Msaa, 64);
+			var feature = scene.Feature;
+			var checkedMaterials = new HashSet<Material>();
+
+			try
+			{
+				if (setup.FastLods)
+				{
+					scene.UseProxyDescriptor(spotDescriptor);
+					scene.UsePointLightDescriptor(pointDescriptor);
+				}
+
+				if (setup.BufferType.HasValue)
+					scene.UseGpuBufferType(setup.BufferType.Value, setup.SmallConstantWindow);
+
+				scene.UseSceneDepth(setup.SceneDepth);
+				scene.UseLightBufferScale(setup.Scale);
+				scene.UseLightBufferLights(setup.Lights);
+				scene.UseLightBufferUpsample(setup.Upsample);
+				scene.UseLightBufferTiming(setup.Timing);
+				scene.UseClipBoxes(setup.ClipBoxes);
+				scene.UseNearPlaneFade(setup.NearFade, 0.5f);
+				scene.UseWideConePrecision(setup.WideCones);
+				scene.UseScattering(setup.Phase, 0.6f, setup.Falloff, setup.Glare);
+				feature.ForceGeneralClipVariant = setup.ForceGeneralClipVariant;
+				AddLightsOfEveryKind(scene);
+
+				// New passes: only this setup's materials exist afterwards.
+				feature.Create();
+
+				void Check()
+				{
+					var spot = FulumaShaderStrippingSource.SpotLightPattern(feature, null);
+					var point = FulumaShaderStrippingSource.PointLightPattern(feature, null);
+					var lightBuffer = FulumaShaderStrippingSource.LightBufferPattern(feature);
+
+					foreach (var material in Resources.FindObjectsOfTypeAll<Material>())
+					{
+						var shader = material.shader;
+						if (shader == null || checkedMaterials.Contains(material))
+							continue;
+
+						if (shader.name == FulumaShaderKeywords.SpotLightShaderName)
+							AssertKept(material, FulumaShaderKeywords.SpotLight, spot, setup.Name, seenKeywords);
+						else if (shader.name == FulumaShaderKeywords.PointLightShaderName)
+							AssertKept(material, FulumaShaderKeywords.PointLight, point, setup.Name, seenKeywords);
+						else if (shader.name == FulumaShaderKeywords.LightBufferShaderName)
+							AssertKept(material, FulumaShaderKeywords.LightBuffer, lightBuffer, setup.Name, seenKeywords);
+						else
+							continue;
+
+						checkedMaterials.Add(material);
+					}
+				}
+
+				// Twice each: the light buffer's passes follow the camera's previous culling.
+				scene.RenderLightContribution();
+				var picture = scene.RenderLightContribution(Check);
+				Assert.Greater(PictureComparison.TotalGlow(picture), 1.0, $"'{setup.Name}': the scene should glow.");
+
+				scene.UseDynamicLights(true);
+				scene.RenderLightContribution();
+				scene.RenderLightContribution(Check);
+
+				Assert.GreaterOrEqual(checkedMaterials.Count, 2, $"'{setup.Name}': the spot and point passes should have materials.");
+				return checkedMaterials.Count;
+			}
+			finally
+			{
+				scene.Dispose();
+				Object.DestroyImmediate(spotDescriptor);
+				Object.DestroyImmediate(pointDescriptor);
+			}
+		}
+
+		/// <summary>
+		/// In every group of the schema, the value the material has (the keyword it has enabled, else the group's value
+		/// without a keyword) is one the pattern keeps.
+		/// </summary>
+		private static void AssertKept(Material material, ShaderKeywordSchema schema, VariantBits pattern, string setup,
+			HashSet<string> seenKeywords)
+		{
+			for (var g = 0; g < schema.Groups.Count; g++)
+			{
+				var group = schema.Groups[g];
+				var value = -1;
+
+				for (var v = 0; v < group.Count; v++)
+				{
+					var keyword = group.Values[v].Keyword;
+					if (keyword == null || material.IsKeywordEnabled(keyword) == false)
+						continue;
+
+					Assert.AreEqual(-1, value, $"'{setup}': {schema.DisplayName} material has two keywords of '{group.DisplayName}'.");
+					value = v;
+					seenKeywords.Add(keyword);
+				}
+
+				if (value < 0)
+					value = group.NoneIndex;
+
+				Assert.GreaterOrEqual(value, 0, $"'{setup}': {schema.DisplayName} material has no keyword of '{group.DisplayName}', which has no keyword-less value.");
+
+				var kept = schema.GetValues(pattern, g);
+				Assert.IsTrue((kept & (1UL << value)) != 0UL,
+					$"'{setup}': a {schema.DisplayName} material draws with '{group.DisplayName}' = '{group.Values[value].DisplayName}', " +
+					$"which the Automatic pattern strips (kept values: 0b{System.Convert.ToString((long)kept, 2)}; material keywords: " +
+					$"{string.Join(" ", material.shaderKeywords)}).");
+			}
+		}
+
+		/// <summary>
+		/// Spot and point lights of every clip class in front of the camera, one of each around the camera (inside pass)
+		/// and one of each far away (small on screen: the second LOD, and full resolution with LargeOnly).
+		/// </summary>
+		private static void AddLightsOfEveryKind(RenderScene scene)
+		{
+			var room = scene.AddClipBox(Matrix4x4.Translate(new Vector3(0f, 0f, 7f)), new ClipBoxData { Size = new Vector3(14f, 10f, 10f) });
+			var hall = scene.AddClipBox(Matrix4x4.Translate(new Vector3(0f, 0f, 14f)), new ClipBoxData { Size = new Vector3(14f, 10f, 6f) });
+			var hole = scene.AddClipBox(Matrix4x4.Translate(new Vector3(0f, 3f, 7f)), new ClipBoxData { Size = new Vector3(14f, 1f, 10f) });
+			var pillar = scene.AddClipBox(Matrix4x4.Translate(new Vector3(0f, -3f, 7f)), new ClipBoxData { Size = new Vector3(14f, 1f, 10f) });
+
+			// One set of references per clip class: none, one box, keep minus subtract, two keeps, two subtracts, general.
+			var classes = new[]
+			{
+				new ClipBoxReference[0],
+				new[] { ClipBoxReference.Keep(room) },
+				new[] { ClipBoxReference.Keep(room), ClipBoxReference.Subtract(hole) },
+				new[] { ClipBoxReference.Keep(room), ClipBoxReference.Keep(hall) },
+				new[] { ClipBoxReference.Subtract(hole), ClipBoxReference.Subtract(pillar) },
+				new[] { ClipBoxReference.Keep(room), ClipBoxReference.Subtract(hole), ClipBoxReference.Subtract(pillar) }
+			};
+
+			for (var i = 0; i < classes.Length; i++)
+			{
+				var x = -5f + 2f * i;
+				scene.AddLight(new Vector3(x, -1.5f, 6f), Quaternion.LookRotation(Vector3.up), RenderScene.DefaultTestLight(), classes[i]);
+				scene.AddPointLight(new Vector3(x, 1.5f, 7f), RenderScene.DefaultTestPointLight(), classes[i]);
+			}
+
+			var around = RenderScene.DefaultTestLight();
+			around.Range = 5f;
+			scene.AddLight(new Vector3(0.3f, -0.2f, -0.6f), Quaternion.LookRotation(new Vector3(0.1f, 0.1f, 1f)), around);
+			scene.AddPointLight(new Vector3(0.5f, 0.3f, 1f), RenderScene.DefaultTestPointLight());
+
+			var far = RenderScene.DefaultTestLight();
+			far.Range = 3f;
+			far.Intensity *= 20f;
+			scene.AddLight(new Vector3(2f, 2f, 30f), Quaternion.LookRotation(new Vector3(-0.3f, -1f, 0.2f)), far);
+
+			var farPoint = RenderScene.DefaultTestPointLight();
+			farPoint.Range = 2f;
+			farPoint.Intensity = 20f;
+			scene.AddPointLight(new Vector3(-4f, -2f, 28f), farPoint);
+		}
+
 		// A keyword added to a shader but not to its schema would be invisible to stripping (variants differing only in it
 		// share a fate); one in the schema but not the shader makes stripping keep everything. Both directions must match.
 		[TestCaseSource(nameof(Schemas))]
@@ -255,59 +458,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		// ---------- The Automatic pattern against what the passes draw with ----------
 
 		/// <summary>
-		/// One way of configuring the feature for <see cref="AutomaticPattern_KeepsEveryVariantThePassesDrawWith"/>.
-		/// Defaults: scene depth, full resolution, no MSAA, clip boxes, near fade, isotropic and range-scaled, the
-		/// renderer's GPU buffer type.
-		/// </summary>
-		private sealed class DrawSetup
-		{
-			public string Name;
-			public int Msaa = 1;
-			public bool SceneDepth = true;
-			public float Scale = 1f;
-			public LightBufferLights Lights = LightBufferLights.All;
-			public LightBufferUpsample Upsample = LightBufferUpsample.DepthAware;
-			public LightBufferTiming Timing = LightBufferTiming.AfterOpaques;
-			public bool ClipBoxes = true;
-			public bool ForceGeneralClipVariant;
-			public bool NearFade = true;
-			public bool WideCones;
-			public ScatteringPhase Phase = ScatteringPhase.Isotropic;
-			public DistanceFalloff Falloff = DistanceFalloff.RangeScaled;
-			public LampGlare Glare = LampGlare.None;
-			public bool FastLods;
-			public GpuBufferType? BufferType;
-			public bool SmallConstantWindow;
-		}
-
-		private static DrawSetup[] DrawSetups() => new[]
-		{
-			new DrawSetup { Name = "defaults" },
-			new DrawSetup { Name = "MSAA 4", Msaa = 4 },
-			new DrawSetup { Name = "no scene depth", SceneDepth = false },
-			new DrawSetup { Name = "buffer 0.5, depth aware", Scale = 0.5f },
-			new DrawSetup { Name = "buffer 0.5, large only, bilinear", Scale = 0.5f, Lights = LightBufferLights.LargeOnly, Upsample = LightBufferUpsample.Bilinear },
-			new DrawSetup { Name = "buffer 0.25, before opaques", Scale = 0.25f, Timing = LightBufferTiming.BeforeOpaques },
-			new DrawSetup { Name = "buffer 0.5, large only, before opaques", Scale = 0.5f, Lights = LightBufferLights.LargeOnly, Timing = LightBufferTiming.BeforeOpaques },
-			new DrawSetup { Name = "buffer 0.5, auto timing", Scale = 0.5f, Timing = LightBufferTiming.Auto },
-			new DrawSetup { Name = "buffer 0.5, MSAA 4", Scale = 0.5f, Msaa = 4 },
-			new DrawSetup { Name = "buffer 0.5, large only, MSAA 4", Scale = 0.5f, Lights = LightBufferLights.LargeOnly, Msaa = 4 },
-			new DrawSetup { Name = "buffer 0.5, no scene depth", Scale = 0.5f, SceneDepth = false },
-			new DrawSetup { Name = "clip boxes off", ClipBoxes = false },
-			new DrawSetup { Name = "general clip variant forced", ForceGeneralClipVariant = true },
-			new DrawSetup { Name = "near fade off", NearFade = false },
-			new DrawSetup { Name = "wide cones", WideCones = true },
-			new DrawSetup { Name = "Henyey-Greenstein, Fast LODs", Phase = ScatteringPhase.HenyeyGreenstein, FastLods = true },
-			new DrawSetup { Name = "isotropic, Fast LODs", FastLods = true },
-			new DrawSetup { Name = "Unity falloff, point lamp", Falloff = DistanceFalloff.Unity, Glare = LampGlare.Point },
-			new DrawSetup { Name = "prefer structured", BufferType = GpuBufferType.PreferStructured },
-			new DrawSetup { Name = "constant buffers", BufferType = GpuBufferType.Constant },
-			new DrawSetup { Name = "constant buffers, 16 KB windows, large only", BufferType = GpuBufferType.Constant, SmallConstantWindow = true, Scale = 0.5f, Lights = LightBufferLights.LargeOnly },
-			new DrawSetup { Name = "constant buffers, MSAA 4, everything on", BufferType = GpuBufferType.Constant, Msaa = 4, WideCones = true, Phase = ScatteringPhase.HenyeyGreenstein, Falloff = DistanceFalloff.Unity, Glare = LampGlare.Point, FastLods = true, Scale = 0.5f },
-			new DrawSetup { Name = "structured, everything on, no near fade", BufferType = GpuBufferType.PreferStructured, WideCones = true, Phase = ScatteringPhase.HenyeyGreenstein, Falloff = DistanceFalloff.Unity, Glare = LampGlare.Point, FastLods = true, Scale = 0.5f, Lights = LightBufferLights.LargeOnly, NearFade = false }
-		};
-
-		/// <summary>
 		/// In Automatic mode a player build keeps only the variants <see cref="FulumaShaderStrippingSource"/> derives from
 		/// each feature's settings. The tests above compare those patterns with expectations written by hand; this one
 		/// compares them with what the passes do: for a list of feature setups (scene depth, light buffer scale, lights,
@@ -365,179 +515,29 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		}
 
 		/// <summary>
-		/// Renders the test scene with <paramref name="setup"/> through newly created passes (static lights, then dynamic
-		/// ones) and checks every Fuluma material against the feature's Automatic patterns.
+		/// One way of configuring the feature for <see cref="AutomaticPattern_KeepsEveryVariantThePassesDrawWith"/>.
+		/// Defaults: scene depth, full resolution, no MSAA, clip boxes, near fade, isotropic and range-scaled, the
+		/// renderer's GPU buffer type.
 		/// </summary>
-		/// <returns>The number of materials checked.</returns>
-		private static int DrawAndCheck(DrawSetup setup, HashSet<string> seenKeywords)
+		private sealed class DrawSetup
 		{
-			var spotDescriptor = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();
-			spotDescriptor.SetLods(new[]
-			{
-				new SpotLightProxyDescriptor(0.2f, LightQuality.Accurate, 16, 12, 9, 7, 4),
-				new SpotLightProxyDescriptor(0f, LightQuality.Fast, 10, 7, 4)
-			});
-			var pointDescriptor = ScriptableObject.CreateInstance<PointLightProxyArrayDescriptor>();
-			pointDescriptor.SetLods(new[]
-			{
-				PointLightProxyDescriptor.Octahedron(0.2f, 3),
-				PointLightProxyDescriptor.Octahedron(0f, 1, LightQuality.Fast)
-			});
-
-			var scene = new RenderScene(setup.Msaa, 64);
-			var feature = scene.Feature;
-			var checkedMaterials = new HashSet<Material>();
-
-			try
-			{
-				if (setup.FastLods)
-				{
-					scene.UseProxyDescriptor(spotDescriptor);
-					scene.UsePointLightDescriptor(pointDescriptor);
-				}
-
-				if (setup.BufferType.HasValue)
-					scene.UseGpuBufferType(setup.BufferType.Value, setup.SmallConstantWindow);
-
-				scene.UseSceneDepth(setup.SceneDepth);
-				scene.UseLightBufferScale(setup.Scale);
-				scene.UseLightBufferLights(setup.Lights);
-				scene.UseLightBufferUpsample(setup.Upsample);
-				scene.UseLightBufferTiming(setup.Timing);
-				scene.UseClipBoxes(setup.ClipBoxes);
-				scene.UseNearPlaneFade(setup.NearFade, 0.5f);
-				scene.UseWideConePrecision(setup.WideCones);
-				scene.UseScattering(setup.Phase, 0.6f, setup.Falloff, setup.Glare);
-				feature.ForceGeneralClipVariant = setup.ForceGeneralClipVariant;
-				AddLightsOfEveryKind(scene);
-
-				// New passes: only this setup's materials exist afterwards.
-				feature.Create();
-
-				void Check()
-				{
-					var spot = FulumaShaderStrippingSource.SpotLightPattern(feature, null);
-					var point = FulumaShaderStrippingSource.PointLightPattern(feature, null);
-					var lightBuffer = FulumaShaderStrippingSource.LightBufferPattern(feature);
-
-					foreach (var material in Resources.FindObjectsOfTypeAll<Material>())
-					{
-						var shader = material.shader;
-						if (shader == null || checkedMaterials.Contains(material))
-							continue;
-
-						if (shader.name == FulumaShaderKeywords.SpotLightShaderName)
-							AssertKept(material, FulumaShaderKeywords.SpotLight, spot, setup.Name, seenKeywords);
-						else if (shader.name == FulumaShaderKeywords.PointLightShaderName)
-							AssertKept(material, FulumaShaderKeywords.PointLight, point, setup.Name, seenKeywords);
-						else if (shader.name == FulumaShaderKeywords.LightBufferShaderName)
-							AssertKept(material, FulumaShaderKeywords.LightBuffer, lightBuffer, setup.Name, seenKeywords);
-						else
-							continue;
-
-						checkedMaterials.Add(material);
-					}
-				}
-
-				// Twice each: the light buffer's passes follow the camera's previous culling.
-				scene.RenderLightContribution();
-				var picture = scene.RenderLightContribution(Check);
-				Assert.Greater(PictureComparison.TotalGlow(picture), 1.0, $"'{setup.Name}': the scene should glow.");
-
-				scene.UseDynamicLights(true);
-				scene.RenderLightContribution();
-				scene.RenderLightContribution(Check);
-
-				Assert.GreaterOrEqual(checkedMaterials.Count, 2, $"'{setup.Name}': the spot and point passes should have materials.");
-				return checkedMaterials.Count;
-			}
-			finally
-			{
-				scene.Dispose();
-				Object.DestroyImmediate(spotDescriptor);
-				Object.DestroyImmediate(pointDescriptor);
-			}
-		}
-
-		/// <summary>
-		/// In every group of the schema, the value the material has (the keyword it has enabled, else the group's value
-		/// without a keyword) is one the pattern keeps.
-		/// </summary>
-		private static void AssertKept(Material material, ShaderKeywordSchema schema, VariantBits pattern, string setup,
-			HashSet<string> seenKeywords)
-		{
-			for (var g = 0; g < schema.Groups.Count; g++)
-			{
-				var group = schema.Groups[g];
-				var value = -1;
-
-				for (var v = 0; v < group.Count; v++)
-				{
-					var keyword = group.Values[v].Keyword;
-					if (keyword == null || material.IsKeywordEnabled(keyword) == false)
-						continue;
-
-					Assert.AreEqual(-1, value, $"'{setup}': {schema.DisplayName} material has two keywords of '{group.DisplayName}'.");
-					value = v;
-					seenKeywords.Add(keyword);
-				}
-
-				if (value < 0)
-					value = group.NoneIndex;
-
-				Assert.GreaterOrEqual(value, 0, $"'{setup}': {schema.DisplayName} material has no keyword of '{group.DisplayName}', which has no keyword-less value.");
-
-				var kept = schema.GetValues(pattern, g);
-				Assert.IsTrue((kept & (1UL << value)) != 0UL,
-					$"'{setup}': a {schema.DisplayName} material draws with '{group.DisplayName}' = '{group.Values[value].DisplayName}', " +
-					$"which the Automatic pattern strips (kept values: 0b{System.Convert.ToString((long)kept, 2)}; material keywords: " +
-					$"{string.Join(" ", material.shaderKeywords)}).");
-			}
-		}
-
-		/// <summary>
-		/// Spot and point lights of every clip class in front of the camera, one of each around the camera (inside pass)
-		/// and one of each far away (small on screen: the second LOD, and full resolution with LargeOnly).
-		/// </summary>
-		private static void AddLightsOfEveryKind(RenderScene scene)
-		{
-			var room = scene.AddClipBox(Matrix4x4.Translate(new Vector3(0f, 0f, 7f)), new ClipBoxData { Size = new Vector3(14f, 10f, 10f) });
-			var hall = scene.AddClipBox(Matrix4x4.Translate(new Vector3(0f, 0f, 14f)), new ClipBoxData { Size = new Vector3(14f, 10f, 6f) });
-			var hole = scene.AddClipBox(Matrix4x4.Translate(new Vector3(0f, 3f, 7f)), new ClipBoxData { Size = new Vector3(14f, 1f, 10f) });
-			var pillar = scene.AddClipBox(Matrix4x4.Translate(new Vector3(0f, -3f, 7f)), new ClipBoxData { Size = new Vector3(14f, 1f, 10f) });
-
-			// One set of references per clip class: none, one box, keep minus subtract, two keeps, two subtracts, general.
-			var classes = new[]
-			{
-				new ClipBoxReference[0],
-				new[] { ClipBoxReference.Keep(room) },
-				new[] { ClipBoxReference.Keep(room), ClipBoxReference.Subtract(hole) },
-				new[] { ClipBoxReference.Keep(room), ClipBoxReference.Keep(hall) },
-				new[] { ClipBoxReference.Subtract(hole), ClipBoxReference.Subtract(pillar) },
-				new[] { ClipBoxReference.Keep(room), ClipBoxReference.Subtract(hole), ClipBoxReference.Subtract(pillar) }
-			};
-
-			for (var i = 0; i < classes.Length; i++)
-			{
-				var x = -5f + 2f * i;
-				scene.AddLight(new Vector3(x, -1.5f, 6f), Quaternion.LookRotation(Vector3.up), RenderScene.DefaultTestLight(), classes[i]);
-				scene.AddPointLight(new Vector3(x, 1.5f, 7f), RenderScene.DefaultTestPointLight(), classes[i]);
-			}
-
-			var around = RenderScene.DefaultTestLight();
-			around.Range = 5f;
-			scene.AddLight(new Vector3(0.3f, -0.2f, -0.6f), Quaternion.LookRotation(new Vector3(0.1f, 0.1f, 1f)), around);
-			scene.AddPointLight(new Vector3(0.5f, 0.3f, 1f), RenderScene.DefaultTestPointLight());
-
-			var far = RenderScene.DefaultTestLight();
-			far.Range = 3f;
-			far.Intensity *= 20f;
-			scene.AddLight(new Vector3(2f, 2f, 30f), Quaternion.LookRotation(new Vector3(-0.3f, -1f, 0.2f)), far);
-
-			var farPoint = RenderScene.DefaultTestPointLight();
-			farPoint.Range = 2f;
-			farPoint.Intensity = 20f;
-			scene.AddPointLight(new Vector3(-4f, -2f, 28f), farPoint);
+			public string Name;
+			public int Msaa = 1;
+			public bool SceneDepth = true;
+			public float Scale = 1f;
+			public LightBufferLights Lights = LightBufferLights.All;
+			public LightBufferUpsample Upsample = LightBufferUpsample.DepthAware;
+			public LightBufferTiming Timing = LightBufferTiming.AfterOpaques;
+			public bool ClipBoxes = true;
+			public bool ForceGeneralClipVariant;
+			public bool NearFade = true;
+			public bool WideCones;
+			public ScatteringPhase Phase = ScatteringPhase.Isotropic;
+			public DistanceFalloff Falloff = DistanceFalloff.RangeScaled;
+			public LampGlare Glare = LampGlare.None;
+			public bool FastLods;
+			public GpuBufferType? BufferType;
+			public bool SmallConstantWindow;
 		}
 	}
 }

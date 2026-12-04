@@ -15,14 +15,28 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 	internal struct PointLightRawTableResampleJob : IJob
 	{
 		/// <summary>
-		/// How the red channel of a raw table texel is stored (it comes first in the texel).
+		/// How a texture of <paramref name="format"/> is read, for the uncompressed formats whose first channel is red:
+		/// 32 and 16-bit floats, 8 and 16-bit normalized, with 1, 2 or 4 channels. False for every other format (compressed,
+		/// packed, BGRA, integer): the caller bakes the profile's model instead.
 		/// </summary>
-		public enum Texel
+		public static bool TryLayout(GraphicsFormat format, out Texel texel, out int stride)
 		{
-			Float32,
-			Float16,
-			UNorm8,
-			UNorm16
+			switch (format)
+			{
+				case GraphicsFormat.R32_SFloat: texel = Texel.Float32; stride = 4; return true;
+				case GraphicsFormat.R32G32_SFloat: texel = Texel.Float32; stride = 8; return true;
+				case GraphicsFormat.R32G32B32A32_SFloat: texel = Texel.Float32; stride = 16; return true;
+				case GraphicsFormat.R16_SFloat: texel = Texel.Float16; stride = 2; return true;
+				case GraphicsFormat.R16G16_SFloat: texel = Texel.Float16; stride = 4; return true;
+				case GraphicsFormat.R16G16B16A16_SFloat: texel = Texel.Float16; stride = 8; return true;
+				case GraphicsFormat.R8_UNorm: case GraphicsFormat.R8_SRGB: texel = Texel.UNorm8; stride = 1; return true;
+				case GraphicsFormat.R8G8_UNorm: case GraphicsFormat.R8G8_SRGB: texel = Texel.UNorm8; stride = 2; return true;
+				case GraphicsFormat.R8G8B8A8_UNorm: case GraphicsFormat.R8G8B8A8_SRGB: texel = Texel.UNorm8; stride = 4; return true;
+				case GraphicsFormat.R16_UNorm: texel = Texel.UNorm16; stride = 2; return true;
+				case GraphicsFormat.R16G16_UNorm: texel = Texel.UNorm16; stride = 4; return true;
+				case GraphicsFormat.R16G16B16A16_UNorm: texel = Texel.UNorm16; stride = 8; return true;
+				default: texel = default; stride = 0; return false;
+			}
 		}
 
 		/// <summary>
@@ -45,27 +59,18 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		[WriteOnly] public NativeArray<half2> Values;
 
 		/// <summary>
-		/// How a texture of <paramref name="format"/> is read, for the uncompressed formats whose first channel is red:
-		/// 32 and 16-bit floats, 8 and 16-bit normalized, with 1, 2 or 4 channels. False for every other format (compressed,
-		/// packed, BGRA, integer): the caller bakes the profile's model instead.
+		/// The red channel of texel (<paramref name="x"/>, <paramref name="y"/>); <c>ReinterpretLoad</c> on a byte array takes
+		/// a byte offset.
 		/// </summary>
-		public static bool TryLayout(GraphicsFormat format, out Texel texel, out int stride)
+		private float Red(int x, int y)
 		{
-			switch (format)
+			var offset = (y * Width + x) * Stride;
+			switch (Format)
 			{
-				case GraphicsFormat.R32_SFloat: texel = Texel.Float32; stride = 4; return true;
-				case GraphicsFormat.R32G32_SFloat: texel = Texel.Float32; stride = 8; return true;
-				case GraphicsFormat.R32G32B32A32_SFloat: texel = Texel.Float32; stride = 16; return true;
-				case GraphicsFormat.R16_SFloat: texel = Texel.Float16; stride = 2; return true;
-				case GraphicsFormat.R16G16_SFloat: texel = Texel.Float16; stride = 4; return true;
-				case GraphicsFormat.R16G16B16A16_SFloat: texel = Texel.Float16; stride = 8; return true;
-				case GraphicsFormat.R8_UNorm: case GraphicsFormat.R8_SRGB: texel = Texel.UNorm8; stride = 1; return true;
-				case GraphicsFormat.R8G8_UNorm: case GraphicsFormat.R8G8_SRGB: texel = Texel.UNorm8; stride = 2; return true;
-				case GraphicsFormat.R8G8B8A8_UNorm: case GraphicsFormat.R8G8B8A8_SRGB: texel = Texel.UNorm8; stride = 4; return true;
-				case GraphicsFormat.R16_UNorm: texel = Texel.UNorm16; stride = 2; return true;
-				case GraphicsFormat.R16G16_UNorm: texel = Texel.UNorm16; stride = 4; return true;
-				case GraphicsFormat.R16G16B16A16_UNorm: texel = Texel.UNorm16; stride = 8; return true;
-				default: texel = default; stride = 0; return false;
+				case Texel.Float32: return Source.ReinterpretLoad<float>(offset);
+				case Texel.Float16: return Source.ReinterpretLoad<half>(offset);
+				case Texel.UNorm16: return Source.ReinterpretLoad<ushort>(offset) * (1f / 65535f);
+				default: return Source[offset] * (1f / 255f);
 			}
 		}
 
@@ -95,19 +100,14 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		}
 
 		/// <summary>
-		/// The red channel of texel (<paramref name="x"/>, <paramref name="y"/>); <c>ReinterpretLoad</c> on a byte array takes
-		/// a byte offset.
+		/// How the red channel of a raw table texel is stored (it comes first in the texel).
 		/// </summary>
-		private float Red(int x, int y)
+		public enum Texel
 		{
-			var offset = (y * Width + x) * Stride;
-			switch (Format)
-			{
-				case Texel.Float32: return Source.ReinterpretLoad<float>(offset);
-				case Texel.Float16: return Source.ReinterpretLoad<half>(offset);
-				case Texel.UNorm16: return Source.ReinterpretLoad<ushort>(offset) * (1f / 65535f);
-				default: return Source[offset] * (1f / 255f);
-			}
+			Float32,
+			Float16,
+			UNorm8,
+			UNorm16
 		}
 	}
 }

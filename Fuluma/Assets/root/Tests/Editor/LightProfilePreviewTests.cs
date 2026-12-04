@@ -13,6 +13,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 	/// </summary>
 	public class LightProfilePreviewTests
 	{
+		private static PointLightChordModel Model(float anisotropy) => new(anisotropy, DistanceFalloff.RangeScaled, LampGlare.None);
+
 		private LightProfile _profile;
 
 		[SetUp]
@@ -24,8 +26,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			LightProfilePreview.Clear();
 			Object.DestroyImmediate(_profile);
 		}
-
-		private static PointLightChordModel Model(float anisotropy) => new(anisotropy, DistanceFalloff.RangeScaled, LampGlare.None);
 
 		[Test]
 		public void Preview_HasTheTablesShape_AndSpansBlackToWhite()

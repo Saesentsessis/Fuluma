@@ -73,24 +73,6 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		[System.NonSerialized] private bool _seen;
 
 		/// <summary>
-		/// Bumped when what the chord table is baked from changes (source, anisotropy, radial profile, raw table;
-		/// <see cref="MarkChanged"/>): the profile's chord and gradient slices rebake.
-		/// </summary>
-		internal int TableVersion { get; private set; }
-
-		/// <summary>
-		/// Bumped when what only a colored slice adds changes (Blend curve, raw gradient table; <see cref="MarkChanged"/>): the
-		/// profile's colored slice rebakes (<see cref="LookupTableKind.PointColored"/>), a chord slice of it stays.
-		/// </summary>
-		internal int GradientVersion { get; private set; }
-
-		/// <summary>
-		/// Bumped when the colors or the color mode change: no slice rebakes, the passes rewrite the profile's color texels
-		/// (and pick the colored draws by the mode).
-		/// </summary>
-		internal int ColorVersion { get; private set; }
-
-		/// <summary>
 		/// What the lookup tables are baked from.
 		/// </summary>
 		public LightProfileSource Source
@@ -209,6 +191,24 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 				GradientVersion++;
 			}
 		}
+
+		/// <summary>
+		/// Bumped when what the chord table is baked from changes (source, anisotropy, radial profile, raw table;
+		/// <see cref="MarkChanged"/>): the profile's chord and gradient slices rebake.
+		/// </summary>
+		internal int TableVersion { get; private set; }
+
+		/// <summary>
+		/// Bumped when what only a colored slice adds changes (Blend curve, raw gradient table; <see cref="MarkChanged"/>): the
+		/// profile's colored slice rebakes (<see cref="LookupTableKind.PointColored"/>), a chord slice of it stays.
+		/// </summary>
+		internal int GradientVersion { get; private set; }
+
+		/// <summary>
+		/// Bumped when the colors or the color mode change: no slice rebakes, the passes rewrite the profile's color texels
+		/// (and pick the colored draws by the mode).
+		/// </summary>
+		internal int ColorVersion { get; private set; }
 
 		/// <summary>
 		/// Whether the profile draws with its two-color gradient: the mode is on, and a Raw Table profile has its gradient

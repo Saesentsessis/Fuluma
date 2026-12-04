@@ -52,6 +52,67 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			return samples;
 		}
 
+		/// <summary>
+		/// One bake with its latency (recorded, submitted, finished: a 1-texel readback waits for the GPU), the CPU time to
+		/// record and submit, and the GPU time per bake from 100 bakes in one command buffer.
+		/// </summary>
+		private static void MeasureGpuBake(string name, int rows, bool randomWrite, Action<CommandBuffer, RenderTexture, RenderTexture> record)
+		{
+			var target = PointLightChordTableGpuBaker.CreateTable(rows, 1, randomWrite);
+			var segments = PointLightChordTableGpuBakeTests.CreateSegments(target);
+			try
+			{
+				void Sync() => AsyncGPUReadback.Request(target, 0, 0, 1, 0, 1, 0, 1).WaitForCompletion();
+
+				using (var warm = new CommandBuffer())
+				{
+					record(warm, target, segments);
+					Graphics.ExecuteCommandBuffer(warm);
+					Sync();
+				}
+
+				var empty = Time(Sync, 20, warmUp: 0);
+
+				var submit = new double[20];
+				var latency = new double[20];
+				var watch = new Stopwatch();
+				for (var i = 0; i < latency.Length; i++)
+				{
+					using var commands = new CommandBuffer();
+					watch.Restart();
+					record(commands, target, segments);
+					Graphics.ExecuteCommandBuffer(commands);
+					submit[i] = watch.Elapsed.TotalMilliseconds;
+					Sync();
+					latency[i] = watch.Elapsed.TotalMilliseconds;
+				}
+
+				const int batch = 100;
+				var emptyMin = empty.Min();
+				var perBake = new double[5];
+				for (var i = 0; i < perBake.Length; i++)
+				{
+					using var commands = new CommandBuffer();
+					for (var b = 0; b < batch; b++)
+						record(commands, target, segments);
+
+					watch.Restart();
+					Graphics.ExecuteCommandBuffer(commands);
+					Sync();
+					perBake[i] = (watch.Elapsed.TotalMilliseconds - emptyMin) / batch;
+				}
+
+				TestContext.WriteLine($"  {name} {rows} x {2 * rows}: GPU per bake (batch of {batch}) {Percentiles(perBake)}; "
+				                      + $"CPU record + submit {Percentiles(submit)}; one bake incl. readback wait {Percentiles(latency)}; "
+				                      + $"empty readback wait {Percentiles(empty)}");
+			}
+			finally
+			{
+				Object.DestroyImmediate(target);
+				Object.DestroyImmediate(segments);
+			}
+		}
+
 		[Test]
 		public void Benchmark_Bake()
 		{
@@ -148,7 +209,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			// Settings (the feature setters re-apply the scattering: the pass's SetLookupTable + SetScattering, which only
 			// describe the table). CPU bake: the next camera schedules a changed slice's jobs, completes and uploads them
 			// (Benchmark_GpuBake has the GPU bakes). Through the scene, so the asset's settings come back afterwards.
-			scene.UsePointLightLookupTable(PointLightChordTable.Rows, LookupTableBaking.CPU);
+			scene.UsePointLightLookupTable(PointLightChordTable.Rows, LookupTableBaking.Cpu);
 			scene.RenderLightContribution();
 
 			var toggle = false;
@@ -210,66 +271,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		}
 
 		/// <summary>
-		/// One bake with its latency (recorded, submitted, finished: a 1-texel readback waits for the GPU), the CPU time to
-		/// record and submit, and the GPU time per bake from 100 bakes in one command buffer.
-		/// </summary>
-		private static void MeasureGpuBake(string name, int rows, bool randomWrite, Action<CommandBuffer, RenderTexture, RenderTexture> record)
-		{
-			var target = PointLightChordTableGpuBaker.CreateTable(rows, 1, randomWrite);
-			var segments = PointLightChordTableGpuBakeTests.CreateSegments(target);
-			try
-			{
-				void Sync() => AsyncGPUReadback.Request(target, 0, 0, 1, 0, 1, 0, 1).WaitForCompletion();
-
-				using (var warm = new CommandBuffer())
-				{
-					record(warm, target, segments);
-					Graphics.ExecuteCommandBuffer(warm);
-					Sync();
-				}
-
-				var empty = Time(Sync, 20, warmUp: 0);
-
-				var submit = new double[20];
-				var latency = new double[20];
-				var watch = new Stopwatch();
-				for (var i = 0; i < latency.Length; i++)
-				{
-					using var commands = new CommandBuffer();
-					watch.Restart();
-					record(commands, target, segments);
-					Graphics.ExecuteCommandBuffer(commands);
-					submit[i] = watch.Elapsed.TotalMilliseconds;
-					Sync();
-					latency[i] = watch.Elapsed.TotalMilliseconds;
-				}
-
-				const int batch = 100;
-				var emptyMin = empty.Min();
-				var perBake = new double[5];
-				for (var i = 0; i < perBake.Length; i++)
-				{
-					using var commands = new CommandBuffer();
-					for (var b = 0; b < batch; b++)
-						record(commands, target, segments);
-
-					watch.Restart();
-					Graphics.ExecuteCommandBuffer(commands);
-					Sync();
-					perBake[i] = (watch.Elapsed.TotalMilliseconds - emptyMin) / batch;
-				}
-
-				TestContext.WriteLine($"  {name} {rows} x {2 * rows}: GPU per bake (batch of {batch}) {Percentiles(perBake)}; "
-				                      + $"CPU record + submit {Percentiles(submit)}; one bake incl. readback wait {Percentiles(latency)}; "
-				                      + $"empty readback wait {Percentiles(empty)}");
-			}
-			finally
-			{
-				Object.DestroyImmediate(target);
-				Object.DestroyImmediate(segments);
-			}
-		}
-		/// <summary>
 		/// What the chord table holds per baking type, size and slice count: the table and the curve texture as Unity counts
 		/// them (Profiler.GetRuntimeMemorySizeLong; a readable texture counts its CPU copy too), and the transient memory of
 		/// a bake, from the formats.
@@ -283,7 +284,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			try
 			{
 				TestContext.WriteLine($"BENCHMARK chord table memory ({SystemInfo.graphicsDeviceType})");
-				foreach (var baking in new[] { LookupTableBaking.CPU, LookupTableBaking.GPURaster, LookupTableBaking.PreferGPUCompute })
+				foreach (var baking in new[] { LookupTableBaking.Cpu, LookupTableBaking.GpuRaster, LookupTableBaking.PreferGpuCompute })
 				foreach (var rows in new[] { 64, PointLightChordTable.Rows, PointLightChordTable.MaxRows })
 				foreach (var sliceCount in new[] { 1, 5 })
 				{
@@ -317,8 +318,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			// Raster: the R32F segments target. Compute: 256 floats of group shared memory.
 			static string BakeTransient(LookupTableBaking baking, int rows, int columns) => baking switch
 			{
-				LookupTableBaking.CPU => $"values {Kb((long)rows * columns * 4)} + {Kb(columns * 8L)} per worker",
-				LookupTableBaking.GPURaster => $"segments {Kb((long)rows * columns * 4)} (GPU)",
+				LookupTableBaking.Cpu => $"values {Kb((long)rows * columns * 4)} + {Kb(columns * 8L)} per worker",
+				LookupTableBaking.GpuRaster => $"segments {Kb((long)rows * columns * 4)} (GPU)",
 				_ => "1 KB group shared memory (GPU)"
 			};
 		}

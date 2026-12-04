@@ -36,81 +36,6 @@ namespace Saesentsessis.Fuluma.Tests
 	[DefaultExecutionOrder(int.MinValue)]
 	public class SpotLightStressTest : MonoBehaviour
 	{
-		private const int StaticJobBatchSize = 256;
-
-		[Header("Lights")]
-		[SerializeField, Min(1)] private int lightCount = 4096;
-
-		[Tooltip("World-space box the lights are spawned in and kept inside.")]
-		[SerializeField] private Bounds bounds = new(Vector3.zero, new Vector3(100f, 20f, 100f));
-
-		[Tooltip("On: lights follow Transforms (dynamic pool). Off: lights are moved from code (static pool). Applied on Start.")]
-		[SerializeField] private bool dynamicLights = true;
-
-		[Tooltip("Static lights only: push the moved placements with one SetSpotLightPlacements call (on) or one SetSpotLightPlacement call per light (off).")]
-		[SerializeField] private bool batchStaticUpdates = true;
-
-		[Tooltip("Dynamic lights only: lights per hidden root GameObject. A transform job that writes runs each root on one thread, and Unity's per-root scheduling cost grows with the root count.")]
-		[SerializeField, Min(1)] private int lightsPerRoot = 256;
-
-		[Tooltip("Store to add the lights to. Empty: the store the active renderer's FulumaRenderFeature draws.")]
-		[SerializeField] private LightStore store;
-
-		[SerializeField] private Vector2 radiusRange = new(2f, 8f);
-		[SerializeField] private Vector2 outerAngleRange = new(20f, 90f);
-		[SerializeField] private uint seed = 1;
-
-		[Header("Occluders")]
-		[Tooltip("Opaque boxes spawned at random in the box (seeded): scene depth for the lights to hide behind, and geometry for a depth prepass to draw again. 0: none.")]
-		[SerializeField, Min(0)] private int occluderCount;
-
-		[Tooltip("Edge length range of the occluder boxes.")]
-		[SerializeField] private Vector2 occluderSizeRange = new(2f, 10f);
-
-		[Tooltip("Material of the occluder boxes. Without one they draw with the error shader (which has no depth-only pass); in players the material also brings its shader into the build.")]
-		[SerializeField] private Material occluderMaterial;
-
-		[Header("Motion")]
-		[Tooltip("Move and turn the lights every frame. Off: they stay where they are (no job, no store update) until it's turned back on.")]
-		[SerializeField] private bool translateLights = true;
-
-		[Tooltip("Distance each light moves per second, in a random direction every frame.")]
-		[SerializeField, Min(0f)] private float moveSpeed = 2f;
-
-		[Tooltip("Degrees each light turns per second, around a random axis every frame.")]
-		[SerializeField, Min(0f)] private float turnSpeed = 90f;
-
-		[Header("Stats")]
-		[Tooltip("Seconds between refreshes of the on-screen timings (averages over that time).")]
-		[SerializeField, Min(0.05f)] private float updateInterval = 0.5f;
-
-		private LightStore _store;
-
-		/// <summary>
-		/// The renderer feature drawing the lights, for its settings in the stats (may be null).
-		/// </summary>
-		private FulumaRenderFeature _feature;
-		private bool _dynamic;
-		private NativeArray<LightHandle> _handles;
-		private JobHandle _moveJob;
-
-		/// <summary>
-		/// Whether this frame's <c>Update</c> scheduled a move, so <c>LateUpdate</c> completes and pushes it even if
-		/// <see cref="translateLights"/> changed in between.
-		/// </summary>
-		private bool _movingThisFrame;
-
-		// Dynamic lights
-		private GameObject[] _lightObjects;
-		private GameObject _occluders;
-		private TransformAccessArray _transforms;
-
-		// Static lights
-		private NativeArray<Placement> _placements;
-
-		private readonly Stopwatch _stopwatch = new();
-		private readonly LightStats _stats = new();
-
 		/// <summary>
 		/// Player command-line switch that turns <see cref="translateLights"/> off: the lights stay at their seeded spawn
 		/// placement, so GPU traces taken at different resolutions or after different frame counts see the same scene.
@@ -330,6 +255,158 @@ namespace Saesentsessis.Fuluma.Tests
 		/// </summary>
 		public const string SpotProfilesArgument = "-fulumaSpotProfiles";
 
+		private const int StaticJobBatchSize = 256;
+
+		/// <summary>
+		/// The player's switches: its command line, or in a WebGL player (which has none) the page URL's query, e.g.
+		/// <c>index.html?-fulumaPointLods&amp;-fulumaPhase=HenyeyGreenstein</c> (a switch and its value joined by '=').
+		/// </summary>
+		private static string[] Arguments()
+		{
+#if UNITY_WEBGL && !UNITY_EDITOR
+			var url = Application.absoluteURL;
+			var query = url.IndexOf('?');
+			if (query < 0)
+				return System.Array.Empty<string>();
+
+			var arguments = new System.Collections.Generic.List<string>();
+			foreach (var part in url.Substring(query + 1).Split('&'))
+			{
+				if (part.Length == 0)
+					continue;
+
+				var text = System.Uri.UnescapeDataString(part.Replace('+', ' '));
+				var equals = text.IndexOf('=');
+				if (equals < 0)
+				{
+					arguments.Add(text);
+					continue;
+				}
+
+				arguments.Add(text.Substring(0, equals));
+				arguments.Add(text.Substring(equals + 1));
+			}
+
+			return arguments.ToArray();
+#else
+			return System.Environment.GetCommandLineArgs();
+#endif
+		}
+
+		private static bool TryGetArgumentValue(string[] arguments, string name, out string value)
+		{
+			var index = System.Array.IndexOf(arguments, name);
+			value = index >= 0 && index + 1 < arguments.Length ? arguments[index + 1] : null;
+			return value != null;
+		}
+
+		private static void DisposeIfCreated<T>(ref NativeArray<T> array) where T : struct
+		{
+			if (array.IsCreated)
+				array.Dispose();
+
+			array = default;
+		}
+
+		/// <summary>
+		/// The first active <see cref="FulumaRenderFeature"/> in the current URP asset, or null.
+		/// </summary>
+		private static FulumaRenderFeature FindFeature()
+		{
+#if !UNITY_6000_0_OR_NEWER
+			// URP 14 has no public renderer list (the Fuluma2022 profiling project); a feature is loaded with its renderer.
+			foreach (var fuluma in Resources.FindObjectsOfTypeAll<FulumaRenderFeature>())
+				if (fuluma.isActive)
+					return fuluma;
+#else
+			if (GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset asset)
+				foreach (var rendererData in asset.rendererDataList)
+				{
+					if (rendererData == null)
+						continue;
+
+					foreach (var feature in rendererData.rendererFeatures)
+						if (feature is FulumaRenderFeature { isActive: true } fuluma)
+							return fuluma;
+				}
+#endif
+
+			return null;
+		}
+
+		[Header("Lights")]
+		[SerializeField, Min(1)] private int lightCount = 4096;
+
+		[Tooltip("World-space box the lights are spawned in and kept inside.")]
+		[SerializeField] private Bounds bounds = new(Vector3.zero, new Vector3(100f, 20f, 100f));
+
+		[Tooltip("On: lights follow Transforms (dynamic pool). Off: lights are moved from code (static pool). Applied on Start.")]
+		[SerializeField] private bool dynamicLights = true;
+
+		[Tooltip("Static lights only: push the moved placements with one SetSpotLightPlacements call (on) or one SetSpotLightPlacement call per light (off).")]
+		[SerializeField] private bool batchStaticUpdates = true;
+
+		[Tooltip("Dynamic lights only: lights per hidden root GameObject. A transform job that writes runs each root on one thread, and Unity's per-root scheduling cost grows with the root count.")]
+		[SerializeField, Min(1)] private int lightsPerRoot = 256;
+
+		[Tooltip("Store to add the lights to. Empty: the store the active renderer's FulumaRenderFeature draws.")]
+		[SerializeField] private LightStore store;
+
+		[SerializeField] private Vector2 radiusRange = new(2f, 8f);
+		[SerializeField] private Vector2 outerAngleRange = new(20f, 90f);
+		[SerializeField] private uint seed = 1;
+
+		[Header("Occluders")]
+		[Tooltip("Opaque boxes spawned at random in the box (seeded): scene depth for the lights to hide behind, and geometry for a depth prepass to draw again. 0: none.")]
+		[SerializeField, Min(0)] private int occluderCount;
+
+		[Tooltip("Edge length range of the occluder boxes.")]
+		[SerializeField] private Vector2 occluderSizeRange = new(2f, 10f);
+
+		[Tooltip("Material of the occluder boxes. Without one they draw with the error shader (which has no depth-only pass); in players the material also brings its shader into the build.")]
+		[SerializeField] private Material occluderMaterial;
+
+		[Header("Motion")]
+		[Tooltip("Move and turn the lights every frame. Off: they stay where they are (no job, no store update) until it's turned back on.")]
+		[SerializeField] private bool translateLights = true;
+
+		[Tooltip("Distance each light moves per second, in a random direction every frame.")]
+		[SerializeField, Min(0f)] private float moveSpeed = 2f;
+
+		[Tooltip("Degrees each light turns per second, around a random axis every frame.")]
+		[SerializeField, Min(0f)] private float turnSpeed = 90f;
+
+		[Header("Stats")]
+		[Tooltip("Seconds between refreshes of the on-screen timings (averages over that time).")]
+		[SerializeField, Min(0.05f)] private float updateInterval = 0.5f;
+
+		private readonly Stopwatch _stopwatch = new();
+		private readonly LightStats _stats = new();
+
+		private LightStore _store;
+
+		/// <summary>
+		/// The renderer feature drawing the lights, for its settings in the stats (may be null).
+		/// </summary>
+		private FulumaRenderFeature _feature;
+		private bool _dynamic;
+		private NativeArray<LightHandle> _handles;
+		private JobHandle _moveJob;
+
+		/// <summary>
+		/// Whether this frame's <c>Update</c> scheduled a move, so <c>LateUpdate</c> completes and pushes it even if
+		/// <see cref="translateLights"/> changed in between.
+		/// </summary>
+		private bool _movingThisFrame;
+
+		// Dynamic lights
+		private GameObject[] _lightObjects;
+		private GameObject _occluders;
+		private TransformAccessArray _transforms;
+
+		// Static lights
+		private NativeArray<Placement> _placements;
+
 		private SpotLightProxyArrayDescriptor _qualityDescriptor;
 		private SpotLightProxyArrayDescriptor _descriptorBeforeQuality;
 		private PointLightProxyArrayDescriptor _pointQualityDescriptor;
@@ -371,40 +448,98 @@ namespace Saesentsessis.Fuluma.Tests
 			AddClipRooms(arguments);
 		}
 
-		/// <summary>
-		/// The player's switches: its command line, or in a WebGL player (which has none) the page URL's query, e.g.
-		/// <c>index.html?-fulumaPointLods&amp;-fulumaPhase=HenyeyGreenstein</c> (a switch and its value joined by '=').
-		/// </summary>
-		private static string[] Arguments()
+		private void OnEnable() => _stats.Start();
+
+		private void OnDisable()
 		{
-#if UNITY_WEBGL && !UNITY_EDITOR
-			var url = Application.absoluteURL;
-			var query = url.IndexOf('?');
-			if (query < 0)
-				return System.Array.Empty<string>();
+			_moveJob.Complete();
+			_stats.Stop();
+		}
 
-			var arguments = new System.Collections.Generic.List<string>();
-			foreach (var part in url.Substring(query + 1).Split('&'))
+		private void OnDestroy()
+		{
+			_moveJob.Complete();
+			RemoveLights();
+
+			if (_qualityDescriptor != null)
 			{
-				if (part.Length == 0)
-					continue;
+				if (_feature != null)
+					_feature.SpotLightDescriptor = _descriptorBeforeQuality;
 
-				var text = System.Uri.UnescapeDataString(part.Replace('+', ' '));
-				var equals = text.IndexOf('=');
-				if (equals < 0)
-				{
-					arguments.Add(text);
-					continue;
-				}
-
-				arguments.Add(text.Substring(0, equals));
-				arguments.Add(text.Substring(equals + 1));
+				Destroy(_qualityDescriptor);
 			}
 
-			return arguments.ToArray();
-#else
-			return System.Environment.GetCommandLineArgs();
-#endif
+			if (_pointQualityDescriptor != null)
+			{
+				if (_feature != null)
+					_feature.PointLightDescriptor = _pointDescriptorBeforeQuality;
+
+				Destroy(_pointQualityDescriptor);
+			}
+
+			if (_spotStressProfile != null)
+			{
+				if (_feature != null)
+					_feature.SpotLightProfiles = _spotProfilesBeforeStress;
+
+				Destroy(_spotStressProfile);
+				_spotStressProfile = null;
+			}
+
+			if (_stressProfiles != null)
+			{
+				if (_feature != null)
+					_feature.PointLightProfiles = _profilesBeforeStress;
+
+				foreach (var profile in _stressProfiles)
+					Destroy(profile);
+
+				_stressProfiles = null;
+			}
+		}
+
+		private void Update()
+		{
+			_movingThisFrame = _handles.IsCreated && translateLights;
+			if (_movingThisFrame == false)
+				return;
+
+			_stopwatch.Restart();
+			_moveJob = _dynamic ? ScheduleDynamicMove() : ScheduleStaticMove();
+			JobHandle.ScheduleBatchedJobs();
+			_stats.MoveSchedule.Add(ElapsedMilliseconds());
+		}
+
+		private void LateUpdate()
+		{
+			if (_handles.IsCreated == false)
+				return;
+
+			// Paused: nothing moved, so there's nothing to wait for or push; the move timings count as 0 this frame.
+			if (_movingThisFrame)
+			{
+				_stopwatch.Restart();
+				_moveJob.Complete();
+				_stats.MoveWait.Add(ElapsedMilliseconds());
+			}
+
+			if (_dynamic == false && _movingThisFrame)
+			{
+				_stopwatch.Restart();
+				PushStaticTransforms();
+				_stats.StoreUpdate.Add(ElapsedMilliseconds());
+				_stats.BatchedStoreUpdate = batchStaticUpdates;
+			}
+
+			_stats.EndFrame(Time.unscaledDeltaTime, updateInterval, lightCount, _dynamic, _feature);
+		}
+
+		private void OnGUI() => _stats.Draw();
+
+		private void OnDrawGizmosSelected()
+		{
+			Gizmos.color = Color.yellow;
+			Gizmos.DrawWireCube(bounds.center, bounds.size);
 		}
 
 		private void ApplyCommandLine(string[] arguments)
@@ -663,107 +798,6 @@ namespace Saesentsessis.Fuluma.Tests
 			UnityEngine.Debug.Log($"[FulumaStats] LOD qualities: {qualities}");
 		}
 
-		private static bool TryGetArgumentValue(string[] arguments, string name, out string value)
-		{
-			var index = System.Array.IndexOf(arguments, name);
-			value = index >= 0 && index + 1 < arguments.Length ? arguments[index + 1] : null;
-			return value != null;
-		}
-
-		private void OnEnable() => _stats.Start();
-
-		private void OnDisable()
-		{
-			_moveJob.Complete();
-			_stats.Stop();
-		}
-
-		private void OnDestroy()
-		{
-			_moveJob.Complete();
-			RemoveLights();
-
-			if (_qualityDescriptor != null)
-			{
-				if (_feature != null)
-					_feature.SpotLightDescriptor = _descriptorBeforeQuality;
-
-				Destroy(_qualityDescriptor);
-			}
-
-			if (_pointQualityDescriptor != null)
-			{
-				if (_feature != null)
-					_feature.PointLightDescriptor = _pointDescriptorBeforeQuality;
-
-				Destroy(_pointQualityDescriptor);
-			}
-
-			if (_spotStressProfile != null)
-			{
-				if (_feature != null)
-					_feature.SpotLightProfiles = _spotProfilesBeforeStress;
-
-				Destroy(_spotStressProfile);
-				_spotStressProfile = null;
-			}
-
-			if (_stressProfiles != null)
-			{
-				if (_feature != null)
-					_feature.PointLightProfiles = _profilesBeforeStress;
-
-				foreach (var profile in _stressProfiles)
-					Destroy(profile);
-
-				_stressProfiles = null;
-			}
-		}
-
-		private void Update()
-		{
-			_movingThisFrame = _handles.IsCreated && translateLights;
-			if (_movingThisFrame == false)
-				return;
-
-			_stopwatch.Restart();
-			_moveJob = _dynamic ? ScheduleDynamicMove() : ScheduleStaticMove();
-			JobHandle.ScheduleBatchedJobs();
-			_stats.MoveSchedule.Add(ElapsedMilliseconds());
-		}
-
-		private void LateUpdate()
-		{
-			if (_handles.IsCreated == false)
-				return;
-
-			// Paused: nothing moved, so there's nothing to wait for or push; the move timings count as 0 this frame.
-			if (_movingThisFrame)
-			{
-				_stopwatch.Restart();
-				_moveJob.Complete();
-				_stats.MoveWait.Add(ElapsedMilliseconds());
-			}
-
-			if (_dynamic == false && _movingThisFrame)
-			{
-				_stopwatch.Restart();
-				PushStaticTransforms();
-				_stats.StoreUpdate.Add(ElapsedMilliseconds());
-				_stats.BatchedStoreUpdate = batchStaticUpdates;
-			}
-
-			_stats.EndFrame(Time.unscaledDeltaTime, updateInterval, lightCount, _dynamic, _feature);
-		}
-
-		private void OnGUI() => _stats.Draw();
-
-		private void OnDrawGizmosSelected()
-		{
-			Gizmos.color = Color.yellow;
-			Gizmos.DrawWireCube(bounds.center, bounds.size);
-		}
-
 		// ---------- Spawning ----------
 
 		private void SpawnDynamicLights()
@@ -985,14 +1019,6 @@ namespace Saesentsessis.Fuluma.Tests
 			DisposeIfCreated(ref _placements);
 		}
 
-		private static void DisposeIfCreated<T>(ref NativeArray<T> array) where T : struct
-		{
-			if (array.IsCreated)
-				array.Dispose();
-
-			array = default;
-		}
-
 		// ---------- Per frame ----------
 
 		private RandomWalk Walk() => new()
@@ -1023,32 +1049,6 @@ namespace Saesentsessis.Fuluma.Tests
 		}
 
 		private double ElapsedMilliseconds() => _stopwatch.Elapsed.TotalMilliseconds;
-
-		/// <summary>
-		/// The first active <see cref="FulumaRenderFeature"/> in the current URP asset, or null.
-		/// </summary>
-		private static FulumaRenderFeature FindFeature()
-		{
-#if !UNITY_6000_0_OR_NEWER
-			// URP 14 has no public renderer list (the Fuluma2022 profiling project); a feature is loaded with its renderer.
-			foreach (var fuluma in Resources.FindObjectsOfTypeAll<FulumaRenderFeature>())
-				if (fuluma.isActive)
-					return fuluma;
-#else
-			if (GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset asset)
-				foreach (var rendererData in asset.rendererDataList)
-				{
-					if (rendererData == null)
-						continue;
-
-					foreach (var feature in rendererData.rendererFeatures)
-						if (feature is FulumaRenderFeature { isActive: true } fuluma)
-							return fuluma;
-				}
-#endif
-
-			return null;
-		}
 
 		// ---------- Jobs ----------
 
@@ -1196,44 +1196,6 @@ namespace Saesentsessis.Fuluma.Tests
 
 		private sealed class LightStats
 		{
-			public readonly Timing MoveSchedule = new("Move job schedule (Update)");
-			public readonly Timing MoveWait = new("Move job wait (LateUpdate)");
-			public readonly Timing StoreUpdate = new("Push to store");
-
-			/// <summary>
-			/// Whether <see cref="StoreUpdate"/> timed the batched call (label only).
-			/// </summary>
-			public bool BatchedStoreUpdate;
-
-			/// <summary>
-			/// Also log the stats text every interval (see <see cref="LogStatsArgument"/>).
-			/// </summary>
-			public bool LogToConsole;
-
-			private readonly MarkerTiming _mirrorUpload = new("GPU mirror upload", FulumaProfiling.MirrorUploadName);
-			private readonly MarkerTiming _mirrorComplete = new("GPU mirror copy wait", FulumaProfiling.MirrorCompleteName);
-			private readonly MarkerTiming _cullingSchedule = new("Schedule (main)", FulumaProfiling.CullingScheduleName);
-			private readonly MarkerTiming _cullingJob = new("Job (all workers)", FulumaProfiling.CullingJobName);
-			private readonly MarkerTiming _cullingWait = new("Wait (main)", FulumaProfiling.CullingWaitName);
-			private readonly MarkerTiming _cullingUpload = new("Index upload (main)", FulumaProfiling.CullingUploadName);
-			private readonly MarkerTiming _materialBinding = new("Material binding (main)", FulumaProfiling.MaterialBindingName);
-			private readonly MarkerTiming _lookupSettle = new("Lookup settle (main)", FulumaProfiling.LookupSettleName, true);
-			private readonly MarkerTiming _lookupBake = new("Lookup texture/bake (main)", FulumaProfiling.PointLookupBakeName, true);
-
-			private readonly Timing _drawCpu = new("Draw pass CPU");
-			private readonly Timing _drawGpu = new("Draw pass GPU");
-			private readonly Timing _downsampleGpu = new("Depth downsample GPU");
-			private readonly Timing _compositeGpu = new("Composite GPU");
-			private readonly Timing _drawLowResolutionGpu = new("Draw large lights GPU (low res)");
-			private readonly Timing _frame = new("Frame");
-
-			private readonly MarkerTiming[] _markers;
-			private readonly Timing[] _timings;
-
-			private readonly StringBuilder _builder = new();
-			private readonly GUIContent _content = new("Collecting...");
-			private GUIStyle _style;
-
 			/// <summary>
 			/// Monospace fonts by OS family name, in order of preference: Windows, macOS, Windows, Android, Android.
 			/// </summary>
@@ -1267,6 +1229,103 @@ namespace Saesentsessis.Fuluma.Tests
 
 				return null;
 			}
+
+			/// <summary>
+			/// The light buffer's size in pixels for the main camera: its target size (with URP's render scale) times
+			/// <paramref name="scale"/>, rounded up like the buffer itself.
+			/// </summary>
+			private static string LightBufferSize(float scale)
+			{
+				var camera = Camera.main;
+				if (camera == null)
+					return "no main camera";
+
+				var renderScale = GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset pipeline ? pipeline.renderScale : 1f;
+				var width = Mathf.Max(1, (int)(camera.pixelWidth * renderScale));
+				var height = Mathf.Max(1, (int)(camera.pixelHeight * renderScale));
+				// Same rounding as DownsampledLightBuffer.ScaledSize (internal to the package).
+				return $"{Mathf.Max(1, Mathf.CeilToInt(width * scale - 1e-3f))}x{Mathf.Max(1, Mathf.CeilToInt(height * scale - 1e-3f))}";
+			}
+
+			/// <summary>
+			/// Point lights drawn, per LOD, and what draws Henyey-Greenstein: the lookup table (with the baking type that
+			/// really ran: the pass's internal state, read by reflection in this development tool) or the closed form.
+			/// </summary>
+			private static void AppendPointLights(StringBuilder text, FulumaRenderFeature feature)
+			{
+				text.AppendFormat("Fuluma point lights: {0} static, {1} drawn by the last camera, triangles {2:N0}, per LOD ",
+					feature.Store.PointLightCount, FulumaProfiling.LastVisiblePointLights, FulumaProfiling.LastPointLightTriangles);
+				var perLod = FulumaProfiling.LastPointLightsPerLod;
+				var lastLod = perLod.Length - 1;
+				while (lastLod > 0 && perLod[lastLod] == 0)
+					lastLod--;
+				for (var lod = 0; lod <= lastLod; lod++)
+					text.Append(lod == 0 ? "" : " / ").Append(perLod[lod]);
+				text.Append('\n');
+
+				var pass = PointPassProperty?.GetValue(feature);
+				var baking = pass?.GetType().GetProperty("LookupBaking", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+					?.GetValue(pass);
+				text.AppendFormat("Point scattering {0} g {1:0.##}, LODs {2}, {3}\n", feature.ScatteringPhase, feature.ScatteringAnisotropy,
+					feature.UsePointLightLods ? "on" : "off",
+					$"lookup table {feature.LookupTableRows}x{2 * feature.LookupTableRows}, {feature.LookupTableAccuracy}, baked by {baking} (requested {feature.LookupTableBaking})");
+			}
+
+			/// <summary>
+			/// Native memory of the Fuluma shaders in this player (<see cref="UnityEngine.Profiling.Profiler.GetRuntimeMemorySizeLong"/>:
+			/// a development player's view of each shader object, its variants' data included), in KB.
+			/// </summary>
+			private static void AppendShaderMemory(StringBuilder text, FulumaRenderFeature feature)
+			{
+				static long Size(Object asset) => asset != null ? UnityEngine.Profiling.Profiler.GetRuntimeMemorySizeLong(asset) : 0;
+
+				var spot = Size(feature.SpotLightShader);
+				var point = Size(feature.PointLightShader);
+				var lightBuffer = Size(feature.LightBufferShader);
+				var bakes = Size(feature.LookupTableRasterShader) + Size(feature.LookupTableComputeShader);
+				text.AppendFormat("Fuluma shader memory: spot {0:N0} KB, point {1:N0} KB, light buffer {2:N0} KB, bakes {3:N0} KB, total {4:N0} KB\n",
+					spot / 1024, point / 1024, lightBuffer / 1024, bakes / 1024, (spot + point + lightBuffer + bakes) / 1024);
+			}
+
+			public readonly Timing MoveSchedule = new("Move job schedule (Update)");
+			public readonly Timing MoveWait = new("Move job wait (LateUpdate)");
+			public readonly Timing StoreUpdate = new("Push to store");
+
+			private readonly MarkerTiming _mirrorUpload = new("GPU mirror upload", FulumaProfiling.MirrorUploadName);
+			private readonly MarkerTiming _mirrorComplete = new("GPU mirror copy wait", FulumaProfiling.MirrorCompleteName);
+			private readonly MarkerTiming _cullingSchedule = new("Schedule (main)", FulumaProfiling.CullingScheduleName);
+			private readonly MarkerTiming _cullingJob = new("Job (all workers)", FulumaProfiling.CullingJobName);
+			private readonly MarkerTiming _cullingWait = new("Wait (main)", FulumaProfiling.CullingWaitName);
+			private readonly MarkerTiming _cullingUpload = new("Index upload (main)", FulumaProfiling.CullingUploadName);
+			private readonly MarkerTiming _materialBinding = new("Material binding (main)", FulumaProfiling.MaterialBindingName);
+			private readonly MarkerTiming _lookupSettle = new("Lookup settle (main)", FulumaProfiling.LookupSettleName, true);
+			private readonly MarkerTiming _lookupBake = new("Lookup texture/bake (main)", FulumaProfiling.PointLookupBakeName, true);
+
+			private readonly Timing _drawCpu = new("Draw pass CPU");
+			private readonly Timing _drawGpu = new("Draw pass GPU");
+			private readonly Timing _downsampleGpu = new("Depth downsample GPU");
+			private readonly Timing _compositeGpu = new("Composite GPU");
+			private readonly Timing _drawLowResolutionGpu = new("Draw large lights GPU (low res)");
+			private readonly Timing _frame = new("Frame");
+
+			private readonly MarkerTiming[] _markers;
+			private readonly Timing[] _timings;
+
+			private readonly StringBuilder _builder = new();
+			private readonly GUIContent _content = new("Collecting...");
+
+			/// <summary>
+			/// Whether <see cref="StoreUpdate"/> timed the batched call (label only).
+			/// </summary>
+			public bool BatchedStoreUpdate;
+
+			/// <summary>
+			/// Also log the stats text every interval (see <see cref="LogStatsArgument"/>).
+			/// </summary>
+			public bool LogToConsole;
+
+			private GUIStyle _style;
+
 			private float _elapsed;
 			private int _frames;
 
@@ -1364,63 +1423,6 @@ namespace Saesentsessis.Fuluma.Tests
 				}
 
 				GUI.Box(new Rect(10f, 10f, size.x, size.y), _content, _style);
-			}
-
-			/// <summary>
-			/// The light buffer's size in pixels for the main camera: its target size (with URP's render scale) times
-			/// <paramref name="scale"/>, rounded up like the buffer itself.
-			/// </summary>
-			private static string LightBufferSize(float scale)
-			{
-				var camera = Camera.main;
-				if (camera == null)
-					return "no main camera";
-
-				var renderScale = GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset pipeline ? pipeline.renderScale : 1f;
-				var width = Mathf.Max(1, (int)(camera.pixelWidth * renderScale));
-				var height = Mathf.Max(1, (int)(camera.pixelHeight * renderScale));
-				// Same rounding as DownsampledLightBuffer.ScaledSize (internal to the package).
-				return $"{Mathf.Max(1, Mathf.CeilToInt(width * scale - 1e-3f))}x{Mathf.Max(1, Mathf.CeilToInt(height * scale - 1e-3f))}";
-			}
-
-			/// <summary>
-			/// Point lights drawn, per LOD, and what draws Henyey-Greenstein: the lookup table (with the baking type that
-			/// really ran: the pass's internal state, read by reflection in this development tool) or the closed form.
-			/// </summary>
-			private static void AppendPointLights(StringBuilder text, FulumaRenderFeature feature)
-			{
-				text.AppendFormat("Fuluma point lights: {0} static, {1} drawn by the last camera, triangles {2:N0}, per LOD ",
-					feature.Store.PointLightCount, FulumaProfiling.LastVisiblePointLights, FulumaProfiling.LastPointLightTriangles);
-				var perLod = FulumaProfiling.LastPointLightsPerLod;
-				var lastLod = perLod.Length - 1;
-				while (lastLod > 0 && perLod[lastLod] == 0)
-					lastLod--;
-				for (var lod = 0; lod <= lastLod; lod++)
-					text.Append(lod == 0 ? "" : " / ").Append(perLod[lod]);
-				text.Append('\n');
-
-				var pass = PointPassProperty?.GetValue(feature);
-				var baking = pass?.GetType().GetProperty("LookupBaking", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
-					?.GetValue(pass);
-				text.AppendFormat("Point scattering {0} g {1:0.##}, LODs {2}, {3}\n", feature.ScatteringPhase, feature.ScatteringAnisotropy,
-					feature.UsePointLightLods ? "on" : "off",
-					$"lookup table {feature.LookupTableRows}x{2 * feature.LookupTableRows}, {feature.LookupTableAccuracy}, baked by {baking} (requested {feature.LookupTableBaking})");
-			}
-
-			/// <summary>
-			/// Native memory of the Fuluma shaders in this player (<see cref="UnityEngine.Profiling.Profiler.GetRuntimeMemorySizeLong"/>:
-			/// a development player's view of each shader object, its variants' data included), in KB.
-			/// </summary>
-			private static void AppendShaderMemory(StringBuilder text, FulumaRenderFeature feature)
-			{
-				static long Size(Object asset) => asset != null ? UnityEngine.Profiling.Profiler.GetRuntimeMemorySizeLong(asset) : 0;
-
-				var spot = Size(feature.SpotLightShader);
-				var point = Size(feature.PointLightShader);
-				var lightBuffer = Size(feature.LightBufferShader);
-				var bakes = Size(feature.LookupTableRasterShader) + Size(feature.LookupTableComputeShader);
-				text.AppendFormat("Fuluma shader memory: spot {0:N0} KB, point {1:N0} KB, light buffer {2:N0} KB, bakes {3:N0} KB, total {4:N0} KB\n",
-					spot / 1024, point / 1024, lightBuffer / 1024, bakes / 1024, (spot + point + lightBuffer + bakes) / 1024);
 			}
 
 			private string Format(int lightCount, bool dynamic, FulumaRenderFeature feature)

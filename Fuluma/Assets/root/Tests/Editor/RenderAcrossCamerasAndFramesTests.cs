@@ -40,6 +40,68 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		private const double PictureTolerance = 0.15;
 
 		/// <summary>
+		/// Six spot lights in front of the origin, one per clip class (no boxes, one box, keep minus subtract, two keeps,
+		/// two subtracts, three boxes), and one around the origin (the first camera is inside it).
+		/// </summary>
+		private static void AddClippedSpotLights(RenderScene scene)
+		{
+			var room = scene.AddClipBox(Matrix4x4.Translate(new Vector3(0f, 0f, 7f)), new ClipBoxData { Size = new Vector3(14f, 8f, 8f) });
+			var hall = scene.AddClipBox(Matrix4x4.Translate(new Vector3(0f, 0f, 13f)), new ClipBoxData { Size = new Vector3(14f, 8f, 4f) });
+			var slab = scene.AddClipBox(Matrix4x4.Translate(new Vector3(0f, 2f, 7f)), new ClipBoxData { Size = new Vector3(14f, 0.8f, 8f) });
+			var pillar = scene.AddClipBox(Matrix4x4.Translate(new Vector3(0f, 0f, 7f)), new ClipBoxData { Size = new Vector3(0.8f, 8f, 8f) });
+
+			var classes = new[]
+			{
+				new ClipBoxReference[0],
+				new[] { ClipBoxReference.Keep(room) },
+				new[] { ClipBoxReference.Keep(room), ClipBoxReference.Subtract(slab) },
+				new[] { ClipBoxReference.Keep(room), ClipBoxReference.Keep(hall) },
+				new[] { ClipBoxReference.Subtract(slab), ClipBoxReference.Subtract(pillar) },
+				new[] { ClipBoxReference.Keep(room), ClipBoxReference.Subtract(slab), ClipBoxReference.Subtract(pillar) }
+			};
+
+			for (var i = 0; i < classes.Length; i++)
+			{
+				var data = RenderScene.DefaultTestLight();
+				data.Range = 6f;
+				scene.AddLight(new Vector3(-5f + 2f * i, -2.5f, 6f + i % 2), Quaternion.LookRotation(new Vector3(0.1f * (i - 2), 1f, 0f)), data,
+					classes[i]);
+			}
+
+			var around = RenderScene.DefaultTestLight();
+			around.Range = 5f;
+			scene.AddLight(new Vector3(0.3f, -0.2f, -0.6f), Quaternion.LookRotation(new Vector3(0.1f, 0.1f, 1f)), around);
+		}
+
+		/// <summary>
+		/// The second camera's picture minus its background, as a light contribution.
+		/// </summary>
+		private static LightContribution Contribution(Color[] lit, Color[] background)
+		{
+			var difference = new Color[lit.Length];
+			for (var i = 0; i < difference.Length; i++)
+				difference[i] = lit[i] - background[i];
+
+			return new LightContribution(difference, Size);
+		}
+
+		private static Color[] ReadPixels(RenderTexture target)
+		{
+			var previous = RenderTexture.active;
+			RenderTexture.active = target;
+
+			var readback = new Texture2D(target.width, target.height, TextureFormat.RGBAHalf, false, linear: true);
+			readback.ReadPixels(new Rect(0, 0, target.width, target.height), 0, 0);
+			readback.Apply();
+
+			RenderTexture.active = previous;
+
+			var pixels = readback.GetPixels();
+			Object.DestroyImmediate(readback);
+			return pixels;
+		}
+
+		/// <summary>
 		/// Spot lights drawn by two cameras in turn that differ in everything the pass sets per camera: the first has no
 		/// MSAA and is close to the lights (fine LODs, some lights around it in the inside pass), the second renders into
 		/// a 4x MSAA target from far away at another angle (coarse LODs, another depth source). The lights use clip boxes
@@ -224,68 +286,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.Greater(appearingGlow, (1.0 - GlowTolerance) * settledGlow, "The light is missing (or dimmer) in the frame it appears.");
 			Assert.Less(appearingGlow, (1.0 + GlowTolerance) * settledGlow, "The light is brighter in the frame it appears (drawn twice?).");
 			Assert.Less(pictureDifference, PictureTolerance, "The frame in which the light appears differs from the settled picture.");
-		}
-
-		/// <summary>
-		/// Six spot lights in front of the origin, one per clip class (no boxes, one box, keep minus subtract, two keeps,
-		/// two subtracts, three boxes), and one around the origin (the first camera is inside it).
-		/// </summary>
-		private static void AddClippedSpotLights(RenderScene scene)
-		{
-			var room = scene.AddClipBox(Matrix4x4.Translate(new Vector3(0f, 0f, 7f)), new ClipBoxData { Size = new Vector3(14f, 8f, 8f) });
-			var hall = scene.AddClipBox(Matrix4x4.Translate(new Vector3(0f, 0f, 13f)), new ClipBoxData { Size = new Vector3(14f, 8f, 4f) });
-			var slab = scene.AddClipBox(Matrix4x4.Translate(new Vector3(0f, 2f, 7f)), new ClipBoxData { Size = new Vector3(14f, 0.8f, 8f) });
-			var pillar = scene.AddClipBox(Matrix4x4.Translate(new Vector3(0f, 0f, 7f)), new ClipBoxData { Size = new Vector3(0.8f, 8f, 8f) });
-
-			var classes = new[]
-			{
-				new ClipBoxReference[0],
-				new[] { ClipBoxReference.Keep(room) },
-				new[] { ClipBoxReference.Keep(room), ClipBoxReference.Subtract(slab) },
-				new[] { ClipBoxReference.Keep(room), ClipBoxReference.Keep(hall) },
-				new[] { ClipBoxReference.Subtract(slab), ClipBoxReference.Subtract(pillar) },
-				new[] { ClipBoxReference.Keep(room), ClipBoxReference.Subtract(slab), ClipBoxReference.Subtract(pillar) }
-			};
-
-			for (var i = 0; i < classes.Length; i++)
-			{
-				var data = RenderScene.DefaultTestLight();
-				data.Range = 6f;
-				scene.AddLight(new Vector3(-5f + 2f * i, -2.5f, 6f + i % 2), Quaternion.LookRotation(new Vector3(0.1f * (i - 2), 1f, 0f)), data,
-					classes[i]);
-			}
-
-			var around = RenderScene.DefaultTestLight();
-			around.Range = 5f;
-			scene.AddLight(new Vector3(0.3f, -0.2f, -0.6f), Quaternion.LookRotation(new Vector3(0.1f, 0.1f, 1f)), around);
-		}
-
-		/// <summary>
-		/// The second camera's picture minus its background, as a light contribution.
-		/// </summary>
-		private static LightContribution Contribution(Color[] lit, Color[] background)
-		{
-			var difference = new Color[lit.Length];
-			for (var i = 0; i < difference.Length; i++)
-				difference[i] = lit[i] - background[i];
-
-			return new LightContribution(difference, Size);
-		}
-
-		private static Color[] ReadPixels(RenderTexture target)
-		{
-			var previous = RenderTexture.active;
-			RenderTexture.active = target;
-
-			var readback = new Texture2D(target.width, target.height, TextureFormat.RGBAHalf, false, linear: true);
-			readback.ReadPixels(new Rect(0, 0, target.width, target.height), 0, 0);
-			readback.Apply();
-
-			RenderTexture.active = previous;
-
-			var pixels = readback.GetPixels();
-			Object.DestroyImmediate(readback);
-			return pixels;
 		}
 	}
 }

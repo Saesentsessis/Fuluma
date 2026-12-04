@@ -25,10 +25,51 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 	{
 		private const int MaxLights = 65536;
 
+		// ---------- Helpers ----------
+
+		private static PointLightData Point(float range) => new() { Color = new Color32(255, 255, 255, 255), Intensity = 1f, Range = range };
+
+		private static Vector3 RandomDirection(Random random)
+		{
+			Vector3 v;
+			do
+			{
+				v = new Vector3((float)(random.NextDouble() * 2.0 - 1.0), (float)(random.NextDouble() * 2.0 - 1.0), (float)(random.NextDouble() * 2.0 - 1.0));
+			} while (v.sqrMagnitude < 0.01f || v.sqrMagnitude > 1f);
+
+			return v.normalized;
+		}
+
+		private static Vector3 RandomPosition(Random random, float extent)
+			=> new((float)(random.NextDouble() * 2.0 - 1.0) * extent, (float)(random.NextDouble() * 2.0 - 1.0) * extent, (float)(random.NextDouble() * 2.0 - 1.0) * extent);
+
+		/// <summary>
+		/// References that make the clip class <paramref name="clipClass"/>, with box indices derived from
+		/// <paramref name="salt"/>.
+		/// </summary>
+		private static PackedClipBoxReferences ReferencesOfClass(int clipClass, int salt)
+		{
+			var references = PackedClipBoxReferences.Empty;
+			var roles = clipClass switch
+			{
+				ClipClasses.NoBoxes => new ClipBoxRole[0],
+				ClipClasses.OneBox => new[] { salt % 2 == 0 ? ClipBoxRole.Keep : ClipBoxRole.Subtract },
+				ClipClasses.KeepMinusSubtract => salt % 2 == 0 ? new[] { ClipBoxRole.Keep, ClipBoxRole.Subtract } : new[] { ClipBoxRole.Subtract, ClipBoxRole.Keep },
+				ClipClasses.TwoKeeps => new[] { ClipBoxRole.Keep, ClipBoxRole.Keep },
+				ClipClasses.TwoSubtracts => new[] { ClipBoxRole.Subtract, ClipBoxRole.Subtract },
+				_ => salt % 2 == 0 ? new[] { ClipBoxRole.Keep, ClipBoxRole.Subtract, ClipBoxRole.Keep } : new[] { ClipBoxRole.Keep, ClipBoxRole.Keep, ClipBoxRole.Subtract, ClipBoxRole.Subtract }
+			};
+
+			for (var i = 0; i < roles.Length; i++)
+				references[i] = PackedClipBoxReferences.Encode((salt * 7 + i) % 1000, roles[i]);
+
+			return references;
+		}
+
+		private readonly List<Object> _created = new();
 		private LightStore _store;
 		private GameObject _cameraObject;
 		private Camera _camera;
-		private readonly List<Object> _created = new();
 
 		[SetUp]
 		public void SetUp()
@@ -194,44 +235,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.Greater(insideCount, 300, "The scenes should put many lights in the inside pass.");
 			Assert.Greater(controlViolations, 20, "Without the near padding some outside proxies must reach the near region, or the check sees nothing.");
 			Assert.AreEqual(0, violations, $"Seed {seed}: outside-pass point light proxies reach the near region (first: {firstViolation}).");
-		}
-
-		/// <summary>
-		/// Points all over the faces of the region no outside-pass proxy may enter: 21 x 21 on the near rectangle, and
-		/// with a fade distance the same on the rectangle at near + fade and 21 x 5 on each of the four sides between them.
-		/// </summary>
-		private float3[] SampleNearRegion(float fadeDistance)
-		{
-			const int steps = 20;
-			var points = new List<float3>();
-			var near = _camera.nearClipPlane;
-
-			void Rectangle(float depth)
-			{
-				for (var y = 0; y <= steps; y++)
-				for (var x = 0; x <= steps; x++)
-					points.Add(_camera.ViewportToWorldPoint(new Vector3(x / (float)steps, y / (float)steps, depth)));
-			}
-
-			Rectangle(near);
-			if (fadeDistance <= 0f)
-				return points.ToArray();
-
-			Rectangle(near + fadeDistance);
-			for (var d = 1; d < 4; d++)
-			{
-				var depth = near + fadeDistance * d / 4f;
-				for (var i = 0; i <= steps; i++)
-				{
-					var t = i / (float)steps;
-					points.Add(_camera.ViewportToWorldPoint(new Vector3(t, 0f, depth)));
-					points.Add(_camera.ViewportToWorldPoint(new Vector3(t, 1f, depth)));
-					points.Add(_camera.ViewportToWorldPoint(new Vector3(0f, t, depth)));
-					points.Add(_camera.ViewportToWorldPoint(new Vector3(1f, t, depth)));
-				}
-			}
-
-			return points.ToArray();
 		}
 
 		// ---------- Eight LODs with the large-light split ----------
@@ -1405,45 +1408,42 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			}
 		}
 
-		// ---------- Helpers ----------
-
-		private static PointLightData Point(float range) => new() { Color = new Color32(255, 255, 255, 255), Intensity = 1f, Range = range };
-
-		private static Vector3 RandomDirection(Random random)
-		{
-			Vector3 v;
-			do
-			{
-				v = new Vector3((float)(random.NextDouble() * 2.0 - 1.0), (float)(random.NextDouble() * 2.0 - 1.0), (float)(random.NextDouble() * 2.0 - 1.0));
-			} while (v.sqrMagnitude < 0.01f || v.sqrMagnitude > 1f);
-
-			return v.normalized;
-		}
-
-		private static Vector3 RandomPosition(Random random, float extent)
-			=> new((float)(random.NextDouble() * 2.0 - 1.0) * extent, (float)(random.NextDouble() * 2.0 - 1.0) * extent, (float)(random.NextDouble() * 2.0 - 1.0) * extent);
-
 		/// <summary>
-		/// References that make the clip class <paramref name="clipClass"/>, with box indices derived from
-		/// <paramref name="salt"/>.
+		/// Points all over the faces of the region no outside-pass proxy may enter: 21 x 21 on the near rectangle, and
+		/// with a fade distance the same on the rectangle at near + fade and 21 x 5 on each of the four sides between them.
 		/// </summary>
-		private static PackedClipBoxReferences ReferencesOfClass(int clipClass, int salt)
+		private float3[] SampleNearRegion(float fadeDistance)
 		{
-			var references = PackedClipBoxReferences.Empty;
-			var roles = clipClass switch
+			const int steps = 20;
+			var points = new List<float3>();
+			var near = _camera.nearClipPlane;
+
+			void Rectangle(float depth)
 			{
-				ClipClasses.NoBoxes => new ClipBoxRole[0],
-				ClipClasses.OneBox => new[] { salt % 2 == 0 ? ClipBoxRole.Keep : ClipBoxRole.Subtract },
-				ClipClasses.KeepMinusSubtract => salt % 2 == 0 ? new[] { ClipBoxRole.Keep, ClipBoxRole.Subtract } : new[] { ClipBoxRole.Subtract, ClipBoxRole.Keep },
-				ClipClasses.TwoKeeps => new[] { ClipBoxRole.Keep, ClipBoxRole.Keep },
-				ClipClasses.TwoSubtracts => new[] { ClipBoxRole.Subtract, ClipBoxRole.Subtract },
-				_ => salt % 2 == 0 ? new[] { ClipBoxRole.Keep, ClipBoxRole.Subtract, ClipBoxRole.Keep } : new[] { ClipBoxRole.Keep, ClipBoxRole.Keep, ClipBoxRole.Subtract, ClipBoxRole.Subtract }
-			};
+				for (var y = 0; y <= steps; y++)
+				for (var x = 0; x <= steps; x++)
+					points.Add(_camera.ViewportToWorldPoint(new Vector3(x / (float)steps, y / (float)steps, depth)));
+			}
 
-			for (var i = 0; i < roles.Length; i++)
-				references[i] = PackedClipBoxReferences.Encode((salt * 7 + i) % 1000, roles[i]);
+			Rectangle(near);
+			if (fadeDistance <= 0f)
+				return points.ToArray();
 
-			return references;
+			Rectangle(near + fadeDistance);
+			for (var d = 1; d < 4; d++)
+			{
+				var depth = near + fadeDistance * d / 4f;
+				for (var i = 0; i <= steps; i++)
+				{
+					var t = i / (float)steps;
+					points.Add(_camera.ViewportToWorldPoint(new Vector3(t, 0f, depth)));
+					points.Add(_camera.ViewportToWorldPoint(new Vector3(t, 1f, depth)));
+					points.Add(_camera.ViewportToWorldPoint(new Vector3(0f, t, depth)));
+					points.Add(_camera.ViewportToWorldPoint(new Vector3(1f, t, depth)));
+				}
+			}
+
+			return points.ToArray();
 		}
 
 		private Transform NewTransform(Vector3 position) => NewTransform(position, Quaternion.identity);

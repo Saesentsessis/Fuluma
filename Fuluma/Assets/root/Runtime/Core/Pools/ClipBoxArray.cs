@@ -197,6 +197,28 @@ namespace Saesentsessis.Fuluma.Core.Pools
 			BoxesDirty.Reset();
 		}
 
+		/// <summary>
+		/// Grows the per-index lists to cover <paramref name="index"/>, filling new entries as holes.
+		/// </summary>
+		private void EnsureIndex(int index)
+		{
+			var oldLength = Boxes.Length;
+			if (index < oldLength)
+				return;
+
+			var newLength = index + 1;
+			Boxes.Resize(newLength, NativeArrayOptions.UninitializedMemory);
+			Shapes.Resize(newLength, NativeArrayOptions.ClearMemory);
+			Placements.Resize(newLength, NativeArrayOptions.ClearMemory);
+			DynamicIndices.Resize(newLength, NativeArrayOptions.UninitializedMemory);
+
+			for (var i = oldLength; i < newLength; i++)
+			{
+				Boxes[i] = PackedClipBoxData.Empty;
+				DynamicIndices[i] = -1;
+			}
+		}
+
 		public void Dispose()
 		{
 			if (Allocator.IsCreated)
@@ -218,28 +240,6 @@ namespace Saesentsessis.Fuluma.Core.Pools
 				DynamicBoxes.Dispose();
 
 			this = default;
-		}
-
-		/// <summary>
-		/// Grows the per-index lists to cover <paramref name="index"/>, filling new entries as holes.
-		/// </summary>
-		private void EnsureIndex(int index)
-		{
-			var oldLength = Boxes.Length;
-			if (index < oldLength)
-				return;
-
-			var newLength = index + 1;
-			Boxes.Resize(newLength, NativeArrayOptions.UninitializedMemory);
-			Shapes.Resize(newLength, NativeArrayOptions.ClearMemory);
-			Placements.Resize(newLength, NativeArrayOptions.ClearMemory);
-			DynamicIndices.Resize(newLength, NativeArrayOptions.UninitializedMemory);
-
-			for (var i = oldLength; i < newLength; i++)
-			{
-				Boxes[i] = PackedClipBoxData.Empty;
-				DynamicIndices[i] = -1;
-			}
 		}
 	}
 }

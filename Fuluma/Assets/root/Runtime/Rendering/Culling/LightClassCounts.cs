@@ -8,6 +8,16 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 	/// </summary>
 	internal unsafe struct LightClassCounts
 	{
+		/// <summary>
+		/// Every light in class <paramref name="key"/>: a region nothing ordered.
+		/// </summary>
+		public static LightClassCounts AllIn(int key, int count)
+		{
+			var result = default(LightClassCounts);
+			result[key] = count;
+			return result;
+		}
+
 		private fixed int _counts[LightClasses.Count];
 
 		public int this[int key]
@@ -25,16 +35,6 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 						counts[key] = value;
 				}
 			}
-		}
-
-		/// <summary>
-		/// Every light in class <paramref name="key"/>: a region nothing ordered.
-		/// </summary>
-		public static LightClassCounts AllIn(int key, int count)
-		{
-			var result = default(LightClassCounts);
-			result[key] = count;
-			return result;
 		}
 
 		/// <summary>

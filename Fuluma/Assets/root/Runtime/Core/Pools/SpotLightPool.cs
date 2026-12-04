@@ -113,31 +113,6 @@ namespace Saesentsessis.Fuluma.Core.Pools
 			return denseIndex;
 		}
 
-		/// <summary>
-		/// <see cref="Add"/>'s body, run by its Burst kernel.
-		/// </summary>
-		internal int AddInPlace(in Placement placement, in SpotLightData light, out StableIndexHandle slot)
-		{
-			// Allocate returns the sparse ID; the new light always takes the next dense index.
-			var denseIndex = Allocator.Length;
-			var id = Allocator.Allocate(out var version);
-
-			PackingKernels.PlaceNewSpotLight(placement, light, out var packed, out var transform, out var culling, out var sphere);
-			Transforms.Add(transform);
-			Lights.Add(packed);
-			CullingData.Add(culling);
-			CullingSpheres.Add(sphere);
-			ClipBoxes.Add(PackedClipBoxReferences.Empty);
-			CountProfile(packed.Profile, 1);
-
-			TransformsDirty.Mark(denseIndex);
-			LightsDirty.Mark(denseIndex);
-			ClipBoxesDirty.Mark(denseIndex);
-
-			slot = new StableIndexHandle(id, version);
-			return denseIndex;
-		}
-
 		public readonly bool TryGetDenseIndex(in StableIndexHandle slot, out int denseIndex)
 			=> TryGetDenseIndex(Allocator, slot, out denseIndex);
 
@@ -149,34 +124,6 @@ namespace Saesentsessis.Fuluma.Core.Pools
 		{
 			PoolKernels.RemoveSpotLight(ref this, slot, out removedDense, out var removed);
 			return removed != 0;
-		}
-
-		/// <summary>
-		/// <see cref="Remove"/>'s body, run by its Burst kernel.
-		/// </summary>
-		internal bool RemoveInPlace(in StableIndexHandle slot, out int removedDense)
-		{
-			removedDense = -1;
-
-			if (Allocator.IsCreated == false || Allocator.Release(slot.Index, slot.Version, out removedDense, out _) == false)
-				return false;
-
-			CountProfile(Lights[removedDense].Profile, -1);
-			Transforms.RemoveAtSwapBack(removedDense);
-			Lights.RemoveAtSwapBack(removedDense);
-			CullingSpheres.RemoveAtSwapBack(removedDense);
-			CullingData.RemoveAtSwapBack(removedDense);
-			ClipBoxes.RemoveAtSwapBack(removedDense);
-
-			// The last light moved into the vacated slot; removing the last light itself changes only the count.
-			if (removedDense < Lights.Length)
-			{
-				TransformsDirty.Mark(removedDense);
-				LightsDirty.Mark(removedDense);
-				ClipBoxesDirty.Mark(removedDense);
-			}
-
-			return true;
 		}
 
 		public void SetTransform(int denseIndex, in Placement placement)
@@ -254,26 +201,63 @@ namespace Saesentsessis.Fuluma.Core.Pools
 			ClipBoxesDirty.Reset();
 		}
 
-		public void Dispose()
-		{
-			// Every list is created with the allocator.
-			if (Allocator.IsCreated == false)
-				return;
-
-			Allocator.Dispose();
-			Transforms.Dispose();
-			Lights.Dispose();
-			CullingSpheres.Dispose();
-			CullingData.Dispose();
-			ClipBoxes.Dispose();
-			ProfileUsers.Dispose();
-			this = default;
-		}
-
 		/// <summary>
 		/// Lights of profile <paramref name="profile"/> in this pool.
 		/// </summary>
 		public readonly int UsersOf(int profile) => profile < ProfileUsers.Length ? ProfileUsers[profile] : 0;
+
+		/// <summary>
+		/// <see cref="Add"/>'s body, run by its Burst kernel.
+		/// </summary>
+		internal int AddInPlace(in Placement placement, in SpotLightData light, out StableIndexHandle slot)
+		{
+			// Allocate returns the sparse ID; the new light always takes the next dense index.
+			var denseIndex = Allocator.Length;
+			var id = Allocator.Allocate(out var version);
+
+			PackingKernels.PlaceNewSpotLight(placement, light, out var packed, out var transform, out var culling, out var sphere);
+			Transforms.Add(transform);
+			Lights.Add(packed);
+			CullingData.Add(culling);
+			CullingSpheres.Add(sphere);
+			ClipBoxes.Add(PackedClipBoxReferences.Empty);
+			CountProfile(packed.Profile, 1);
+
+			TransformsDirty.Mark(denseIndex);
+			LightsDirty.Mark(denseIndex);
+			ClipBoxesDirty.Mark(denseIndex);
+
+			slot = new StableIndexHandle(id, version);
+			return denseIndex;
+		}
+
+		/// <summary>
+		/// <see cref="Remove"/>'s body, run by its Burst kernel.
+		/// </summary>
+		internal bool RemoveInPlace(in StableIndexHandle slot, out int removedDense)
+		{
+			removedDense = -1;
+
+			if (Allocator.IsCreated == false || Allocator.Release(slot.Index, slot.Version, out removedDense, out _) == false)
+				return false;
+
+			CountProfile(Lights[removedDense].Profile, -1);
+			Transforms.RemoveAtSwapBack(removedDense);
+			Lights.RemoveAtSwapBack(removedDense);
+			CullingSpheres.RemoveAtSwapBack(removedDense);
+			CullingData.RemoveAtSwapBack(removedDense);
+			ClipBoxes.RemoveAtSwapBack(removedDense);
+
+			// The last light moved into the vacated slot; removing the last light itself changes only the count.
+			if (removedDense < Lights.Length)
+			{
+				TransformsDirty.Mark(removedDense);
+				LightsDirty.Mark(removedDense);
+				ClipBoxesDirty.Mark(removedDense);
+			}
+
+			return true;
+		}
 
 		/// <summary>
 		/// Adds <paramref name="change"/> (+1 or -1) to a profile's light count; a count reaching or leaving 0 bumps
@@ -295,6 +279,22 @@ namespace Saesentsessis.Fuluma.Core.Pools
 				length--;
 
 			ProfileUsers.Resize(length, NativeArrayOptions.UninitializedMemory);
+		}
+
+		public void Dispose()
+		{
+			// Every list is created with the allocator.
+			if (Allocator.IsCreated == false)
+				return;
+
+			Allocator.Dispose();
+			Transforms.Dispose();
+			Lights.Dispose();
+			CullingSpheres.Dispose();
+			CullingData.Dispose();
+			ClipBoxes.Dispose();
+			ProfileUsers.Dispose();
+			this = default;
 		}
 	}
 }

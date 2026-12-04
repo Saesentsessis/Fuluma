@@ -222,22 +222,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			AssertLightBoxes(linked, Reference(room, ClipBoxRole.Keep));
 		}
 
-		private FakePointLight CreatePointLight(bool activate, params ClipBoxSlot[] boxes)
-		{
-			var go = Track(new GameObject("Point"));
-			go.SetActive(false);
-			var light = go.AddComponent<FakePointLight>();
-			light.OverrideStore = _store;
-
-			var slots = ClipBoxSlots.None;
-			for (var i = 0; i < boxes.Length; i++)
-				slots[i] = boxes[i];
-
-			light.ClipBoxes = slots;
-			go.SetActive(activate);
-			return light;
-		}
-
 		/// <summary>
 		/// A <see cref="FakePointLight"/> uses its clip box slots like a spot light does: whichever of the light and its
 		/// boxes is enabled first, across a switch of its pool (Sync Transform re-registers it), when a box is disabled
@@ -355,6 +339,22 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 			Assert.AreEqual(1, _store.ClipBoxCount);
 			AssertLightBoxes(light, Reference(room, ClipBoxRole.Keep));
+		}
+
+		private FakePointLight CreatePointLight(bool activate, params ClipBoxSlot[] boxes)
+		{
+			var go = Track(new GameObject("Point"));
+			go.SetActive(false);
+			var light = go.AddComponent<FakePointLight>();
+			light.OverrideStore = _store;
+
+			var slots = ClipBoxSlots.None;
+			for (var i = 0; i < boxes.Length; i++)
+				slots[i] = boxes[i];
+
+			light.ClipBoxes = slots;
+			go.SetActive(activate);
+			return light;
 		}
 
 		// ---------- Helpers ----------

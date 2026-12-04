@@ -63,6 +63,18 @@ namespace Saesentsessis.Fuluma.Editor.Build
 		}
 
 		/// <summary>
+		/// The variants' names as the stripping settings show them, joined with "and".
+		/// </summary>
+		internal static string NamesOf(GpuBufferVariants variants)
+		{
+			var names = new StringBuilder();
+			Append(names, variants, GpuBufferVariants.Structured, "structured buffer");
+			Append(names, variants, GpuBufferVariants.Constant, "16 KB constant buffer");
+			Append(names, variants, GpuBufferVariants.LargeConstant, "64 KB constant buffer");
+			return names.ToString();
+		}
+
+		/// <summary>
 		/// One warning per feature whose reachable GPU buffer type variants of <paramref name="schema"/>'s shader the Custom
 		/// selection for <paramref name="context"/> strips.
 		/// </summary>
@@ -81,18 +93,6 @@ namespace Saesentsessis.Fuluma.Editor.Build
 						lightName));
 				}
 			}
-		}
-
-		/// <summary>
-		/// The variants' names as the stripping settings show them, joined with "and".
-		/// </summary>
-		internal static string NamesOf(GpuBufferVariants variants)
-		{
-			var names = new StringBuilder();
-			Append(names, variants, GpuBufferVariants.Structured, "structured buffer");
-			Append(names, variants, GpuBufferVariants.Constant, "16 KB constant buffer");
-			Append(names, variants, GpuBufferVariants.LargeConstant, "64 KB constant buffer");
-			return names.ToString();
 		}
 
 		private static void Append(StringBuilder names, GpuBufferVariants variants, GpuBufferVariants variant, string name)

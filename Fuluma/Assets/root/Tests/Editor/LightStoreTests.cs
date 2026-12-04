@@ -37,6 +37,13 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.AreEqual(expected.z, actual.z, Tolerance);
 		}
 
+		private static PointLightData PointData(float range) => new()
+		{
+			Color = new Color32(255, 200, 100, 128),
+			Intensity = 2f,
+			Range = range
+		};
+
 		private readonly List<Object> _created = new();
 		private LightStore _store;
 
@@ -111,25 +118,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.IsTrue(_store.Contains(fresh));
 			Assert.IsFalse(_store.Contains(handle), "A stale handle must not validate against a reused slot.");
 		}
-
-		/// <summary>
-		/// A light of the given kind (spot or point, static or following a new Transform), placed at x.
-		/// </summary>
-		private LightHandle AddLight(FakeLightType type, LightTransformMode mode, float x)
-		{
-			var point = new PointLightData { Color = new Color32(255, 255, 255, 255), Intensity = 1f, Range = 2f };
-			if (mode == LightTransformMode.Dynamic)
-			{
-				var transform = CreateTransform(new Vector3(x, 0f, 0f));
-				return type == FakeLightType.Point ? _store.AddPointLight(transform, point) : _store.AddSpotLight(transform, SpotData(2f));
-			}
-
-			return type == FakeLightType.Point
-				? _store.AddPointLight(new float3(x, 0f, 0f), point)
-				: _store.AddSpotLight(StaticAt(x), SpotData(2f));
-		}
-
-		private int CountOf(FakeLightType type) => type == FakeLightType.Point ? _store.PointLightCount : _store.SpotLightCount;
 
 		/// <summary>
 		/// A removed light's slot is handed out again by the next add (same index, newer version). The removed light's
@@ -717,6 +705,25 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 		// ---------- Helpers ----------
 
+		/// <summary>
+		/// A light of the given kind (spot or point, static or following a new Transform), placed at x.
+		/// </summary>
+		private LightHandle AddLight(FakeLightType type, LightTransformMode mode, float x)
+		{
+			var point = new PointLightData { Color = new Color32(255, 255, 255, 255), Intensity = 1f, Range = 2f };
+			if (mode == LightTransformMode.Dynamic)
+			{
+				var transform = CreateTransform(new Vector3(x, 0f, 0f));
+				return type == FakeLightType.Point ? _store.AddPointLight(transform, point) : _store.AddSpotLight(transform, SpotData(2f));
+			}
+
+			return type == FakeLightType.Point
+				? _store.AddPointLight(new float3(x, 0f, 0f), point)
+				: _store.AddSpotLight(StaticAt(x), SpotData(2f));
+		}
+
+		private int CountOf(FakeLightType type) => type == FakeLightType.Point ? _store.PointLightCount : _store.SpotLightCount;
+
 		private T Track<T>(T obj) where T : Object
 		{
 			_created.Add(obj);
@@ -761,13 +768,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 			return light;
 		}
-
-		private static PointLightData PointData(float range) => new()
-		{
-			Color = new Color32(255, 200, 100, 128),
-			Intensity = 2f,
-			Range = range
-		};
 
 		/// <summary>
 		/// Every static light was created with position.x == range; swap-back must keep that true.

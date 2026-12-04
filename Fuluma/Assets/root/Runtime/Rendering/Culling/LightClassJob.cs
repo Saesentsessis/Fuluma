@@ -27,7 +27,6 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 	[BurstCompile(FloatMode = FloatMode.Fast, CompileSynchronously = true)]
 	internal unsafe struct LightClassJob<TLight> : IJobParallelFor where TLight : unmanaged, IProfiledLightData
 	{
-
 		/// <summary>
 		/// The pool's clip box references, when ordering by clip class (else every light counts as without boxes).
 		/// </summary>
@@ -63,6 +62,19 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		public NativeArray<LightClassCounts> ClassCounts;
 
 		public int SlotStart;
+
+		private int KeyOf(uint light)
+		{
+			var clipClass = ByClipClass ? ClipClasses.Of(References[(int)light]) : DefaultClipClass;
+			var flag = 0;
+			if (ByProfile)
+			{
+				var profile = Lights[(int)light].Profile;
+				flag = profile < ProfileFlags.Length ? math.min(ProfileFlags[profile], LightClasses.FlagCount - 1) : 0;
+			}
+
+			return LightClasses.Key(clipClass, flag);
+		}
 
 		public void Execute(int bucket)
 		{
@@ -114,19 +126,6 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 				result[key] = counts[key];
 
 			ClassCounts[slot] = result;
-		}
-
-		private int KeyOf(uint light)
-		{
-			var clipClass = ByClipClass ? ClipClasses.Of(References[(int)light]) : DefaultClipClass;
-			var flag = 0;
-			if (ByProfile)
-			{
-				var profile = Lights[(int)light].Profile;
-				flag = profile < ProfileFlags.Length ? math.min(ProfileFlags[profile], LightClasses.FlagCount - 1) : 0;
-			}
-
-			return LightClasses.Key(clipClass, flag);
 		}
 	}
 }

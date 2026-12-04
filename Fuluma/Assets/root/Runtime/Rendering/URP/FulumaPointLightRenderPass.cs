@@ -55,6 +55,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		public const int DefaultMaxVisibleLights = 65536;
 
+		/// <summary>
+		/// Default of the release delay (<see cref="SetLightProfileSlots"/>), seconds.
+		/// </summary>
+		public const float DefaultLightProfileReleaseDelay = 15f;
+
 		private const string MissingPointLightShaderMessage =
 			"The fake point lights need a point light shader (Hidden/Fuluma/Analytical/PointLight); no point lights are drawn.";
 
@@ -121,10 +126,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private static readonly int ColoredTableId = Shader.PropertyToID("_FulumaPointColoredTable");
 		private static readonly int ProfileColorsId = Shader.PropertyToID("_FulumaPointProfileColors");
 
-		/// <summary>
-		/// Default of the release delay (<see cref="SetLightProfileSlots"/>), seconds.
-		/// </summary>
-		public const float DefaultLightProfileReleaseDelay = 15f;
 		private static readonly int VisibleLightsId = Shader.PropertyToID("_FulumaVisiblePointLights");
 		private static readonly int VisibleOffsetId = Shader.PropertyToID("_FulumaVisibleOffset");
 		private static readonly int LowResDepthId = Shader.PropertyToID("_FulumaLowResDepth");
@@ -256,6 +257,14 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
+		/// Whether a light may draw <paramref name="previous"/>'s slice while <paramref name="key"/>'s has none: the same
+		/// profile (or the Scattering settings) and the same falloff and lamp, which the shader's keywords already follow;
+		/// only the anisotropy (the table's own content) may differ for that frame.
+		/// </summary>
+		private static bool CanDrawInstead(in LookupSliceKey previous, in LookupSliceKey key)
+			=> previous.Profile == key.Profile && previous.Falloff == key.Falloff && previous.Glare == key.Glare;
+
+		/// <summary>
 		/// The chord table's GPU bake shaders (<see cref="LookupTableBaking"/>); null: that path doesn't exist.
 		/// </summary>
 		private readonly ComputeShader _lookupCompute;
@@ -280,6 +289,29 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// The downsampled light buffer this pass draws into; null at full resolution.
 		/// </summary>
 		private readonly FulumaLightBufferPass _lightBufferPass;
+
+		/// <summary>
+		/// The materials each pool draws with, by clip class (<see cref="ClipClasses"/>). Each pool needs its own because
+		/// the pool's buffers are bound on the materials. The static entry without boxes is the holder itself
+		/// (<see cref="_material"/> / <see cref="_lowResolutionMaterial"/>); every other one is a copy, created on first use
+		/// and synced from its holder when that changed (<see cref="_holderVersion"/>).
+		/// </summary>
+		private readonly Material[] _staticMaterials = new Material[MaterialSetSize];
+		private readonly Material[] _staticLowResolutionMaterials = new Material[MaterialSetSize];
+		private readonly Material[] _dynamicMaterials = new Material[MaterialSetSize];
+		private readonly Material[] _dynamicLowResolutionMaterials = new Material[MaterialSetSize];
+
+		private readonly int[] _staticSyncedVersions = new int[MaterialSetSize];
+		private readonly int[] _staticLowResolutionSyncedVersions = new int[MaterialSetSize];
+		private readonly int[] _dynamicSyncedVersions = new int[MaterialSetSize];
+		private readonly int[] _dynamicLowResolutionSyncedVersions = new int[MaterialSetSize];
+
+		/// <summary>
+		/// Per camera, with the light buffer: whether its last culling found lights for it (see
+		/// <see cref="ILightBufferClient.HadLightBufferLights"/>).
+		/// </summary>
+		private readonly System.Collections.Generic.Dictionary<Camera, bool> _lightBufferLightsLastFrame =
+			new(ReferenceEqualityComparer<Camera>.Instance);
 
 		private LightGpuMirror _mirror;
 
@@ -314,24 +346,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private LocalKeyword _accurateChordColumnsKeyword;
 
 		/// <summary>
-		/// The materials each pool draws with, by clip class (<see cref="ClipClasses"/>). Each pool needs its own because
-		/// the pool's buffers are bound on the materials. The static entry without boxes is the holder itself
-		/// (<see cref="_material"/> / <see cref="_lowResolutionMaterial"/>); every other one is a copy, created on first use
-		/// and synced from its holder when that changed (<see cref="_holderVersion"/>).
-		/// </summary>
-		private readonly Material[] _staticMaterials = new Material[MaterialSetSize];
-		private readonly Material[] _staticLowResolutionMaterials = new Material[MaterialSetSize];
-		private readonly Material[] _dynamicMaterials = new Material[MaterialSetSize];
-		private readonly Material[] _dynamicLowResolutionMaterials = new Material[MaterialSetSize];
-
-		/// <summary>
 		/// Bumped whenever a holder changes: a copy is re-synced only when its synced version is older.
 		/// </summary>
 		private int _holderVersion = 1;
-		private readonly int[] _staticSyncedVersions = new int[MaterialSetSize];
-		private readonly int[] _staticLowResolutionSyncedVersions = new int[MaterialSetSize];
-		private readonly int[] _dynamicSyncedVersions = new int[MaterialSetSize];
-		private readonly int[] _dynamicLowResolutionSyncedVersions = new int[MaterialSetSize];
 
 		/// <summary>
 		/// Whether this pass draws lights limited by their clip boxes (the Clip Boxes fidelity feature).
@@ -465,13 +482,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// Changes whenever <see cref="_coloredProfiles"/> does (the color partition reads it): part of the reuse key.
 		/// </summary>
 		private int _coloredProfilesVersion;
-
-		/// <summary>
-		/// Per camera, with the light buffer: whether its last culling found lights for it (see
-		/// <see cref="ILightBufferClient.HadLightBufferLights"/>).
-		/// </summary>
-		private readonly System.Collections.Generic.Dictionary<Camera, bool> _lightBufferLightsLastFrame =
-			new(ReferenceEqualityComparer<Camera>.Instance);
 
 		private bool _warnedMissingDepth;
 		private bool _warnedDroppedLights;
@@ -613,6 +623,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		public int MaxVisibleLights { get; set; } = DefaultMaxVisibleLights;
 
 		/// <summary>
+		/// Whether this pass limits lights by their clip boxes (see <see cref="SetClipBoxes"/>).
+		/// </summary>
+		public bool ClipBoxesEnabled => _clipBoxesEnabled;
+
+		/// <summary>
 		/// Whether large and camera-inside lights go to the downsampled buffer while the rest draw at full resolution.
 		/// </summary>
 		internal bool SplitsLargeLights => _lightBufferPass != null && _lightBufferPass.SplitsLargeLights;
@@ -639,17 +654,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// Proxy LODs drawn (submeshes of <see cref="ProxyMesh"/>).
 		/// </summary>
 		internal int LodCount => _lodScreenSizes?.Length ?? 0;
-
-		/// <summary>
-		/// The material the static pool's lights of a clip class drew with at full resolution, or null if none was needed
-		/// yet (tests).
-		/// </summary>
-		internal Material StaticMaterial(int clipClass) => _staticMaterials[clipClass];
-
-		/// <summary>
-		/// Whether this pass limits lights by their clip boxes (see <see cref="SetClipBoxes"/>).
-		/// </summary>
-		public bool ClipBoxesEnabled => _clipBoxesEnabled;
 
 		/// <summary>
 		/// Whether the last prepared camera drew with the clip box variants (for tests).
@@ -727,7 +731,63 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// <summary>
 		/// What baked the table (the requested type, or the fallback the device needed), once a camera was prepared (tests).
 		/// </summary>
-		internal LookupTableBaking LookupBaking => _chordTable?.Baking ?? LookupTableBaking.CPU;
+		internal LookupTableBaking LookupBaking => _chordTable?.Baking ?? LookupTableBaking.Cpu;
+
+		/// <summary>
+		/// Slices the table array has (occupied or free), as of the last prepared camera (tests).
+		/// </summary>
+		internal int ProfileSliceCapacity => _chordTable?.Capacity ?? 0;
+
+		/// <summary>
+		/// Slices holding a profile some light uses (or used within the release delay), as of the last prepared camera
+		/// (tests).
+		/// </summary>
+		internal int OccupiedProfileSlices => _chordTable?.Occupied ?? 0;
+
+		/// <summary>
+		/// The colored table array, once a colored profile was used (tests).
+		/// </summary>
+		internal Texture ColoredTable => _coloredTable?.Texture;
+
+		/// <summary>
+		/// Colored slices holding a colored profile some light uses (or used within the release delay), as of the last
+		/// prepared camera (tests).
+		/// </summary>
+		internal int OccupiedColoredSlices => _coloredTable?.Occupied ?? 0;
+
+		/// <summary>
+		/// Whether the last culling ordered the lights by color: some light's profile draws with a two-color gradient (tests).
+		/// </summary>
+		internal bool LastCullingPartitionedByColor => _culler != null && _culler.PartitionedByColor;
+
+		/// <summary>
+		/// Whether the last culling ordered the lights by clip class (tests).
+		/// </summary>
+		internal bool LastCullingPartitionedByClipClass => _culler != null && _culler.PartitionedByClipClass;
+
+		/// <summary>
+		/// The feature that created this pass (null: a pass made by hand, tests). While it is inactive
+		/// (<see cref="ScriptableRendererFeature.SetActive"/>) or destroyed, URP draws nothing with this pass, so it asks
+		/// the lookup tables for nothing either: its slices go after their release delay.
+		/// </summary>
+		internal ScriptableRendererFeature Owner { get; set; }
+
+		/// <summary>
+		/// Whether the owning feature draws (always, for a pass without one).
+		/// </summary>
+		private bool OwnerDraws => Owner is null || (Owner != null && Owner.isActive);
+
+		/// <summary>
+		/// Profile indices the remap covers: up to the list's length and the store's range.
+		/// </summary>
+		private int RemapLength
+			=> math.max(math.max(1, _mirror?.Store != null ? _mirror.Store.PointLightProfileRange : 0), _lookupProfiles.Length + 1);
+
+		/// <summary>
+		/// Colored draws while some profile of this pass draws with its two-color gradient (2: monochrome and colored), else
+		/// 1 (the colored table is shared: other features' colored profiles don't count).
+		/// </summary>
+		private int ColorCount => _drawsGradients ? 2 : 1;
 
 		/// <summary>
 		/// Fades the inside pass's glow to 0 where its proxy meets the near plane, over <paramref name="distance"/> (see
@@ -774,7 +834,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// <param name="accuracy">The table's column layout (<see cref="PointLightLookupAccuracy"/>): changing it rebakes every
 		/// slice and switches the shader variant.</param>
 		public void SetLookupTable(int rows = PointLightChordTable.Rows,
-			LookupTableBaking baking = LookupTableBaking.PreferGPUCompute, LightProfile[] profiles = null,
+			LookupTableBaking baking = LookupTableBaking.PreferGpuCompute, LightProfile[] profiles = null,
 			PointLightLookupAccuracy accuracy = PointLightLookupAccuracy.SqrtChordColumns)
 		{
 			rows = PointLightChordTable.ClampRows(rows);
@@ -808,59 +868,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_profileReleaseDelay = math.max(0f, releaseDelay);
 			_lookupStrategy = strategy;
 		}
-
-		/// <summary>
-		/// Slices the table array has (occupied or free), as of the last prepared camera (tests).
-		/// </summary>
-		internal int ProfileSliceCapacity => _chordTable?.Capacity ?? 0;
-
-		/// <summary>
-		/// The chord table's slices (test messages).
-		/// </summary>
-		internal string DescribeChordSlices() => _chordTable?.DescribeSlices() ?? "no table";
-
-		/// <summary>
-		/// What a camera's preparation does for the tables, alone (tests: its allocations).
-		/// </summary>
-		internal void RefreshLookupBindingsForTests() => RefreshLookupBindings();
-
-		/// <summary>
-		/// Slices holding a profile some light uses (or used within the release delay), as of the last prepared camera
-		/// (tests).
-		/// </summary>
-		internal int OccupiedProfileSlices => _chordTable?.Occupied ?? 0;
-
-		/// <summary>
-		/// The slice profile index <paramref name="profile"/> draws with, as of the last prepared camera (tests).
-		/// </summary>
-		internal int SliceOfProfile(int profile) => _remap.Length > 0 ? _remap[math.min(profile, _remap.Length - 1)] : 0;
-
-		/// <summary>
-		/// The colored table array, once a colored profile was used (tests).
-		/// </summary>
-		internal Texture ColoredTable => _coloredTable?.Texture;
-
-		/// <summary>
-		/// Colored slices holding a colored profile some light uses (or used within the release delay), as of the last
-		/// prepared camera (tests).
-		/// </summary>
-		internal int OccupiedColoredSlices => _coloredTable?.Occupied ?? 0;
-
-		/// <summary>
-		/// The colored slice profile index <paramref name="profile"/> draws with, or -1 (monochrome), as of the last prepared
-		/// camera (tests).
-		/// </summary>
-		internal int ColoredSliceOfProfile(int profile) => TryGetColoredSlice(profile, out var slice) ? slice : -1;
-
-		/// <summary>
-		/// Whether the last culling ordered the lights by color: some light's profile draws with a two-color gradient (tests).
-		/// </summary>
-		internal bool LastCullingPartitionedByColor => _culler != null && _culler.PartitionedByColor;
-
-		/// <summary>
-		/// Whether the last culling ordered the lights by clip class (tests).
-		/// </summary>
-		internal bool LastCullingPartitionedByClipClass => _culler != null && _culler.PartitionedByClipClass;
 
 		/// <summary>
 		/// Global multiplier on every light's brightness (the materials' <c>_Intensity</c>). Applies immediately.
@@ -910,93 +917,31 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// Releases the culler, the materials and the proxy mesh, and this pass's hold on the store's GPU mirror.
+		/// The material the static pool's lights of a clip class drew with at full resolution, or null if none was needed
+		/// yet (tests).
 		/// </summary>
-		public void Dispose()
-		{
-			_culler?.Dispose();
-			_culler = null;
-
-			_clipBoxesEnabled = false;
-			LookupTableRegistry.Unregister(this);
-			LookupTableRegistry.Release(_chordTable);
-			_chordTable = null;
-			LookupTableRegistry.Release(_coloredTable);
-			_coloredTable = null;
-			if (_remap.IsCreated)
-				_remap.Dispose();
-
-			if (_boundKeys.IsCreated)
-				_boundKeys.Dispose();
-
-			ReleaseNextTables();
-
-			CoreUtils.Destroy(_profileRemap);
-			_profileRemap = null;
-			CoreUtils.Destroy(_profileColors);
-			_profileColors = null;
-			if (_coloredProfiles.IsCreated)
-				_coloredProfiles.Dispose();
-
-			LightGpuMirror.UntraceHolder(this);
-			_mirror?.Release();
-			_mirror = null;
-
-			_drawProperties?.Clear();
-			_drawProperties = null;
-
-			_lowResolutionDrawProperties?.Clear();
-			_lowResolutionDrawProperties = null;
-
-			if (_proxyMesh != null)
-			{
-				CoreUtils.Destroy(_proxyMesh);
-				_proxyMesh = null;
-			}
-
-			if (_material != null)
-			{
-				CoreUtils.Destroy(_material);
-				_material = null;
-			}
-
-			if (_lowResolutionMaterial != null)
-			{
-				CoreUtils.Destroy(_lowResolutionMaterial);
-				_lowResolutionMaterial = null;
-			}
-
-			// The static sets' [0] (Accurate, no boxes) are the holders destroyed above; every other entry is a copy.
-			for (var i = 0; i < MaterialSetSize; i++)
-			{
-				if (i > 0)
-				{
-					CoreUtils.Destroy(_staticMaterials[i]);
-					CoreUtils.Destroy(_staticLowResolutionMaterials[i]);
-				}
-
-				CoreUtils.Destroy(_dynamicMaterials[i]);
-				CoreUtils.Destroy(_dynamicLowResolutionMaterials[i]);
-				_staticMaterials[i] = null;
-				_staticLowResolutionMaterials[i] = null;
-				_dynamicMaterials[i] = null;
-				_dynamicLowResolutionMaterials[i] = null;
-			}
-
-			_lightBufferLightsLastFrame.Clear();
-		}
+		internal Material StaticMaterial(int clipClass) => _staticMaterials[clipClass];
 
 		/// <summary>
-		/// The feature that created this pass (null: a pass made by hand, tests). While it is inactive
-		/// (<see cref="ScriptableRendererFeature.SetActive"/>) or destroyed, URP draws nothing with this pass, so it asks
-		/// the lookup tables for nothing either: its slices go after their release delay.
+		/// The chord table's slices (test messages).
 		/// </summary>
-		internal ScriptableRendererFeature Owner { get; set; }
+		internal string DescribeChordSlices() => _chordTable?.DescribeSlices() ?? "no table";
 
 		/// <summary>
-		/// Whether the owning feature draws (always, for a pass without one).
+		/// What a camera's preparation does for the tables, alone (tests: its allocations).
 		/// </summary>
-		private bool OwnerDraws => Owner is null || (Owner != null && Owner.isActive);
+		internal void RefreshLookupBindingsForTests() => RefreshLookupBindings();
+
+		/// <summary>
+		/// The slice profile index <paramref name="profile"/> draws with, as of the last prepared camera (tests).
+		/// </summary>
+		internal int SliceOfProfile(int profile) => _remap.Length > 0 ? _remap[math.min(profile, _remap.Length - 1)] : 0;
+
+		/// <summary>
+		/// The colored slice profile index <paramref name="profile"/> draws with, or -1 (monochrome), as of the last prepared
+		/// camera (tests).
+		/// </summary>
+		internal int ColoredSliceOfProfile(int profile) => TryGetColoredSlice(profile, out var slice) ? slice : -1;
 
 		/// <summary>
 		/// Before a camera culls or prepares: switches to the next tables once settled, and brings the drawn tables' textures
@@ -1568,25 +1513,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// At every settle: how this pass's tables are baked, and a slice for every profile index some point light of the
-		/// store uses (the Scattering settings for index 0, empty entries and indices past the list), or a colored slice for
-		/// each such profile drawn with a two-color gradient. The role is the profile index.
-		/// </summary>
-		public void CollectLookupRequests(LookupRequestList requests)
-		{
-			if (IsCreated == false || _chordTable == null || OwnerDraws == false)
-				return;
-
-			// Pending new tables get the slices, and the current ones keep being asked for theirs until the switch (drawn
-			// meanwhile, maybe for longer if the settings change again before it).
-			_nextTablesSettled = _nextChordTable != null;
-			if (_nextChordTable != null)
-				RequestSlices(requests, _nextChordTable, _nextColoredTable, false);
-
-			RequestSlices(requests, _chordTable, _coloredTable, true);
-		}
-
-		/// <summary>
 		/// The slices of every profile index some light uses: in <paramref name="chordTable"/>, or for colored profiles in
 		/// <paramref name="coloredTable"/>; with <paramref name="hashKeys"/>, marks the remap stale when the keys changed.
 		/// </summary>
@@ -1658,20 +1584,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// Whether a light may draw <paramref name="previous"/>'s slice while <paramref name="key"/>'s has none: the same
-		/// profile (or the Scattering settings) and the same falloff and lamp, which the shader's keywords already follow;
-		/// only the anisotropy (the table's own content) may differ for that frame.
-		/// </summary>
-		private static bool CanDrawInstead(in LookupSliceKey previous, in LookupSliceKey key)
-			=> previous.Profile == key.Profile && previous.Falloff == key.Falloff && previous.Glare == key.Glare;
-
-		/// <summary>
-		/// Profile indices the remap covers: up to the list's length and the store's range.
-		/// </summary>
-		private int RemapLength
-			=> math.max(math.max(1, _mirror?.Store != null ? _mirror.Store.PointLightProfileRange : 0), _lookupProfiles.Length + 1);
-
-		/// <summary>
 		/// Profile index to table slice, for every index a light may hold: in the colored table for a profile with a two-color
 		/// gradient (its lights draw with the colored variant, which reads that table), else in the chord table; the slice of
 		/// its key, else the slice of the key it last drew with if that one differs only in anisotropy
@@ -1718,12 +1630,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			if (changed)
 				_coloredProfilesVersion++;
 		}
-
-		/// <summary>
-		/// Colored draws while some profile of this pass draws with its two-color gradient (2: monochrome and colored), else
-		/// 1 (the colored table is shared: other features' colored profiles don't count).
-		/// </summary>
-		private int ColorCount => _drawsGradients ? 2 : 1;
 
 		/// <summary>
 		/// The per-profile colors (<see cref="_profileColors"/>), written when they changed: as many
@@ -1807,6 +1713,102 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			if (_profileColors != null)
 				material.SetTexture(ProfileColorsId, _profileColors);
+		}
+
+		/// <summary>
+		/// At every settle: how this pass's tables are baked, and a slice for every profile index some point light of the
+		/// store uses (the Scattering settings for index 0, empty entries and indices past the list), or a colored slice for
+		/// each such profile drawn with a two-color gradient. The role is the profile index.
+		/// </summary>
+		public void CollectLookupRequests(LookupRequestList requests)
+		{
+			if (IsCreated == false || _chordTable == null || OwnerDraws == false)
+				return;
+
+			// Pending new tables get the slices, and the current ones keep being asked for theirs until the switch (drawn
+			// meanwhile, maybe for longer if the settings change again before it).
+			_nextTablesSettled = _nextChordTable != null;
+			if (_nextChordTable != null)
+				RequestSlices(requests, _nextChordTable, _nextColoredTable, false);
+
+			RequestSlices(requests, _chordTable, _coloredTable, true);
+		}
+
+		/// <summary>
+		/// Releases the culler, the materials and the proxy mesh, and this pass's hold on the store's GPU mirror.
+		/// </summary>
+		public void Dispose()
+		{
+			_culler?.Dispose();
+			_culler = null;
+
+			_clipBoxesEnabled = false;
+			LookupTableRegistry.Unregister(this);
+			LookupTableRegistry.Release(_chordTable);
+			_chordTable = null;
+			LookupTableRegistry.Release(_coloredTable);
+			_coloredTable = null;
+			if (_remap.IsCreated)
+				_remap.Dispose();
+
+			if (_boundKeys.IsCreated)
+				_boundKeys.Dispose();
+
+			ReleaseNextTables();
+
+			CoreUtils.Destroy(_profileRemap);
+			_profileRemap = null;
+			CoreUtils.Destroy(_profileColors);
+			_profileColors = null;
+			if (_coloredProfiles.IsCreated)
+				_coloredProfiles.Dispose();
+
+			LightGpuMirror.UntraceHolder(this);
+			_mirror?.Release();
+			_mirror = null;
+
+			_drawProperties?.Clear();
+			_drawProperties = null;
+
+			_lowResolutionDrawProperties?.Clear();
+			_lowResolutionDrawProperties = null;
+
+			if (_proxyMesh != null)
+			{
+				CoreUtils.Destroy(_proxyMesh);
+				_proxyMesh = null;
+			}
+
+			if (_material != null)
+			{
+				CoreUtils.Destroy(_material);
+				_material = null;
+			}
+
+			if (_lowResolutionMaterial != null)
+			{
+				CoreUtils.Destroy(_lowResolutionMaterial);
+				_lowResolutionMaterial = null;
+			}
+
+			// The static sets' [0] (Accurate, no boxes) are the holders destroyed above; every other entry is a copy.
+			for (var i = 0; i < MaterialSetSize; i++)
+			{
+				if (i > 0)
+				{
+					CoreUtils.Destroy(_staticMaterials[i]);
+					CoreUtils.Destroy(_staticLowResolutionMaterials[i]);
+				}
+
+				CoreUtils.Destroy(_dynamicMaterials[i]);
+				CoreUtils.Destroy(_dynamicLowResolutionMaterials[i]);
+				_staticMaterials[i] = null;
+				_staticLowResolutionMaterials[i] = null;
+				_dynamicMaterials[i] = null;
+				_dynamicLowResolutionMaterials[i] = null;
+			}
+
+			_lightBufferLightsLastFrame.Clear();
 		}
 
 		/// <summary>

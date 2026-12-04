@@ -16,45 +16,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 	{
 		private const int Rays = 3000;
 
-		[TestCase(32, 64)]
-		[TestCase(64, 128)]
-		[TestCase(96, 192)]
-		[TestCase(128, 256)]
-		[TestCase(256, 256)]
-		public void Accuracy_BySize(int rows, int columns)
-		{
-			foreach (var g in new[] { 0f, 0.3f, 0.6f, 0.8f, 0.9f })
-			{
-				var random = new Unity.Mathematics.Random(1);
-				var chords = new double3[Rays];
-				for (var i = 0; i < Rays; i++)
-				{
-					var h = math.min(math.pow(random.NextDouble(), 2.0), 0.999);
-					var a = random.NextDouble(-math.PI_DBL * 0.5, math.PI_DBL * 0.5);
-					var b = random.NextDouble(-math.PI_DBL * 0.5, math.PI_DBL * 0.5);
-					chords[i] = new double3(h, math.min(a, b), math.max(a, b));
-				}
-
-				var references = ChordTableReference.Integrals(chords, g, false, false);
-				var away = InsideLookingAwayChords();
-				var awayReferences = ChordTableReference.Integrals(away, g, false, false);
-
-				foreach (PointLightLookupAccuracy layout in System.Enum.GetValues(typeof(PointLightLookupAccuracy)))
-				{
-					var data = PointLightChordTable.BakeData(rows, columns, ChordTableReference.Model(g, columns: layout), Allocator.TempJob);
-					try
-					{
-						TestContext.WriteLine($"{rows} x {columns} g {g} {layout}: {Errors(data, chords, references, rows, columns, layout)}; "
-						                      + $"inside looking away: {Errors(data, away, awayReferences, rows, columns, layout)}");
-					}
-					finally
-					{
-						data.Dispose();
-					}
-				}
-			}
-		}
-
 		/// <summary>
 		/// A camera inside the light at 0.8 of its range looking away from the lamp: rays from 0 to 85 degrees off the outward
 		/// radial, each from the camera to the sphere (the case that showed rings with the angle columns).
@@ -101,6 +62,45 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			return $"% of the brightest ray mean {errors.Average() / peak * 100:F3} / p99 {sorted[(int)(0.99 * (count - 1))] / peak * 100:F3} / "
 			       + $"max {sorted[count - 1] / peak * 100:F3}, relative to the ray mean {relatives.Average() * 100:F2} / p99 "
 			       + $"{relatives[(int)(0.99 * (relatives.Length - 1))] * 100:F2} / max {relatives[relatives.Length - 1] * 100:F2} %";
+		}
+
+		[TestCase(32, 64)]
+		[TestCase(64, 128)]
+		[TestCase(96, 192)]
+		[TestCase(128, 256)]
+		[TestCase(256, 256)]
+		public void Accuracy_BySize(int rows, int columns)
+		{
+			foreach (var g in new[] { 0f, 0.3f, 0.6f, 0.8f, 0.9f })
+			{
+				var random = new Unity.Mathematics.Random(1);
+				var chords = new double3[Rays];
+				for (var i = 0; i < Rays; i++)
+				{
+					var h = math.min(math.pow(random.NextDouble(), 2.0), 0.999);
+					var a = random.NextDouble(-math.PI_DBL * 0.5, math.PI_DBL * 0.5);
+					var b = random.NextDouble(-math.PI_DBL * 0.5, math.PI_DBL * 0.5);
+					chords[i] = new double3(h, math.min(a, b), math.max(a, b));
+				}
+
+				var references = ChordTableReference.Integrals(chords, g, false, false);
+				var away = InsideLookingAwayChords();
+				var awayReferences = ChordTableReference.Integrals(away, g, false, false);
+
+				foreach (PointLightLookupAccuracy layout in System.Enum.GetValues(typeof(PointLightLookupAccuracy)))
+				{
+					var data = PointLightChordTable.BakeData(rows, columns, ChordTableReference.Model(g, columns: layout), Allocator.TempJob);
+					try
+					{
+						TestContext.WriteLine($"{rows} x {columns} g {g} {layout}: {Errors(data, chords, references, rows, columns, layout)}; "
+						                      + $"inside looking away: {Errors(data, away, awayReferences, rows, columns, layout)}");
+					}
+					finally
+					{
+						data.Dispose();
+					}
+				}
+			}
 		}
 	}
 }

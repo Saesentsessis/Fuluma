@@ -216,17 +216,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// Releases the buffer's material and targets.
-		/// </summary>
-		public void Dispose()
-		{
-			_buffer?.Dispose();
-			_buffer = null;
-			_earlyPass = null;
-			_clients.Clear();
-		}
-
-		/// <summary>
 		/// Per camera, before URP sets up its passes (the feature's <c>AddRenderPasses</c>): the buffer reads the camera's
 		/// depth attachment as a texture where it can, which needs an intermediate target (the backbuffer's depth can't be
 		/// read; the composite also blends into an intermediate color target). URP's depth texture only where
@@ -301,6 +290,17 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			}
 
 			return inputs;
+		}
+
+		/// <summary>
+		/// Releases the buffer's material and targets.
+		/// </summary>
+		public void Dispose()
+		{
+			_buffer?.Dispose();
+			_buffer = null;
+			_earlyPass = null;
+			_clients.Clear();
 		}
 	}
 }

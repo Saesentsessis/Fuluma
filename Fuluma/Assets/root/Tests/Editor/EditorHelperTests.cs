@@ -28,7 +28,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			GpuRequirement.IgnoreUnlessFakeLightsDraw();
 			using var scene = new RenderScene();
 			var feature = scene.Feature;
-			var result = new StoreFeatureLookup.Result();
+			var result = new StoreFeatureLookupResult();
 			var otherStore = ScriptableObject.CreateInstance<LightStore>();
 
 			try

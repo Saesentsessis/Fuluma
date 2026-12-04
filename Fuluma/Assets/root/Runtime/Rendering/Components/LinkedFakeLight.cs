@@ -134,6 +134,25 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 		}
 
 		/// <summary>
+		/// Registers the light (if the Unity Light is enabled and a spot or point light) and starts polling the Light.
+		/// </summary>
+		protected override void OnEnable()
+		{
+			_light = GetComponent<Light>();
+			base.OnEnable();
+			LinkedFakeLightSystem.Add(this);
+		}
+
+		/// <summary>
+		/// Stops polling the Light and removes the fake light from its store.
+		/// </summary>
+		protected override void OnDisable()
+		{
+			LinkedFakeLightSystem.Remove(this);
+			base.OnDisable();
+		}
+
+		/// <summary>
 		/// Copies the Light's current values now: adds or removes the fake light when the Light was switched on or off
 		/// or changed type, and pushes changed values. Called every frame in <see cref="LinkedLightSyncMode.EveryFrame"/>
 		/// mode; call it after changing the Light from code in <see cref="LinkedLightSyncMode.EditorOnly"/> mode.
@@ -165,25 +184,6 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 
 			_pushed.Spot = spotLight;
 			store.SetSpotLight(handle, spotLight);
-		}
-
-		/// <summary>
-		/// Registers the light (if the Unity Light is enabled and a spot or point light) and starts polling the Light.
-		/// </summary>
-		protected override void OnEnable()
-		{
-			_light = GetComponent<Light>();
-			base.OnEnable();
-			LinkedFakeLightSystem.Add(this);
-		}
-
-		/// <summary>
-		/// Stops polling the Light and removes the fake light from its store.
-		/// </summary>
-		protected override void OnDisable()
-		{
-			LinkedFakeLightSystem.Remove(this);
-			base.OnDisable();
 		}
 
 		/// <summary>

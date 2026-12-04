@@ -27,9 +27,6 @@ namespace Saesentsessis.Fuluma.Editor.Core
 		private static readonly int ClipBoxSlotSize = PackedClipBoxData.Size;
 
 		/// <inheritdoc/>
-		public override bool RequiresConstantRepaint() => true;
-
-		/// <inheritdoc/>
 		public override void OnInspectorGUI()
 		{
 			DrawDefaultInspector();
@@ -69,5 +66,8 @@ namespace Saesentsessis.Fuluma.Editor.Core
 
 			EditorGUI.EndDisabledGroup();
 		}
+
+		/// <inheritdoc/>
+		public override bool RequiresConstantRepaint() => true;
 	}
 }

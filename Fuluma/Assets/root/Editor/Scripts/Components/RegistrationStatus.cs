@@ -20,15 +20,15 @@ namespace Saesentsessis.Fuluma.Editor.Components
 	{
 		private const double RefreshInterval = 0.5;
 
-		internal static readonly Reason PrefabAsset = new(
+		internal static readonly RegistrationIssue PrefabAsset = new(
 			"Prefab asset: registers when an instance is enabled in a scene.", MessageType.Info);
 
-		internal static readonly Reason Disabled = new(
+		internal static readonly RegistrationIssue Disabled = new(
 			"Not registered: the component or its GameObject is disabled.", MessageType.Info);
 
-		internal static readonly Reason Unknown = new("Not registered.", MessageType.Warning);
+		internal static readonly RegistrationIssue Unknown = new("Not registered.", MessageType.Warning);
 
-		private readonly StoreFeatureLookup.Result _lookup = new();
+		private readonly StoreFeatureLookupResult _lookup = new();
 		private readonly StringBuilder _builder = new();
 
 		private string _message = string.Empty;
@@ -51,7 +51,7 @@ namespace Saesentsessis.Fuluma.Editor.Components
 		/// <param name="mode">Its pool, when registered.</param>
 		/// <param name="reason">Why it isn't registered, when it isn't.</param>
 		public void Draw(Subject subject, LightStore overrideStore, bool registered, LightStore store, LightTransformMode mode,
-			in Reason reason)
+			in RegistrationIssue reason)
 		{
 			if (Event.current.type == EventType.Layout && NeedsRefresh(overrideStore, registered, store, mode, reason))
 				Build(subject, overrideStore, registered, store, mode, reason);
@@ -60,7 +60,7 @@ namespace Saesentsessis.Fuluma.Editor.Components
 		}
 
 		private bool NeedsRefresh(LightStore overrideStore, bool registered, LightStore store, LightTransformMode mode,
-			in Reason reason)
+			in RegistrationIssue reason)
 		{
 			var shownStore = registered ? store : overrideStore;
 			return EditorApplication.timeSinceStartup >= _nextRefresh
@@ -71,7 +71,7 @@ namespace Saesentsessis.Fuluma.Editor.Components
 		}
 
 		private void Build(Subject subject, LightStore overrideStore, bool registered, LightStore store, LightTransformMode mode,
-			in Reason reason)
+			in RegistrationIssue reason)
 		{
 			_nextRefresh = EditorApplication.timeSinceStartup + RefreshInterval;
 			_builtRegistered = registered;
@@ -96,7 +96,7 @@ namespace Saesentsessis.Fuluma.Editor.Components
 		}
 
 		private void AppendRegistration(Subject subject, bool registered, string storeName, LightTransformMode mode,
-			in Reason reason)
+			in RegistrationIssue reason)
 		{
 			if (registered == false)
 			{
@@ -185,21 +185,6 @@ namespace Saesentsessis.Fuluma.Editor.Components
 		{
 			Light,
 			ClipBox
-		}
-
-		/// <summary>
-		/// Why a component isn't registered, and how serious that is.
-		/// </summary>
-		internal readonly struct Reason
-		{
-			public readonly string Text;
-			public readonly MessageType Type;
-
-			public Reason(string text, MessageType type)
-			{
-				Text = text;
-				Type = type;
-			}
 		}
 	}
 }

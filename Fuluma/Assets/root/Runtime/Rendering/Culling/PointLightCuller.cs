@@ -62,6 +62,10 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			buffer = new GraphicsBuffer(GraphicsBuffer.Target.Constant, math.ceilpow2(rows), PointLightRecords.RowBytes);
 		}
 
+		private readonly int[] _regions = new int[SlotCount];
+		private readonly int[] _compactStarts = new int[SlotCount];
+		private readonly int[] _counts = new int[SlotCount];
+
 		private NativeArray<uint> _indices;
 		private NativeArray<int> _counters;
 
@@ -70,10 +74,6 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		/// </summary>
 		private NativeArray<uint> _compactIndices;
 		private bool _compacted;
-
-		private readonly int[] _regions = new int[SlotCount];
-		private readonly int[] _compactStarts = new int[SlotCount];
-		private readonly int[] _counts = new int[SlotCount];
 
 		// Clip class counts (ClipClasses) per slot, as found and as kept; and per pool whether it had references to order
 		// by (without, every light of it has no boxes).
@@ -443,43 +443,6 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			return SplitsLargeLights && (uint)lod < (uint)LodCount ? Draw(pool, 1 + LodCount + lod, out classes) : default;
 		}
 
-		public void Dispose()
-		{
-			_handle.Complete();
-			_handle = default;
-
-			if (_indices.IsCreated)
-				_indices.Dispose();
-
-			if (_compactIndices.IsCreated)
-				_compactIndices.Dispose();
-
-			if (_counters.IsCreated)
-				_counters.Dispose();
-
-			DisposeIfCreated(ref _slotLayout);
-			DisposeIfCreated(ref _records);
-			DisposeIfCreated(ref _boxTable);
-			DisposeIfCreated(ref _boxRemap);
-			DisposeIfCreated(ref _boxStats);
-			DisposeIfCreated(ref _regionStarts);
-			DisposeIfCreated(ref _foundClasses);
-			if (_profileColored.IsCreated)
-				_profileColored.Dispose();
-
-			DisposeIfCreated(ref _noReferences);
-			DisposeIfCreated(ref _noLights);
-			_boxTableBuffer?.Release();
-			_boxTableBuffer = null;
-			DisposeIfCreated(ref _noTransforms);
-			DisposeIfCreated(ref _noPairs);
-			_recordBuffer?.Release();
-			_recordBuffer = null;
-
-			_buffer?.Release();
-			_buffer = null;
-		}
-
 		/// <summary>
 		/// Visible light indices of one draw range after <see cref="Complete"/> (for tests).
 		/// </summary>
@@ -729,6 +692,43 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 
 			_indices = new NativeArray<uint>(math.ceilpow2(math.max(required, 256)), Allocator.Persistent,
 				NativeArrayOptions.UninitializedMemory);
+		}
+
+		public void Dispose()
+		{
+			_handle.Complete();
+			_handle = default;
+
+			if (_indices.IsCreated)
+				_indices.Dispose();
+
+			if (_compactIndices.IsCreated)
+				_compactIndices.Dispose();
+
+			if (_counters.IsCreated)
+				_counters.Dispose();
+
+			DisposeIfCreated(ref _slotLayout);
+			DisposeIfCreated(ref _records);
+			DisposeIfCreated(ref _boxTable);
+			DisposeIfCreated(ref _boxRemap);
+			DisposeIfCreated(ref _boxStats);
+			DisposeIfCreated(ref _regionStarts);
+			DisposeIfCreated(ref _foundClasses);
+			if (_profileColored.IsCreated)
+				_profileColored.Dispose();
+
+			DisposeIfCreated(ref _noReferences);
+			DisposeIfCreated(ref _noLights);
+			_boxTableBuffer?.Release();
+			_boxTableBuffer = null;
+			DisposeIfCreated(ref _noTransforms);
+			DisposeIfCreated(ref _noPairs);
+			_recordBuffer?.Release();
+			_recordBuffer = null;
+
+			_buffer?.Release();
+			_buffer = null;
 		}
 	}
 }

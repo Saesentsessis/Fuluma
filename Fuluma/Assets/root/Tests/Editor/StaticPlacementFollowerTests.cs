@@ -18,6 +18,16 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 	/// </summary>
 	public class StaticPlacementFollowerTests
 	{
+		/// <summary>
+		/// Moves <paramref name="transform"/> the way the editor tools do: recorded with Undo, then flushed.
+		/// </summary>
+		private static void Move(Transform transform, Vector3 position)
+		{
+			Undo.RecordObject(transform, "Fuluma Test Move");
+			transform.position = position;
+			Undo.FlushUndoRecordObjects();
+		}
+
 		private readonly List<Object> _created = new();
 		private LightStore _store;
 
@@ -81,16 +91,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		}
 
 		// ---------- Helpers ----------
-
-		/// <summary>
-		/// Moves <paramref name="transform"/> the way the editor tools do: recorded with Undo, then flushed.
-		/// </summary>
-		private static void Move(Transform transform, Vector3 position)
-		{
-			Undo.RecordObject(transform, "Fuluma Test Move");
-			transform.position = position;
-			Undo.FlushUndoRecordObjects();
-		}
 
 		/// <summary>
 		/// An active static component of type <typeparamref name="T"/> on the test store, at the origin.

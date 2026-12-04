@@ -21,6 +21,13 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		private const int Seed = 161803;
 		private const int LightCount = 3000;
 
+		private static float NonFinite(int kind) => (kind % 3) switch
+		{
+			0 => float.NaN,
+			1 => float.PositiveInfinity,
+			_ => float.NegativeInfinity
+		};
+
 		private LightStore _mixed;
 		private LightStore _finiteOnly;
 		private GameObject _cameraObject;
@@ -48,13 +55,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Object.DestroyImmediate(_finiteOnly);
 			Object.DestroyImmediate(_cameraObject);
 		}
-
-		private static float NonFinite(int kind) => (kind % 3) switch
-		{
-			0 => float.NaN,
-			1 => float.PositiveInfinity,
-			_ => float.NegativeInfinity
-		};
 
 		/// <summary>
 		/// The culling jobs are branch-free and compiled with fast float math, which lets the compiler assume no value is

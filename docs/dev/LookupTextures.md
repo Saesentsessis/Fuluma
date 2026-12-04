@@ -312,7 +312,7 @@ compute but still 15-45x faster than the CPU. Other GPUs will differ (mobile GPU
 shared-memory scan and the fallback's 256 loads per texel are the things to profile there).
 
 **Wired into the pass (2026-12-01):** feature setting `PointLightLookupBaking` (enum `LookupTableBaking`:
-`PreferGPUCompute` default, `GPURaster`, `CPU`). Each falls back to the next one the device can do
+`PreferGpuCompute` default, `GpuRaster`, `CPU`). Each falls back to the next one the device can do
 (`PointLightChordTableHolder.Resolve`, from ShaderWorks' `GpuCapabilities` like the buffer type):
 
 - **Compute** needs `GpuCapabilities.SupportsComputeShaders`, the kernel on this API, and R16F
@@ -1555,7 +1555,11 @@ slice for that profile. The separate gradient table, the part-ends switch and th
 - **Measuring pitfall found here:** two phones measured at once on one adb server got contaminated logs (`logcat -c`
   didn't clear, a run's stats were an earlier launch's). `android_run.sh` now keeps only the run's own launch and marks a
   mismatch (`gpu_metric.sh` prints "bad"); run one phone at a time.
-- Adreno 618 (Poco X3, GPU ms): pending.
+- **Adreno 618** (Poco X3, Vulkan, FrameTimingManager GPU ms, battery 15-17%, run alone, thermal 0; the metric moves
+  +-5-7% between builds on unchanged paths, so effects under ~5% are invisible): colored point 41.67 -> 40.75 ms (-2%),
+  colored spot 39.59 -> 37.26 ms (-6%, but unprofiled spot moved -4% too), unprofiled point 38.50 -> 41.30 (+7%, noise).
+  No sign of a 64-bit-texel penalty on Adreno. Light model keywords on the same phone (old constants -> vertex padding):
+  point 40.31 -> 41.78 ms (+3.6%), spot iso 32.62 -> 31.94, HG 33.52 -> 32.49: within its noise.
 
 ### Not done / open
 

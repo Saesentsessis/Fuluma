@@ -9,60 +9,21 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 	/// </summary>
 	internal sealed class LookupRequestList
 	{
-		/// <summary>
-		/// One slice a consumer needs.
-		/// </summary>
-		public struct Request
-		{
-			public LookupTable Table;
+		private readonly List<LookupSliceRequest> _requests = new();
+		private readonly List<LookupTableBakeRequest> _settings = new();
 
-			/// <summary>
-			/// Who asks (<see cref="LookupTableRegistry"/>'s consumer ID) and for what (the consumer's own index, e.g. a
-			/// profile index): a slice with this one asker whose key changes is re-keyed and rebaked in place.
-			/// </summary>
-			public int Consumer;
+		public int Count => _requests.Count;
 
-			public int Role;
-			public LookupSliceKey Key;
+		public LookupSliceRequest this[int index] => _requests[index];
 
-			/// <summary>
-			/// The profile behind <see cref="Key"/> (null: the Scattering settings), for the slice's description.
-			/// </summary>
-			public LightProfile Profile;
-
-			/// <summary>
-			/// Seconds the slice is kept once nothing asks for it.
-			/// </summary>
-			public float ReleaseDelay;
-		}
-
-		/// <summary>
-		/// How one consumer wants a table baked.
-		/// </summary>
-		public struct TableSettings
-		{
-			public LookupTable Table;
-			public LookupTableBaking Baking;
-			public ComputeShader Compute;
-			public Shader RasterShader;
-			public LookupTableStrategy Strategy;
-		}
-
-		private readonly List<Request> _requests = new();
-		private readonly List<TableSettings> _settings = new();
+		public int SettingsCount => _settings.Count;
 
 		/// <summary>
 		/// The consumer the next calls are for (set by the registry).
 		/// </summary>
 		internal int Consumer { get; set; }
 
-		public int Count => _requests.Count;
-
-		public Request this[int index] => _requests[index];
-
-		public int SettingsCount => _settings.Count;
-
-		public TableSettings Settings(int index) => _settings[index];
+		public LookupTableBakeRequest Settings(int index) => _settings[index];
 
 		/// <summary>
 		/// The current consumer needs <paramref name="table"/>'s slice for <paramref name="key"/> as its
@@ -70,7 +31,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		/// </summary>
 		public void Add(LookupTable table, int role, in LookupSliceKey key, LightProfile profile, float releaseDelay)
 		{
-			_requests.Add(new Request
+			_requests.Add(new LookupSliceRequest
 			{
 				Table = table, Consumer = Consumer, Role = role, Key = key, Profile = profile, ReleaseDelay = releaseDelay
 			});
@@ -83,7 +44,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		public void Configure(LookupTable table, LookupTableBaking baking, ComputeShader compute, Shader rasterShader,
 			LookupTableStrategy strategy)
 		{
-			_settings.Add(new TableSettings
+			_settings.Add(new LookupTableBakeRequest
 			{
 				Table = table, Baking = baking, Compute = compute, RasterShader = rasterShader, Strategy = strategy
 			});

@@ -53,121 +53,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		/// </summary>
 		private const double NoiseFraction = 2e-3;
 
-		public enum ProxyKind
-		{
-			/// <summary>The built-in LODs.</summary>
-			BuiltIn,
-
-			/// <summary>One LOD with a 3-segment rim and a one-point cap: the coarsest shape, inflated the most.</summary>
-			Coarse,
-
-			/// <summary>The built-in LOD 0's bands, shaded with the Fast quality.</summary>
-			Fast
-		}
-
-		/// <summary>
-		/// A spot light across the view, the camera approaching the middle of its axis from the side until it is inside
-		/// the cone.
-		/// </summary>
-		[TestCase(ProxyKind.BuiltIn, false, false)]
-		[TestCase(ProxyKind.BuiltIn, false, true)]
-		[TestCase(ProxyKind.BuiltIn, true, false)]
-		[TestCase(ProxyKind.BuiltIn, true, true)]
-		[TestCase(ProxyKind.Coarse, false, false)]
-		[TestCase(ProxyKind.Coarse, false, true)]
-		[TestCase(ProxyKind.Coarse, true, false)]
-		[TestCase(ProxyKind.Coarse, true, true)]
-		[TestCase(ProxyKind.Fast, false, true)]
-		public void Render_CameraSweepIntoASpotLight_GlowChangesContinuously(ProxyKind proxy, bool orthographic, bool nearPlaneFade)
-		{
-			SpotLightProxyArrayDescriptor descriptor = null;
-			if (proxy != ProxyKind.BuiltIn)
-			{
-				descriptor = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();
-				descriptor.SetLods(new[]
-				{
-					proxy == ProxyKind.Coarse
-						? new SpotLightProxyDescriptor(0f, 3)
-						: new SpotLightProxyDescriptor(0f, LightQuality.Fast, 16, 12, 9, 7, 4)
-				});
-			}
-
-			var scene = new RenderScene(size: Size);
-			try
-			{
-				if (descriptor != null)
-					scene.UseProxyDescriptor(descriptor);
-
-				scene.UseNearPlaneFade(nearPlaneFade, 0.5f);
-
-				var data = RenderScene.DefaultTestLight();
-				data.Range = 4f;
-				scene.AddLight(new Vector3(0f, 0f, 10f), Quaternion.LookRotation(Vector3.right), data);
-
-				// Toward the point 2 units along the axis, down to 0.3 units from it. An orthographic camera starts farther away: it
-				// counts as near the light as soon as its near plane is within the proxy's radius of the apex.
-				var target = new Vector3(2f, 0f, 10f);
-				Sweep(scene, target, from: orthographic ? 7f : 4f, to: 0.3f, orthographic,
-					() => scene.Feature.SpotLightRenderPass.Culler.InsideDraw(LightTransformMode.Static).length,
-					$"spot {proxy}, orthographic {orthographic}, fade {nearPlaneFade}");
-			}
-			finally
-			{
-				scene.Dispose();
-				if (descriptor != null)
-					Object.DestroyImmediate(descriptor);
-			}
-		}
-
-		/// <summary>
-		/// The view where the near-plane fade would pop: a narrow cone seen from the side with a long fade distance, the
-		/// camera moving straight at the cone. The inside pass draws the proxy's back faces and the fade reads their
-		/// depth; where the cone is thinner than the fade distance (here 1.6 units against 2), those back faces are
-		/// inside the fade zone as soon as the near plane touches the proxy, so a switch at that moment would dim all the
-		/// glow in view at once. Culling pads the near region by the fade distance so that the switch happens earlier,
-		/// while the fade is still 1 everywhere.
-		/// </summary>
-		[Test]
-		public void Render_CameraSweepAtAThinCone_FadeDoesNotPop()
-		{
-			using var scene = new RenderScene(size: Size);
-			scene.UseNearPlaneFade(true, 2f);
-
-			var data = RenderScene.DefaultTestLight();
-			data.Range = 8f;
-			data.InnerAngleDegrees = 10f;
-			data.OuterAngleDegrees = 20f;
-			scene.AddLight(new Vector3(0f, 0f, 10f), Quaternion.LookRotation(Vector3.right), data);
-
-			// Toward the axis 4.5 units from the apex, where the cone is 1.6 units thick.
-			var target = new Vector3(4.5f, 0f, 10f);
-			Sweep(scene, target, from: 6f, to: 0.2f, orthographic: false,
-				() => scene.Feature.SpotLightRenderPass.Culler.InsideDraw(LightTransformMode.Static).length,
-				"thin cone, long fade");
-		}
-
-		/// <summary>
-		/// A point light straight ahead, the camera approaching its centre until it is well inside the range.
-		/// </summary>
-		[TestCase(false, false)]
-		[TestCase(false, true)]
-		[TestCase(true, false)]
-		[TestCase(true, true)]
-		public void Render_CameraSweepIntoAPointLight_GlowChangesContinuously(bool orthographic, bool nearPlaneFade)
-		{
-			using var scene = new RenderScene(size: Size);
-			scene.UseNearPlaneFade(nearPlaneFade, 0.5f);
-
-			var data = RenderScene.DefaultTestPointLight();
-			data.Range = 3f;
-			var center = new Vector3(0f, 0f, 10f);
-			scene.AddPointLight(center, data);
-
-			Sweep(scene, center, from: 5.5f, to: 1f, orthographic,
-				() => scene.Feature.PointLightRenderPass.Culler.InsideDraw(LightTransformMode.Static).length,
-				$"point, orthographic {orthographic}, fade {nearPlaneFade}");
-		}
-
 		/// <summary>
 		/// Renders the scene from points on the line toward <paramref name="target"/> (along +z), <paramref name="from"/>
 		/// units away down to <paramref name="to"/>, and checks the glow across the outside-to-inside switch.
@@ -278,6 +163,121 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			}
 
 			TestContext.WriteLine(series.ToString());
+		}
+
+		/// <summary>
+		/// A spot light across the view, the camera approaching the middle of its axis from the side until it is inside
+		/// the cone.
+		/// </summary>
+		[TestCase(ProxyKind.BuiltIn, false, false)]
+		[TestCase(ProxyKind.BuiltIn, false, true)]
+		[TestCase(ProxyKind.BuiltIn, true, false)]
+		[TestCase(ProxyKind.BuiltIn, true, true)]
+		[TestCase(ProxyKind.Coarse, false, false)]
+		[TestCase(ProxyKind.Coarse, false, true)]
+		[TestCase(ProxyKind.Coarse, true, false)]
+		[TestCase(ProxyKind.Coarse, true, true)]
+		[TestCase(ProxyKind.Fast, false, true)]
+		public void Render_CameraSweepIntoASpotLight_GlowChangesContinuously(ProxyKind proxy, bool orthographic, bool nearPlaneFade)
+		{
+			SpotLightProxyArrayDescriptor descriptor = null;
+			if (proxy != ProxyKind.BuiltIn)
+			{
+				descriptor = ScriptableObject.CreateInstance<SpotLightProxyArrayDescriptor>();
+				descriptor.SetLods(new[]
+				{
+					proxy == ProxyKind.Coarse
+						? new SpotLightProxyDescriptor(0f, 3)
+						: new SpotLightProxyDescriptor(0f, LightQuality.Fast, 16, 12, 9, 7, 4)
+				});
+			}
+
+			var scene = new RenderScene(size: Size);
+			try
+			{
+				if (descriptor != null)
+					scene.UseProxyDescriptor(descriptor);
+
+				scene.UseNearPlaneFade(nearPlaneFade, 0.5f);
+
+				var data = RenderScene.DefaultTestLight();
+				data.Range = 4f;
+				scene.AddLight(new Vector3(0f, 0f, 10f), Quaternion.LookRotation(Vector3.right), data);
+
+				// Toward the point 2 units along the axis, down to 0.3 units from it. An orthographic camera starts farther away: it
+				// counts as near the light as soon as its near plane is within the proxy's radius of the apex.
+				var target = new Vector3(2f, 0f, 10f);
+				Sweep(scene, target, from: orthographic ? 7f : 4f, to: 0.3f, orthographic,
+					() => scene.Feature.SpotLightRenderPass.Culler.InsideDraw(LightTransformMode.Static).length,
+					$"spot {proxy}, orthographic {orthographic}, fade {nearPlaneFade}");
+			}
+			finally
+			{
+				scene.Dispose();
+				if (descriptor != null)
+					Object.DestroyImmediate(descriptor);
+			}
+		}
+
+		/// <summary>
+		/// The view where the near-plane fade would pop: a narrow cone seen from the side with a long fade distance, the
+		/// camera moving straight at the cone. The inside pass draws the proxy's back faces and the fade reads their
+		/// depth; where the cone is thinner than the fade distance (here 1.6 units against 2), those back faces are
+		/// inside the fade zone as soon as the near plane touches the proxy, so a switch at that moment would dim all the
+		/// glow in view at once. Culling pads the near region by the fade distance so that the switch happens earlier,
+		/// while the fade is still 1 everywhere.
+		/// </summary>
+		[Test]
+		public void Render_CameraSweepAtAThinCone_FadeDoesNotPop()
+		{
+			using var scene = new RenderScene(size: Size);
+			scene.UseNearPlaneFade(true, 2f);
+
+			var data = RenderScene.DefaultTestLight();
+			data.Range = 8f;
+			data.InnerAngleDegrees = 10f;
+			data.OuterAngleDegrees = 20f;
+			scene.AddLight(new Vector3(0f, 0f, 10f), Quaternion.LookRotation(Vector3.right), data);
+
+			// Toward the axis 4.5 units from the apex, where the cone is 1.6 units thick.
+			var target = new Vector3(4.5f, 0f, 10f);
+			Sweep(scene, target, from: 6f, to: 0.2f, orthographic: false,
+				() => scene.Feature.SpotLightRenderPass.Culler.InsideDraw(LightTransformMode.Static).length,
+				"thin cone, long fade");
+		}
+
+		/// <summary>
+		/// A point light straight ahead, the camera approaching its centre until it is well inside the range.
+		/// </summary>
+		[TestCase(false, false)]
+		[TestCase(false, true)]
+		[TestCase(true, false)]
+		[TestCase(true, true)]
+		public void Render_CameraSweepIntoAPointLight_GlowChangesContinuously(bool orthographic, bool nearPlaneFade)
+		{
+			using var scene = new RenderScene(size: Size);
+			scene.UseNearPlaneFade(nearPlaneFade, 0.5f);
+
+			var data = RenderScene.DefaultTestPointLight();
+			data.Range = 3f;
+			var center = new Vector3(0f, 0f, 10f);
+			scene.AddPointLight(center, data);
+
+			Sweep(scene, center, from: 5.5f, to: 1f, orthographic,
+				() => scene.Feature.PointLightRenderPass.Culler.InsideDraw(LightTransformMode.Static).length,
+				$"point, orthographic {orthographic}, fade {nearPlaneFade}");
+		}
+
+		public enum ProxyKind
+		{
+			/// <summary>The built-in LODs.</summary>
+			BuiltIn,
+
+			/// <summary>One LOD with a 3-segment rim and a one-point cap: the coarsest shape, inflated the most.</summary>
+			Coarse,
+
+			/// <summary>The built-in LOD 0's bands, shaded with the Fast quality.</summary>
+			Fast
 		}
 	}
 }

@@ -89,13 +89,13 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		[Test]
 		public void ColorUtils_PackRgbaInColor32ByteOrder_AndFullBrightnessKeepsTheHue()
 		{
-			Assert.AreEqual(0x04030201u, ColorUtils.ToPackedRGBA(new Color32(1, 2, 3, 4)));
-			Assert.AreEqual(0xFF0000FFu, ColorUtils.ToPackedRGBA(new Color32(255, 0, 0, 255)), "Red is the lowest byte, alpha the highest.");
-			Assert.AreEqual(0x00FFFFFFu, ColorUtils.ToPackedRGBA(new Color32(255, 255, 255, 0)));
+			Assert.AreEqual(0x04030201u, ColorUtils.ToPackedRgba(new Color32(1, 2, 3, 4)));
+			Assert.AreEqual(0xFF0000FFu, ColorUtils.ToPackedRgba(new Color32(255, 0, 0, 255)), "Red is the lowest byte, alpha the highest.");
+			Assert.AreEqual(0x00FFFFFFu, ColorUtils.ToPackedRgba(new Color32(255, 255, 255, 0)));
 
 			foreach (var color in new[] { new Color32(1, 2, 3, 4), new Color32(255, 128, 0, 77), new Color32(0, 0, 0, 0), new Color32(255, 255, 255, 255) })
 			{
-				var back = ColorUtils.FromPackedRGBA(ColorUtils.ToPackedRGBA(color));
+				var back = ColorUtils.FromPackedRgba(ColorUtils.ToPackedRgba(color));
 				Assert.IsTrue(back.r == color.r && back.g == color.g && back.b == color.b && back.a == color.a, $"{color} round trip gave {back}.");
 			}
 

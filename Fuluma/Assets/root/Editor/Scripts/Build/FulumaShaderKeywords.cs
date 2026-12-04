@@ -26,6 +26,17 @@ namespace Saesentsessis.Fuluma.Editor.Build
 		public const int DepthLowResolution = 3;
 		public const int DepthNone = 4;
 
+		public const int StructuredBuffers = 0;
+		public const int ConstantBuffers = 1;
+		public const int LargeConstantBuffers = 2;
+
+		public const int QualityAccurate = 0;
+		public const int QualityFast = 1;
+
+		public const int SpotProfileNone = 0;
+		public const int SpotProfileMonochrome = 1;
+		public const int SpotProfileTwoColor = 2;
+
 		public static readonly KeywordGroup DepthSource = new("depthSource", "Scene Depth Source", new[]
 		{
 			KeywordValue.None("Depth texture"),
@@ -36,10 +47,6 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			KeywordValue.Of("_DEPTH_LOW_RES", "Downsampled depth (light buffer)"),
 			KeywordValue.Of("_DEPTH_NONE", "No scene depth")
 		});
-
-		public const int StructuredBuffers = 0;
-		public const int ConstantBuffers = 1;
-		public const int LargeConstantBuffers = 2;
 
 		// Every value is a keyword (multi_compile without "_"): a variant always has one of them.
 		public static readonly KeywordGroup GpuBufferType = new("gpuBufferType", "GPU Buffer Type", new[]
@@ -91,9 +98,6 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			KeywordValue.Of("_FULUMA_ACCURATE_CHORD_COLUMNS", "Accurate Chord Columns")
 		});
 
-		public const int QualityAccurate = 0;
-		public const int QualityFast = 1;
-
 		/// <summary>
 		/// The shading quality of a proxy LOD (<c>SpotLightProxyDescriptor.Quality</c>).
 		/// </summary>
@@ -111,10 +115,6 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			KeywordValue.None("Off"),
 			KeywordValue.Of("_FULUMA_SPOT_INNER_TABLE", "Inner Cone")
 		});
-
-		public const int SpotProfileNone = 0;
-		public const int SpotProfileMonochrome = 1;
-		public const int SpotProfileTwoColor = 2;
 
 		/// <summary>
 		/// Profiled spot lights (<c>SpotLightData.Profile</c> naming one of <c>FulumaRenderFeature.SpotLightProfiles</c>),

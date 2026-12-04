@@ -75,20 +75,6 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 		}
 
 		/// <summary>
-		/// Swap-back removal of the entry at <paramref name="index"/>; the moved light (if alive) learns its new slot.
-		/// Destroyed entries are removed while iterating backwards, so the moved entry was already visited.
-		/// </summary>
-		private static void RemoveAt(int index)
-		{
-			var last = Lights.Count - 1;
-			var moved = Lights[last];
-			Lights[index] = moved;
-			Lights.RemoveAt(last);
-			if (index < last && moved != null)
-				moved.SystemSlot = index + 1;
-		}
-
-		/// <summary>
 		/// Polls every light whose sync mode asks for it now (tests call it directly).
 		/// </summary>
 		internal static void PollAll()
@@ -128,6 +114,20 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 				GpuUploadEvents.BeforeUpload -= OnBeforeUpload;
 				_subscribed = false;
 			}
+		}
+
+		/// <summary>
+		/// Swap-back removal of the entry at <paramref name="index"/>; the moved light (if alive) learns its new slot.
+		/// Destroyed entries are removed while iterating backwards, so the moved entry was already visited.
+		/// </summary>
+		private static void RemoveAt(int index)
+		{
+			var last = Lights.Count - 1;
+			var moved = Lights[last];
+			Lights[index] = moved;
+			Lights.RemoveAt(last);
+			if (index < last && moved != null)
+				moved.SystemSlot = index + 1;
 		}
 
 #if FULUMA_LIFECYCLE_ATTRIBUTES

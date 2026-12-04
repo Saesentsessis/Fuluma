@@ -185,7 +185,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			// copy depth, which depth priming depends on.
 			var forced = _timing == LightBufferTiming.BeforeOpaques;
 			var passNeedsDepthTexture = forced || (RequestedInputs() & ScriptableRenderPassInput.Depth) != 0;
-			if (UrpDepthPrepass.Renders(RendererData, UrpDepthPrepass.CameraState.From(cameraData), passNeedsDepthTexture,
+			if (UrpDepthPrepass.Renders(RendererData, DepthPrepassCameraState.From(cameraData), passNeedsDepthTexture,
 				    out isAttachment))
 			{
 				depth = isAttachment ? resources.activeDepthTexture : resources.cameraDepthTexture;
@@ -202,7 +202,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// Low-resolution depth from <paramref name="sceneDepth"/> (none when the lights don't use scene depth), then every
 		/// light pass's draws into the buffer.
 		/// </summary>
-		private DownsampledLightBuffer.Targets RecordLowResolutionDraws(RenderGraph renderGraph, ContextContainer frameData,
+		private LightBufferTargets RecordLowResolutionDraws(RenderGraph renderGraph, ContextContainer frameData,
 			UniversalResourceData resources, UniversalCameraData cameraData, TextureHandle sceneDepth)
 		{
 			// The buffer is sized from the texture it is composited onto. URP's camera color has an explicit size; a color

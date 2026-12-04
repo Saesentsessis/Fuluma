@@ -84,6 +84,19 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		private readonly List<LightHandle> _lights = new();
 		private readonly List<ClipBoxReference[]> _lightBoxes = new();
 		private readonly List<(Vector3 position, PointLightData data, ClipBoxReference[] boxes, bool dynamic)> _pointLightPlacements = new();
+		private readonly List<GameObject> _lightObjects = new();
+		private readonly List<ClipBoxHandle> _boxes = new();
+		private readonly Camera _camera;
+		private readonly RenderTexture _target;
+		private readonly UniversalRenderPipelineAsset _asset;
+		private readonly int _previousMsaa;
+
+		/// <summary>
+		/// The descriptor every scene starts with: the built-in LODs, all Accurate.
+		/// </summary>
+		private readonly SpotLightProxyArrayDescriptor _accurateLods;
+
+		private readonly List<FulumaRenderFeature> _secondFeatures = new();
 		private bool _pointDescriptorReplaced;
 		private PointLightProxyArrayDescriptor _previousPointDescriptor;
 		private bool _pointLodsReplaced;
@@ -105,15 +118,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		/// Whether the lights go into the dynamic pool (each following a GameObject's transform) instead of the static one.
 		/// </summary>
 		private bool _dynamicLights;
-		private readonly List<GameObject> _lightObjects = new();
-		private readonly List<ClipBoxHandle> _boxes = new();
+
 		private bool _previousUseClipBoxes;
 		private int _previousClipBoxPieceLimit;
-		private readonly Camera _camera;
-		private readonly RenderTexture _target;
-		private readonly UniversalRenderPipelineAsset _asset;
-		private readonly int _previousMsaa;
-
 		private bool _descriptorReplaced;
 		private bool _scaleReplaced;
 		private float _previousScale;
@@ -135,17 +142,11 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		private LampGlare _previousGlare;
 		private LightBufferUpsample _previousUpsample;
 		private SpotLightProxyArrayDescriptor _previousDescriptor;
-
-		/// <summary>
-		/// The descriptor every scene starts with: the built-in LODs, all Accurate.
-		/// </summary>
-		private readonly SpotLightProxyArrayDescriptor _accurateLods;
 		private LightBufferTiming _previousTiming;
 		private bool _previousUseSceneDepth;
 		private GpuBufferType _previousGpuBufferType;
 		private bool _previousSmallConstantWindow;
 		private UniversalRendererData _rendererData;
-		private readonly List<FulumaRenderFeature> _secondFeatures = new();
 		private bool _depthSettingsReplaced;
 		private bool _previousDepthTexture;
 		private CopyDepthMode _previousCopyDepthMode;
@@ -242,29 +243,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			UseGpuBufferType(ForcedGpuBufferType(out var smallWindow), smallWindow);
 		}
 
-		/// <summary>
-		/// The GPU buffer type <c>FULUMA_GPU_BUFFER_TYPE</c> asks for, else the feature's own.
-		/// </summary>
-		private GpuBufferType ForcedGpuBufferType(out bool smallWindow)
-		{
-			var forced = System.Environment.GetEnvironmentVariable("FULUMA_GPU_BUFFER_TYPE");
-			smallWindow = forced == "ConstantSmall";
-			if (smallWindow)
-				return GpuBufferType.Constant;
-
-			return System.Enum.TryParse(forced, out GpuBufferType type) ? type : Feature.GpuBufferType;
-		}
-
-		/// <summary>
-		/// The GPU buffer type until <see cref="Dispose"/> (recreates the feature's pass when it changes); with
-		/// <paramref name="smallConstantWindow"/>, constant buffers bind 16 KB windows even where 64 KB fit.
-		/// </summary>
-		public void UseGpuBufferType(GpuBufferType type, bool smallConstantWindow = false)
-		{
-			Feature.GpuBufferType = type;
-			Feature.ForceSmallConstantWindow = smallConstantWindow;
-		}
-
 		public FulumaRenderFeature Feature { get; }
 
 		/// <summary>
@@ -277,6 +255,16 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		                               // Deferred+ exists from Unity 6.1.
 		                               && _rendererData.renderingMode == RenderingMode.Deferred;
 #endif
+
+		/// <summary>
+		/// The GPU buffer type until <see cref="Dispose"/> (recreates the feature's pass when it changes); with
+		/// <paramref name="smallConstantWindow"/>, constant buffers bind 16 KB windows even where 64 KB fit.
+		/// </summary>
+		public void UseGpuBufferType(GpuBufferType type, bool smallConstantWindow = false)
+		{
+			Feature.GpuBufferType = type;
+			Feature.ForceSmallConstantWindow = smallConstantWindow;
+		}
 
 		/// <summary>
 		/// Whether the lights read the scene's depth, until <see cref="Dispose"/> (recreates the feature's pass).
@@ -393,7 +381,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 				Feature.LookupTableAccuracy = accuracy;
 		}
 
-		public void UsePointLightLookupTable(int rows = PointLightChordTable.Rows, LookupTableBaking baking = LookupTableBaking.PreferGPUCompute)
+		public void UsePointLightLookupTable(int rows = PointLightChordTable.Rows, LookupTableBaking baking = LookupTableBaking.PreferGpuCompute)
 		{
 			if (_pointLookupReplaced == false)
 			{
@@ -785,121 +773,23 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 			return feature;
 		}
 
-		public void Dispose()
-		{
-			RemoveLightsFromStore();
-
-			foreach (var feature in _secondFeatures)
-			{
-				_rendererData.rendererFeatures.Remove(feature);
-				_rendererData.SetDirty();
-				Object.DestroyImmediate(feature);
-			}
-
-			_secondFeatures.Clear();
-
-			for (var i = _objects.Count - 1; i >= 0; i--)
-				if (_objects[i] != null)
-					Object.DestroyImmediate(_objects[i]);
-
-			if (_target != null)
-			{
-				_target.Release();
-				Object.DestroyImmediate(_target);
-			}
-
-			_asset.msaaSampleCount = _previousMsaa;
-			Feature.ForceSmallConstantWindow = _previousSmallConstantWindow;
-			Feature.GpuBufferType = _previousGpuBufferType;
-
-			if (_descriptorReplaced)
-				SetFeatureDescriptor(_previousDescriptor);
-
-			if (_accurateLods != null)
-				Object.DestroyImmediate(_accurateLods);
-
-			if (_pointDescriptorReplaced)
-				Feature.PointLightDescriptor = _previousPointDescriptor;
-
-			if (_pointLodsReplaced)
-				Feature.UsePointLightLods = _previousPointLods;
-
-			if (_pointProfilesReplaced)
-				Feature.PointLightProfiles = _previousPointProfiles;
-
-			if (_spotProfilesReplaced)
-				Feature.SpotLightProfiles = _previousSpotProfiles;
-
-			if (_profileSlotsReplaced)
-			{
-				Feature.LookupTableReleaseDelay = _previousReleaseDelay;
-				Feature.LookupTableStrategy = _previousStrategy;
-			}
-
-			if (_pointLookupReplaced)
-			{
-				Feature.LookupTableRows = _previousPointLookupRows;
-				Feature.LookupTableBaking = _previousPointLookupBaking;
-			}
-
-			if (_pointLookupAccuracyReplaced && Feature.LookupTableAccuracy != _previousPointLookupAccuracy)
-				Feature.LookupTableAccuracy = _previousPointLookupAccuracy;
-
-			if (_scaleReplaced)
-				Feature.LightBufferScale = _previousScale;
-
-			if (_upsampleReplaced)
-				Feature.LightBufferUpsample = _previousUpsample;
-
-			if (_nearFadeReplaced)
-			{
-				Feature.UseNearPlaneFade = _previousNearFade;
-				Feature.NearPlaneFadeDistance = _previousNearFadeDistance;
-			}
-
-			if (_wideConesReplaced)
-				Feature.UseWideConePrecision = _previousWideCones;
-
-			if (_spotLookupTableReplaced)
-				Feature.UseSpotLightLookupTable = _previousSpotLookupTable;
-
-			if (_lightsReplaced)
-			{
-				Feature.LightBufferLights = _previousLights;
-				Feature.LargeLightScreenSize = _previousLargeScreenSize;
-			}
-
-			Feature.LightIntensity = _previousIntensity;
-			UseScattering(_previousPhase, _previousAnisotropy, _previousFalloff, _previousGlare);
-			Feature.LightBufferTiming = _previousTiming;
-			Feature.UseClipBoxes = _previousUseClipBoxes;
-			Feature.ClipBoxPieceLimit = _previousClipBoxPieceLimit;
-			Feature.ForceGeneralClipVariant = false;
-			Feature.ProfiledFastAsAccurate = false;
-
-			foreach (var box in _boxes)
-				Feature.Store.Remove(box);
-
-			_boxes.Clear();
-			Feature.UseSceneDepth = _previousUseSceneDepth;
-
-			if (_depthSettingsReplaced)
-			{
-				_asset.supportsCameraDepthTexture = _previousDepthTexture;
-				_rendererData.copyDepthMode = _previousCopyDepthMode;
-				_rendererData.depthPrimingMode = _previousDepthPrimingMode;
-			}
-
-#if UNITY_6000_2_OR_NEWER
-			if (_prepassLayersReplaced)
-				_rendererData.prepassLayerMask = _previousPrepassLayers;
-#endif
-		}
-
 		/// <summary>
 		/// Puts the scene's lights into the dynamic pool (each following its own GameObject) instead of the static one.
 		/// </summary>
 		public void UseDynamicLights(bool dynamic) => _dynamicLights = dynamic;
+
+		/// <summary>
+		/// The GPU buffer type <c>FULUMA_GPU_BUFFER_TYPE</c> asks for, else the feature's own.
+		/// </summary>
+		private GpuBufferType ForcedGpuBufferType(out bool smallWindow)
+		{
+			var forced = System.Environment.GetEnvironmentVariable("FULUMA_GPU_BUFFER_TYPE");
+			smallWindow = forced == "ConstantSmall";
+			if (smallWindow)
+				return GpuBufferType.Constant;
+
+			return System.Enum.TryParse(forced, out GpuBufferType type) ? type : Feature.GpuBufferType;
+		}
 
 		/// <returns>The descriptor it replaced.</returns>
 		private SpotLightProxyArrayDescriptor SetFeatureDescriptor(SpotLightProxyArrayDescriptor descriptor)
@@ -1024,6 +914,117 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		{
 			_objects.Add(obj);
 			return obj;
+		}
+
+		public void Dispose()
+		{
+			RemoveLightsFromStore();
+
+			foreach (var feature in _secondFeatures)
+			{
+				_rendererData.rendererFeatures.Remove(feature);
+				_rendererData.SetDirty();
+				Object.DestroyImmediate(feature);
+			}
+
+			_secondFeatures.Clear();
+
+			for (var i = _objects.Count - 1; i >= 0; i--)
+				if (_objects[i] != null)
+					Object.DestroyImmediate(_objects[i]);
+
+			if (_target != null)
+			{
+				_target.Release();
+				Object.DestroyImmediate(_target);
+			}
+
+			_asset.msaaSampleCount = _previousMsaa;
+			Feature.ForceSmallConstantWindow = _previousSmallConstantWindow;
+			Feature.GpuBufferType = _previousGpuBufferType;
+
+			if (_descriptorReplaced)
+				SetFeatureDescriptor(_previousDescriptor);
+
+			if (_accurateLods != null)
+				Object.DestroyImmediate(_accurateLods);
+
+			if (_pointDescriptorReplaced)
+				Feature.PointLightDescriptor = _previousPointDescriptor;
+
+			if (_pointLodsReplaced)
+				Feature.UsePointLightLods = _previousPointLods;
+
+			if (_pointProfilesReplaced)
+				Feature.PointLightProfiles = _previousPointProfiles;
+
+			if (_spotProfilesReplaced)
+				Feature.SpotLightProfiles = _previousSpotProfiles;
+
+			if (_profileSlotsReplaced)
+			{
+				Feature.LookupTableReleaseDelay = _previousReleaseDelay;
+				Feature.LookupTableStrategy = _previousStrategy;
+			}
+
+			if (_pointLookupReplaced)
+			{
+				Feature.LookupTableRows = _previousPointLookupRows;
+				Feature.LookupTableBaking = _previousPointLookupBaking;
+			}
+
+			if (_pointLookupAccuracyReplaced && Feature.LookupTableAccuracy != _previousPointLookupAccuracy)
+				Feature.LookupTableAccuracy = _previousPointLookupAccuracy;
+
+			if (_scaleReplaced)
+				Feature.LightBufferScale = _previousScale;
+
+			if (_upsampleReplaced)
+				Feature.LightBufferUpsample = _previousUpsample;
+
+			if (_nearFadeReplaced)
+			{
+				Feature.UseNearPlaneFade = _previousNearFade;
+				Feature.NearPlaneFadeDistance = _previousNearFadeDistance;
+			}
+
+			if (_wideConesReplaced)
+				Feature.UseWideConePrecision = _previousWideCones;
+
+			if (_spotLookupTableReplaced)
+				Feature.UseSpotLightLookupTable = _previousSpotLookupTable;
+
+			if (_lightsReplaced)
+			{
+				Feature.LightBufferLights = _previousLights;
+				Feature.LargeLightScreenSize = _previousLargeScreenSize;
+			}
+
+			Feature.LightIntensity = _previousIntensity;
+			UseScattering(_previousPhase, _previousAnisotropy, _previousFalloff, _previousGlare);
+			Feature.LightBufferTiming = _previousTiming;
+			Feature.UseClipBoxes = _previousUseClipBoxes;
+			Feature.ClipBoxPieceLimit = _previousClipBoxPieceLimit;
+			Feature.ForceGeneralClipVariant = false;
+			Feature.ProfiledFastAsAccurate = false;
+
+			foreach (var box in _boxes)
+				Feature.Store.Remove(box);
+
+			_boxes.Clear();
+			Feature.UseSceneDepth = _previousUseSceneDepth;
+
+			if (_depthSettingsReplaced)
+			{
+				_asset.supportsCameraDepthTexture = _previousDepthTexture;
+				_rendererData.copyDepthMode = _previousCopyDepthMode;
+				_rendererData.depthPrimingMode = _previousDepthPrimingMode;
+			}
+
+#if UNITY_6000_2_OR_NEWER
+			if (_prepassLayersReplaced)
+				_rendererData.prepassLayerMask = _previousPrepassLayers;
+#endif
 		}
 	}
 }

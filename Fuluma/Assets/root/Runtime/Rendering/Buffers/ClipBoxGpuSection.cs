@@ -135,17 +135,6 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 			_lastFrame = -1;
 		}
 
-		public void Dispose()
-		{
-			Active = false;
-			CompleteUploads();
-			_ring.Dispose();
-			_ringCapacity = 0;
-			_lastFrame = -1;
-			_fromRing = false;
-			LightGpuMirror.ReleaseBuffer(ref _boxes);
-		}
-
 		private void UploadStatic(LightStore store, bool fullUpload)
 		{
 			// Static boxes only: changed ranges with SetData. Coming back from the ring, everything.
@@ -191,6 +180,17 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 
 			_locked = true;
 			_lastFrame = Time.frameCount;
+		}
+
+		public void Dispose()
+		{
+			Active = false;
+			CompleteUploads();
+			_ring.Dispose();
+			_ringCapacity = 0;
+			_lastFrame = -1;
+			_fromRing = false;
+			LightGpuMirror.ReleaseBuffer(ref _boxes);
 		}
 	}
 }

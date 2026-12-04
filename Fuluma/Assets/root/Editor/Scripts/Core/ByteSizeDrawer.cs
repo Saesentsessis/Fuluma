@@ -50,15 +50,6 @@ namespace Saesentsessis.Fuluma.Editor.Core
 		}
 
 		/// <inheritdoc/>
-		public override float GetPropertyHeight(SerializedProperty property, GUIContent label)
-		{
-			if (property.propertyType != SerializedPropertyType.Integer)
-				return EditorGUI.GetPropertyHeight(property, label);
-
-			return LabelHeight + EditorGUI.GetPropertyHeight(property, label);
-		}
-
-		/// <inheritdoc/>
 		public override void OnGUI(Rect position, SerializedProperty property, GUIContent label)
 		{
 			if (property.propertyType != SerializedPropertyType.Integer)
@@ -74,6 +65,15 @@ namespace Saesentsessis.Fuluma.Editor.Core
 			var size = (ByteSizeAttribute)attribute;
 			EditorGUI.LabelField(labelRect, SizeLabel(size, property.intValue, GpuBytesPerItem(size, property)),
 				EditorStyles.centeredGreyMiniLabel);
+		}
+
+		/// <inheritdoc/>
+		public override float GetPropertyHeight(SerializedProperty property, GUIContent label)
+		{
+			if (property.propertyType != SerializedPropertyType.Integer)
+				return EditorGUI.GetPropertyHeight(property, label);
+
+			return LabelHeight + EditorGUI.GetPropertyHeight(property, label);
 		}
 	}
 }

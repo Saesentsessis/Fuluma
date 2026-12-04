@@ -41,6 +41,26 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
+		/// Whether URP certainly renders this camera into an intermediate depth texture, which the buffer samples itself
+		/// (single-sampled) instead of URP's depth copy. In URP's Compatibility Mode setup (URP 14 and 17) a base camera with
+		/// an intermediate color target always gets an intermediate depth too; only conditions that force the intermediate
+		/// color are trusted: this pass's <c>requiresIntermediateTexture</c> (URP 17), or on URP 14 HDR or the opaque
+		/// texture. Scene view cameras (their filtering mode can draw straight to the view) and cameras with a target texture
+		/// are left to URP's depth copy.
+		/// </summary>
+		private static bool RendersIntoIntermediateDepth(ref CameraData cameraData)
+		{
+			if (cameraData.renderType != CameraRenderType.Base || cameraData.isSceneViewCamera || cameraData.targetTexture != null)
+				return false;
+
+#if UNITY_6000_0_OR_NEWER
+			return true;
+#else
+			return cameraData.isHdrEnabled || cameraData.requiresOpaqueTexture;
+#endif
+		}
+
+		/// <summary>
 		/// The camera whose buffer the early pass drew this frame; consumed by the next <see cref="Execute"/>.
 		/// </summary>
 		private Camera _earlyCamera;
@@ -122,7 +142,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		{
 			var forced = _timing == LightBufferTiming.BeforeOpaques;
 			var passNeedsDepthTexture = forced || (RequestedInputs() & ScriptableRenderPassInput.Depth) != 0;
-			var found = UrpDepthPrepass.FindCompatibilityDepth(RendererData, UrpDepthPrepass.CameraState.From(cameraData),
+			var found = UrpDepthPrepass.FindCompatibilityDepth(RendererData, DepthPrepassCameraState.From(cameraData),
 				passNeedsDepthTexture);
 
 			if (found == UrpDepthPrepass.CompatibilityDepth.None && forced)
@@ -131,26 +151,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			isAttachment = found == UrpDepthPrepass.CompatibilityDepth.Attachment;
 			depth = isAttachment ? cameraData.renderer.cameraDepthTargetHandle : null;
 			return found is UrpDepthPrepass.CompatibilityDepth.Texture or UrpDepthPrepass.CompatibilityDepth.Attachment;
-		}
-
-		/// <summary>
-		/// Whether URP certainly renders this camera into an intermediate depth texture, which the buffer samples itself
-		/// (single-sampled) instead of URP's depth copy. In URP's Compatibility Mode setup (URP 14 and 17) a base camera with
-		/// an intermediate color target always gets an intermediate depth too; only conditions that force the intermediate
-		/// color are trusted: this pass's <c>requiresIntermediateTexture</c> (URP 17), or on URP 14 HDR or the opaque
-		/// texture. Scene view cameras (their filtering mode can draw straight to the view) and cameras with a target texture
-		/// are left to URP's depth copy.
-		/// </summary>
-		private static bool RendersIntoIntermediateDepth(ref CameraData cameraData)
-		{
-			if (cameraData.renderType != CameraRenderType.Base || cameraData.isSceneViewCamera || cameraData.targetTexture != null)
-				return false;
-
-#if UNITY_6000_0_OR_NEWER
-			return true;
-#else
-			return cameraData.isHdrEnabled || cameraData.requiresOpaqueTexture;
-#endif
 		}
 
 		/// <summary>

@@ -25,19 +25,46 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 	{
 		private const int MaxLights = 65536;
 
-		private LightStore _store;
-		private PointLightCuller _culler;
-		private GameObject _cameraObject;
-		private Camera _camera;
-		private float[] _lodScreenSizes;
-		private float[] _lodInflations;
-
 		private static PointLightData Point(float range, byte alpha = 255) => new()
 		{
 			Color = new Color32(255, 255, 255, alpha),
 			Intensity = 1f,
 			Range = range
 		};
+
+		/// <summary>
+		/// Wall-clock milliseconds of each run, sorted, after <paramref name="warmUp"/> untimed runs.
+		/// </summary>
+		private static List<double> TimeMilliseconds(Action action, int iterations = 200, int warmUp = 10)
+		{
+			for (var i = 0; i < warmUp; i++)
+				action();
+
+			var samples = new List<double>(iterations);
+			var stopwatch = new Stopwatch();
+			for (var i = 0; i < iterations; i++)
+			{
+				stopwatch.Restart();
+				action();
+				stopwatch.Stop();
+				samples.Add(stopwatch.Elapsed.TotalMilliseconds);
+			}
+
+			samples.Sort();
+			return samples;
+		}
+
+		private static double Median(List<double> sorted) => sorted[sorted.Count / 2];
+
+		private static string Percentiles(List<double> sorted)
+			=> $"median {Median(sorted):F3} ms, p10 {sorted[sorted.Count / 10]:F3}, p90 {sorted[sorted.Count * 9 / 10]:F3}";
+
+		private LightStore _store;
+		private PointLightCuller _culler;
+		private GameObject _cameraObject;
+		private Camera _camera;
+		private float[] _lodScreenSizes;
+		private float[] _lodInflations;
 
 		[SetUp]
 		public void SetUp()
@@ -547,33 +574,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		}
 
 		// ---------- Helpers ----------
-
-		/// <summary>
-		/// Wall-clock milliseconds of each run, sorted, after <paramref name="warmUp"/> untimed runs.
-		/// </summary>
-		private static List<double> TimeMilliseconds(Action action, int iterations = 200, int warmUp = 10)
-		{
-			for (var i = 0; i < warmUp; i++)
-				action();
-
-			var samples = new List<double>(iterations);
-			var stopwatch = new Stopwatch();
-			for (var i = 0; i < iterations; i++)
-			{
-				stopwatch.Restart();
-				action();
-				stopwatch.Stop();
-				samples.Add(stopwatch.Elapsed.TotalMilliseconds);
-			}
-
-			samples.Sort();
-			return samples;
-		}
-
-		private static double Median(List<double> sorted) => sorted[sorted.Count / 2];
-
-		private static string Percentiles(List<double> sorted)
-			=> $"median {Median(sorted):F3} ms, p10 {sorted[sorted.Count / 10]:F3}, p90 {sorted[sorted.Count * 9 / 10]:F3}";
 
 		private void Cull(in PointLightCullingCamera camera, int maxLights = MaxLights)
 		{

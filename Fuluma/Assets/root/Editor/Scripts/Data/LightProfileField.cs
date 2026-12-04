@@ -47,15 +47,30 @@ namespace Saesentsessis.Fuluma.Editor.Data
 			"The profile's lookup table: the angle along the view ray from left to right, the ray's distance from the lamp from bottom to top (square-root tone).");
 		private static readonly List<FulumaRenderFeature> Features = new();
 
+		private static bool SameProfiles(LightProfile[] a, LightProfile[] b)
+		{
+			if (a.Length != b.Length)
+				return false;
+
+			for (var i = 0; i < a.Length; i++)
+			{
+				if (a[i] != b[i])
+					return false;
+			}
+
+			return true;
+		}
+
 		private readonly GUIContent _label;
 		private readonly Func<FulumaRenderFeature, LightProfile[]> _profilesOf;
 		private readonly string _listName;
 
-		private readonly List<LightProfileSearchWindow.Entry> _entries = new();
-		private LightProfileSearchWindow _searchWindow;
+		private readonly List<LightProfileSearchEntry> _entries = new();
 		private readonly GUIContent _profileButton = new();
 		private readonly GUIContent _profileNote = new();
 		private readonly GUIContent _editButton = new("E");
+
+		private LightProfileSearchWindow _searchWindow;
 
 		/// <summary>
 		/// What the edit button opens: the chosen profile, or the render feature when the light draws with its Scattering
@@ -163,7 +178,7 @@ namespace Saesentsessis.Fuluma.Editor.Data
 			var profiles = feature != null ? _profilesOf(feature) : Array.Empty<LightProfile>();
 
 			_entries.Clear();
-			_entries.Add(new LightProfileSearchWindow.Entry(0, "0  Scattering settings", LightProfilePreview.Get(new PointLightChordSlice(baseModel, null))));
+			_entries.Add(new LightProfileSearchEntry(0, "0  Scattering settings", LightProfilePreview.Get(new PointLightChordSlice(baseModel, null))));
 			for (var i = 0; i < profiles.Length; i++)
 			{
 				var entry = profiles[i];
@@ -171,7 +186,7 @@ namespace Saesentsessis.Fuluma.Editor.Data
 					? new PointLightChordSlice(new PointLightChordModel(entry.Anisotropy, baseModel.Falloff, baseModel.Glare), entry)
 					: new PointLightChordSlice(baseModel, null);
 				var name = entry != null ? $"{i + 1}  {entry.name}" : $"{i + 1}  (empty: Scattering settings)";
-				_entries.Add(new LightProfileSearchWindow.Entry(i + 1, name, LightProfilePreview.Get(slice)));
+				_entries.Add(new LightProfileSearchEntry(i + 1, name, LightProfilePreview.Get(slice)));
 			}
 
 			if (index < 0)
@@ -223,20 +238,6 @@ namespace Saesentsessis.Fuluma.Editor.Data
 				LightProfileSource.RawTable => $"Raw table missing: model, anisotropy {profile.Anisotropy:0.##}.",
 				_ => $"Model, anisotropy {profile.Anisotropy:0.##}."
 			};
-		}
-
-		private static bool SameProfiles(LightProfile[] a, LightProfile[] b)
-		{
-			if (a.Length != b.Length)
-				return false;
-
-			for (var i = 0; i < a.Length; i++)
-			{
-				if (a[i] != b[i])
-					return false;
-			}
-
-			return true;
 		}
 	}
 }

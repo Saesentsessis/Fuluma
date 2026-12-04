@@ -9,6 +9,11 @@ namespace Saesentsessis.Fuluma.Utils
 	/// </summary>
 	internal readonly struct UnityObjectId : IEquatable<UnityObjectId>
 	{
+		/// <summary>
+		/// No object.
+		/// </summary>
+		public static UnityObjectId None => default;
+
 #if UNITY_6000_3_OR_NEWER
 		private readonly UnityEngine.EntityId _id;
 		private readonly bool _exists;
@@ -46,11 +51,6 @@ namespace Saesentsessis.Fuluma.Utils
 
 		public override int GetHashCode() => _exists ? _instanceId : 0;
 #endif
-
-		/// <summary>
-		/// No object.
-		/// </summary>
-		public static UnityObjectId None => default;
 
 		public bool IsNone => _exists == false;
 

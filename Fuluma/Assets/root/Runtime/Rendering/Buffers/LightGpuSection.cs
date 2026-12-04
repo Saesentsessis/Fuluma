@@ -163,20 +163,6 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 			_lastTransformFrame = -1;
 		}
 
-		public void Dispose()
-		{
-			CompleteUploads();
-
-			_dynamicTransforms.Dispose();
-			_dynamicTransformCapacity = 0;
-			LightGpuMirror.ReleaseBuffer(ref _staticTransforms);
-			LightGpuMirror.ReleaseBuffer(ref _staticLights);
-			LightGpuMirror.ReleaseBuffer(ref _dynamicLights);
-			LightGpuMirror.ReleaseBuffer(ref _staticClipBoxReferences);
-			LightGpuMirror.ReleaseBuffer(ref _dynamicClipBoxReferences);
-			ResetCounts();
-		}
-
 		/// <summary>
 		/// Number of lights in one of the store's pools of this type.
 		/// </summary>
@@ -288,6 +274,20 @@ namespace Saesentsessis.Fuluma.Rendering.Buffers
 
 			if (range.IsEmpty == false)
 				buffer.SetData(references, range.Index, range.Index, range.Length);
+		}
+
+		public void Dispose()
+		{
+			CompleteUploads();
+
+			_dynamicTransforms.Dispose();
+			_dynamicTransformCapacity = 0;
+			LightGpuMirror.ReleaseBuffer(ref _staticTransforms);
+			LightGpuMirror.ReleaseBuffer(ref _staticLights);
+			LightGpuMirror.ReleaseBuffer(ref _dynamicLights);
+			LightGpuMirror.ReleaseBuffer(ref _staticClipBoxReferences);
+			LightGpuMirror.ReleaseBuffer(ref _dynamicClipBoxReferences);
+			ResetCounts();
 		}
 	}
 }

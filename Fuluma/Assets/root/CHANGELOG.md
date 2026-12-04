@@ -86,6 +86,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   input (table: source, anisotropy, radial profile, raw table; gradient: Blend curve, raw gradient table; colors), and
   an Inspector edit bumps only the versions whose fields changed. Recoloring a profile only rewrites its colors; a Blend
   edit rebakes only its colored slice; a spot light profile's angular curve only refits its rows.
+- **Scripting names follow .NET acronym casing:** `LookupTableBaking.PreferGpuCompute`, `GpuRaster`, `Cpu` (were
+  `PreferGPUCompute`, `GPURaster`, `CPU`); the values and the Inspector labels are unchanged, so saved settings keep
+  working.
 - **Colored profiles draw through one RGBA16F table** (`LookupTableKind.PointColored`, replacing the gradient table): each
   colored profile takes one slice holding the chord integral (RG) and its Blend-weighted part (BA), baked together
   (compute kernel `BakeColored`, raster keyword `FULUMA_BAKE_COLORED`, CPU and raw tables alike) and no chord slice, so a
@@ -174,7 +177,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     forward-scattering light, looking away from the lamp).
   - **Lookup Table Rows** (`LookupTableRows`, 8 to 512, default 128): the table is always twice as wide, 8 bytes per row squared
     and slice (128 KB at 128 rows).
-  - **Lookup Table Baking** (`LookupTableBaking`): PreferGPUCompute (default), GPURaster (a full-screen triangle)
+  - **Lookup Table Baking** (`LookupTableBaking`): PreferGpuCompute (default), GpuRaster (a full-screen triangle)
     or CPU (Burst jobs); a type the device can't do falls back to the next one (OpenGL ES and WebGL have no compute
     bake). Bakes are deferred to the first camera that draws and redo only the slices that changed; a GPU table that
     loses its content is rebaked. The CPU bake keeps no CPU copy of the table where the device copies textures on the

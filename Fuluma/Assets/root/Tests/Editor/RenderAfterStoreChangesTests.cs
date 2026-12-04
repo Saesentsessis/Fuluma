@@ -26,88 +26,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		/// </summary>
 		private const double SamePictureTolerance = 1e-4;
 
-		/// <summary>
-		/// A scene is rendered, then lights of both types and pools are removed from the middle of their pools (the last
-		/// light is swapped into the gap), added, changed and moved, a referenced clip box is removed, another added,
-		/// reshaped and moved; the next frames must show exactly what a scene built from nothing with the final lights
-		/// and boxes shows (new passes and a new GPU mirror: nothing carried over). Checked on the first frame after the
-		/// changes and on the third (the dynamic transforms' ring has gone round), with structured and constant buffers.
-		/// <para>End-to-end guard for everything between the store and the picture when a scene changes at runtime: dirty
-		/// ranges, swap-back removal, the per-light box references and their deferred cleanup, the transform ring and the
-		/// constant-buffer records. A slip in any of them draws a light with stale or another light's data, with no
-		/// error anywhere. The other render tests add every light to an empty store right before drawing.</para>
-		/// </summary>
-		[Test]
-		public void Render_AfterLightsAndBoxesChange_MatchesAFreshScene(
-			[Values(GpuBufferType.PreferStructured, GpuBufferType.Constant)] GpuBufferType bufferType,
-			[Values(1, 3)] int frameAfterTheChanges)
-		{
-			using var scene = new RenderScene(size: Size);
-			scene.UseGpuBufferType(bufferType);
-			var store = scene.Feature.Store;
-
-			var boxes = new List<TestBox>();
-			var lights = new List<TestLight>();
-			BuildInitialScene(lights, boxes);
-
-			try
-			{
-				// A few frames with the initial scene (the lights stay in the store for both renders of each call).
-				AddToStore(store, lights, boxes);
-				scene.RenderLightContribution();
-				scene.RenderLightContribution();
-				var mirrors = LightGpuMirror.MirrorCount;
-
-				ChangeScene(store, lights, boxes);
-
-				for (var frame = 1; frame < frameAfterTheChanges; frame++)
-					scene.RenderLightContribution();
-
-				// The measured frame: the lights leave the store after the lit render, so the second render is the background.
-				var afterChanges = scene.RenderLightContribution(() => RemoveLights(store, lights));
-				Assert.AreEqual(0, afterChanges.BadPixelCount, "NaN, infinite or negative pixels after the changes.");
-
-				// The same final scene from nothing: an empty store, new passes, a new mirror.
-				RemoveBoxes(store, boxes);
-				scene.Feature.Create();
-				Assert.AreEqual(mirrors, LightGpuMirror.MirrorCount, "The recreated passes should have replaced the mirror, not added one.");
-				AddToStore(store, lights, boxes);
-				var fresh = scene.RenderLightContribution(() => RemoveLights(store, lights));
-				RemoveBoxes(store, boxes);
-
-				// And the initial scene, to show the changes are visible at all.
-				var initialBoxes = new List<TestBox>();
-				var initialLights = new List<TestLight>();
-				BuildInitialScene(initialLights, initialBoxes);
-				LightContribution initial;
-				try
-				{
-					AddToStore(store, initialLights, initialBoxes);
-					initial = scene.RenderLightContribution(() => RemoveLights(store, initialLights));
-				}
-				finally
-				{
-					RemoveLights(store, initialLights);
-					RemoveBoxes(store, initialBoxes);
-				}
-
-				var difference = PictureComparison.RelativeDifference(fresh, afterChanges);
-				var change = PictureComparison.RelativeDifference(initial, fresh);
-				TestContext.WriteLine($"STORE CHANGES {bufferType}, frame {frameAfterTheChanges}: differs from the fresh scene by " +
-				                      $"{difference:P4} of the glow ({PictureComparison.TotalGlow(fresh):F1}); the changes themselves moved {change:P1}");
-
-				Assert.Greater(PictureComparison.TotalGlow(fresh), 1.0, "The test scene should glow.");
-				Assert.Greater(change, 0.05, "The changes should be visible, or the comparison shows nothing.");
-				Assert.Less(difference, SamePictureTolerance,
-					"The picture after the store changed differs from the same scene built from nothing.");
-			}
-			finally
-			{
-				RemoveLights(store, lights);
-				RemoveBoxes(store, boxes);
-			}
-		}
-
 		// ---------- The scene ----------
 
 		/// <summary>
@@ -315,6 +233,88 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			}
 		}
 
+		/// <summary>
+		/// A scene is rendered, then lights of both types and pools are removed from the middle of their pools (the last
+		/// light is swapped into the gap), added, changed and moved, a referenced clip box is removed, another added,
+		/// reshaped and moved; the next frames must show exactly what a scene built from nothing with the final lights
+		/// and boxes shows (new passes and a new GPU mirror: nothing carried over). Checked on the first frame after the
+		/// changes and on the third (the dynamic transforms' ring has gone round), with structured and constant buffers.
+		/// <para>End-to-end guard for everything between the store and the picture when a scene changes at runtime: dirty
+		/// ranges, swap-back removal, the per-light box references and their deferred cleanup, the transform ring and the
+		/// constant-buffer records. A slip in any of them draws a light with stale or another light's data, with no
+		/// error anywhere. The other render tests add every light to an empty store right before drawing.</para>
+		/// </summary>
+		[Test]
+		public void Render_AfterLightsAndBoxesChange_MatchesAFreshScene(
+			[Values(GpuBufferType.PreferStructured, GpuBufferType.Constant)] GpuBufferType bufferType,
+			[Values(1, 3)] int frameAfterTheChanges)
+		{
+			using var scene = new RenderScene(size: Size);
+			scene.UseGpuBufferType(bufferType);
+			var store = scene.Feature.Store;
+
+			var boxes = new List<TestBox>();
+			var lights = new List<TestLight>();
+			BuildInitialScene(lights, boxes);
+
+			try
+			{
+				// A few frames with the initial scene (the lights stay in the store for both renders of each call).
+				AddToStore(store, lights, boxes);
+				scene.RenderLightContribution();
+				scene.RenderLightContribution();
+				var mirrors = LightGpuMirror.MirrorCount;
+
+				ChangeScene(store, lights, boxes);
+
+				for (var frame = 1; frame < frameAfterTheChanges; frame++)
+					scene.RenderLightContribution();
+
+				// The measured frame: the lights leave the store after the lit render, so the second render is the background.
+				var afterChanges = scene.RenderLightContribution(() => RemoveLights(store, lights));
+				Assert.AreEqual(0, afterChanges.BadPixelCount, "NaN, infinite or negative pixels after the changes.");
+
+				// The same final scene from nothing: an empty store, new passes, a new mirror.
+				RemoveBoxes(store, boxes);
+				scene.Feature.Create();
+				Assert.AreEqual(mirrors, LightGpuMirror.MirrorCount, "The recreated passes should have replaced the mirror, not added one.");
+				AddToStore(store, lights, boxes);
+				var fresh = scene.RenderLightContribution(() => RemoveLights(store, lights));
+				RemoveBoxes(store, boxes);
+
+				// And the initial scene, to show the changes are visible at all.
+				var initialBoxes = new List<TestBox>();
+				var initialLights = new List<TestLight>();
+				BuildInitialScene(initialLights, initialBoxes);
+				LightContribution initial;
+				try
+				{
+					AddToStore(store, initialLights, initialBoxes);
+					initial = scene.RenderLightContribution(() => RemoveLights(store, initialLights));
+				}
+				finally
+				{
+					RemoveLights(store, initialLights);
+					RemoveBoxes(store, initialBoxes);
+				}
+
+				var difference = PictureComparison.RelativeDifference(fresh, afterChanges);
+				var change = PictureComparison.RelativeDifference(initial, fresh);
+				TestContext.WriteLine($"STORE CHANGES {bufferType}, frame {frameAfterTheChanges}: differs from the fresh scene by " +
+				                      $"{difference:P4} of the glow ({PictureComparison.TotalGlow(fresh):F1}); the changes themselves moved {change:P1}");
+
+				Assert.Greater(PictureComparison.TotalGlow(fresh), 1.0, "The test scene should glow.");
+				Assert.Greater(change, 0.05, "The changes should be visible, or the comparison shows nothing.");
+				Assert.Less(difference, SamePictureTolerance,
+					"The picture after the store changed differs from the same scene built from nothing.");
+			}
+			finally
+			{
+				RemoveLights(store, lights);
+				RemoveBoxes(store, boxes);
+			}
+		}
+
 		// ---------- Description ----------
 
 		/// <summary>
@@ -322,18 +322,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		/// </summary>
 		private sealed class TestLight
 		{
-			public bool IsPoint;
-			public bool Dynamic;
-			public Vector3 Position;
-			public Quaternion Rotation = Quaternion.identity;
-			/// <summary>
-			/// The light's data, of its type (the point flag).
-			/// </summary>
-			public UnionLightData Data;
-			public readonly List<(TestBox box, ClipBoxRole role)> Boxes = new();
-			public LightHandle Handle;
-			public GameObject Object;
-
 			public static TestLight Spot(bool dynamic, Vector3 position, Vector3 direction, float range)
 			{
 				var data = RenderScene.DefaultTestLight();
@@ -347,6 +335,19 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				data.Range = range;
 				return new TestLight { IsPoint = true, Dynamic = dynamic, Position = position, Data = data };
 			}
+
+			public readonly List<(TestBox box, ClipBoxRole role)> Boxes = new();
+			public bool IsPoint;
+			public bool Dynamic;
+			public Vector3 Position;
+			public Quaternion Rotation = Quaternion.identity;
+			/// <summary>
+			/// The light's data, of its type (the point flag).
+			/// </summary>
+			public UnionLightData Data;
+
+			public LightHandle Handle;
+			public GameObject Object;
 
 			public TestLight With(TestBox box, ClipBoxRole role)
 			{

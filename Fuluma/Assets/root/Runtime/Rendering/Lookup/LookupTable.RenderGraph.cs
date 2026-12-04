@@ -17,6 +17,27 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 	internal sealed partial class LookupTable
 	{
 		/// <summary>
+		/// A Raw Table slice: the profile's texture resampled into the slice by one raster pass.
+		/// </summary>
+		private static void RecordResample(RenderGraph renderGraph, PointLightChordTableHolder lookup, TextureHandle table, int slice)
+		{
+			using var builder = renderGraph.AddRasterRenderPass(FulumaProfiling.PointLookupTableName, out LookupRasterPassData data,
+				FulumaProfiling.PointLookupTableSampler);
+			builder.SetRenderAttachment(table, 0, AccessFlags.WriteAll, 0, slice);
+			builder.AllowPassCulling(false);
+			data.Holder = lookup;
+			data.Slice = slice;
+			data.Segments = TextureHandle.nullHandle;
+			builder.SetRenderFunc(static (LookupRasterPassData pData, RasterGraphContext context) =>
+			{
+				var holder = pData.Holder;
+				PointLightChordTableGpuBaker.DrawResample(context.cmd, holder.RasterMaterial, holder.Properties, holder.Rows, pData.Slice,
+					holder.Slice(pData.Slice).RawTexture, holder.Slice(pData.Slice).RawGradientTexture);
+				holder.MarkGpuBaked(pData.Slice);
+			});
+		}
+
+		/// <summary>
 		/// Imports the GPU-baked table array into this camera's graph and, when slices need a bake, records them first:
 		/// one compute pass dispatching every pending slice, or per pending slice two raster passes (segments into a
 		/// transient float target, then the slice); a Raw Table slice is one raster pass resampling the user's texture
@@ -27,7 +48,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		internal TextureHandle RecordImport(RenderGraph renderGraph)
 		{
 			var lookup = _holder;
-			if (lookup == null || lookup.Table == null || lookup.Baking == LookupTableBaking.CPU)
+			if (lookup == null || lookup.Table == null || lookup.Baking == LookupTableBaking.Cpu)
 				return TextureHandle.nullHandle;
 
 			var table = renderGraph.ImportTexture(lookup.Handle);
@@ -35,7 +56,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 				return table;
 
 			var curves = renderGraph.ImportTexture(lookup.CurvesHandle);
-			var compute = lookup.Baking == LookupTableBaking.PreferGPUCompute;
+			var compute = lookup.Baking == LookupTableBaking.PreferGpuCompute;
 			var integrated = false;
 			for (var slice = 0; slice < lookup.SliceCount; slice++)
 			{
@@ -129,27 +150,6 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 				}
 			}
 			return table;
-		}
-
-		/// <summary>
-		/// A Raw Table slice: the profile's texture resampled into the slice by one raster pass.
-		/// </summary>
-		private static void RecordResample(RenderGraph renderGraph, PointLightChordTableHolder lookup, TextureHandle table, int slice)
-		{
-			using var builder = renderGraph.AddRasterRenderPass(FulumaProfiling.PointLookupTableName, out LookupRasterPassData data,
-				FulumaProfiling.PointLookupTableSampler);
-			builder.SetRenderAttachment(table, 0, AccessFlags.WriteAll, 0, slice);
-			builder.AllowPassCulling(false);
-			data.Holder = lookup;
-			data.Slice = slice;
-			data.Segments = TextureHandle.nullHandle;
-			builder.SetRenderFunc(static (LookupRasterPassData pData, RasterGraphContext context) =>
-			{
-				var holder = pData.Holder;
-				PointLightChordTableGpuBaker.DrawResample(context.cmd, holder.RasterMaterial, holder.Properties, holder.Rows, pData.Slice,
-					holder.Slice(pData.Slice).RawTexture, holder.Slice(pData.Slice).RawGradientTexture);
-				holder.MarkGpuBaked(pData.Slice);
-			});
 		}
 
 		/// <summary>

@@ -31,31 +31,39 @@ namespace Saesentsessis.Fuluma.Tests
 		/// </summary>
 		private const double DarkFraction = 1e-3;
 
+		private static PointLightData PointLight(Color32 color)
+		{
+			var data = PointLightData.Default;
+			data.Color = color;
+			data.Intensity = 1f;
+			data.Range = 1.8f;
+			return data;
+		}
+
+		private static void AssertDark(double value, double lit, string what, in Picture picture)
+		{
+			if (value > DarkFraction * lit)
+				Assert.Fail($"{what}: {value:G4} against {lit:G4} lit. Picture: {picture}");
+		}
+
+		private static void AssertLit(double value, string what, in Picture picture)
+		{
+			if ((value > 1.0) == false)
+				Assert.Fail($"{what}: {value:G4}. Picture: {picture}");
+		}
+
+		private static void AssertSame(double expected, double actual, string what)
+		{
+			if (math.abs(actual - expected) > DarkFraction * math.max(expected, 1.0))
+				Assert.Fail($"{what}: {actual:G6}, expected {expected:G6}.");
+		}
+
 		private readonly List<Object> _created = new();
 		private readonly List<LightHandle> _lights = new();
 		private LightStore _store;
 		private Camera _firstCamera;
 		private Camera _secondCamera;
 		private Texture2D _readback;
-
-		private struct Picture
-		{
-			public double Left;
-			public double Right;
-			public double LeftRed, LeftGreen, LeftBlue;
-			public double RightRed, RightGreen, RightBlue;
-			public int BadPixels;
-
-			/// <summary>
-			/// The frame, the store's counts and every GPU mirror's state right after the render (diagnostics).
-			/// </summary>
-			public string State;
-
-			public double Total => Left + Right;
-
-			public override string ToString()
-				=> $"left {Left:F3} (r {LeftRed:F3}, g {LeftGreen:F3}, b {LeftBlue:F3}), right {Right:F3} (r {RightRed:F3}, g {RightGreen:F3}, b {RightBlue:F3}); {State}";
-		}
 
 		[UnitySetUp]
 		public IEnumerator SetUp()
@@ -104,109 +112,6 @@ namespace Saesentsessis.Fuluma.Tests
 
 			_created.Clear();
 			yield return null;
-		}
-
-		private Camera CreateCamera(string name)
-		{
-			var target = new RenderTexture(Size, Size, 24, RenderTextureFormat.ARGBHalf);
-			_created.Add(target);
-
-			var go = new GameObject(name);
-			_created.Add(go);
-			var camera = go.AddComponent<Camera>();
-			camera.enabled = false; // renders on request only
-			camera.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
-			camera.fieldOfView = 60f;
-			camera.nearClipPlane = 0.1f;
-			camera.farClipPlane = 100f;
-			camera.clearFlags = CameraClearFlags.SolidColor;
-			camera.backgroundColor = Color.black;
-			camera.allowHDR = true;
-			camera.targetTexture = target;
-			return camera;
-		}
-
-		private Transform CreateTransform(string name, Vector3 position)
-		{
-			var go = new GameObject(name);
-			_created.Add(go);
-			go.transform.position = position;
-			return go.transform;
-		}
-
-		private static PointLightData PointLight(Color32 color)
-		{
-			var data = PointLightData.Default;
-			data.Color = color;
-			data.Intensity = 1f;
-			data.Range = 1.8f;
-			return data;
-		}
-
-		/// <summary>
-		/// Renders <paramref name="camera"/> now and sums its picture's halves. The scene is empty and the background
-		/// black, so the picture is the fake lights' glow.
-		/// </summary>
-		private Picture Render(Camera camera)
-		{
-			camera.Render();
-
-			var previous = RenderTexture.active;
-			RenderTexture.active = camera.targetTexture;
-			_readback.ReadPixels(new Rect(0, 0, Size, Size), 0, 0);
-			RenderTexture.active = previous;
-
-			var pixels = _readback.GetPixels();
-			var picture = new Picture
-			{
-				State = $"frame {Time.frameCount}, store points {_store.StaticPointLightCount}+{_store.DynamicPointLightCount}, " +
-				        $"mirrors {Rendering.Buffers.LightGpuMirror.DescribeMirrorsForTests()}"
-			};
-			for (var y = 0; y < Size; y++)
-			for (var x = 0; x < Size; x++)
-			{
-				var pixel = pixels[y * Size + x];
-				if (float.IsNaN(pixel.r + pixel.g + pixel.b) || float.IsInfinity(pixel.r + pixel.g + pixel.b) || pixel.r < 0f || pixel.g < 0f || pixel.b < 0f)
-				{
-					picture.BadPixels++;
-					continue;
-				}
-
-				if (x < Size / 2)
-				{
-					picture.LeftRed += pixel.r;
-					picture.LeftGreen += pixel.g;
-					picture.LeftBlue += pixel.b;
-				}
-				else
-				{
-					picture.RightRed += pixel.r;
-					picture.RightGreen += pixel.g;
-					picture.RightBlue += pixel.b;
-				}
-			}
-
-			picture.Left = picture.LeftRed + picture.LeftGreen + picture.LeftBlue;
-			picture.Right = picture.RightRed + picture.RightGreen + picture.RightBlue;
-			return picture;
-		}
-
-		private static void AssertDark(double value, double lit, string what, in Picture picture)
-		{
-			if (value > DarkFraction * lit)
-				Assert.Fail($"{what}: {value:G4} against {lit:G4} lit. Picture: {picture}");
-		}
-
-		private static void AssertLit(double value, string what, in Picture picture)
-		{
-			if ((value > 1.0) == false)
-				Assert.Fail($"{what}: {value:G4}. Picture: {picture}");
-		}
-
-		private static void AssertSame(double expected, double actual, string what)
-		{
-			if (math.abs(actual - expected) > DarkFraction * math.max(expected, 1.0))
-				Assert.Fail($"{what}: {actual:G6}, expected {expected:G6}.");
 		}
 
 		/// <summary>
@@ -360,6 +265,101 @@ namespace Saesentsessis.Fuluma.Tests
 			AssertLit(nextFrame.LeftBlue, "The next frame's poll picks the change up", nextFrame);
 			AssertDark(nextFrame.LeftGreen, nextFrame.LeftBlue, "The next frame's poll picks the change up", nextFrame);
 			AssertLit(nextFrame.RightGreen, "The Editor Only light is untouched", nextFrame);
+		}
+
+		private Camera CreateCamera(string name)
+		{
+			var target = new RenderTexture(Size, Size, 24, RenderTextureFormat.ARGBHalf);
+			_created.Add(target);
+
+			var go = new GameObject(name);
+			_created.Add(go);
+			var camera = go.AddComponent<Camera>();
+			camera.enabled = false; // renders on request only
+			camera.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+			camera.fieldOfView = 60f;
+			camera.nearClipPlane = 0.1f;
+			camera.farClipPlane = 100f;
+			camera.clearFlags = CameraClearFlags.SolidColor;
+			camera.backgroundColor = Color.black;
+			camera.allowHDR = true;
+			camera.targetTexture = target;
+			return camera;
+		}
+
+		private Transform CreateTransform(string name, Vector3 position)
+		{
+			var go = new GameObject(name);
+			_created.Add(go);
+			go.transform.position = position;
+			return go.transform;
+		}
+
+		/// <summary>
+		/// Renders <paramref name="camera"/> now and sums its picture's halves. The scene is empty and the background
+		/// black, so the picture is the fake lights' glow.
+		/// </summary>
+		private Picture Render(Camera camera)
+		{
+			camera.Render();
+
+			var previous = RenderTexture.active;
+			RenderTexture.active = camera.targetTexture;
+			_readback.ReadPixels(new Rect(0, 0, Size, Size), 0, 0);
+			RenderTexture.active = previous;
+
+			var pixels = _readback.GetPixels();
+			var picture = new Picture
+			{
+				State = $"frame {Time.frameCount}, store points {_store.StaticPointLightCount}+{_store.DynamicPointLightCount}, " +
+				        $"mirrors {Rendering.Buffers.LightGpuMirror.DescribeMirrorsForTests()}"
+			};
+			for (var y = 0; y < Size; y++)
+			for (var x = 0; x < Size; x++)
+			{
+				var pixel = pixels[y * Size + x];
+				if (float.IsNaN(pixel.r + pixel.g + pixel.b) || float.IsInfinity(pixel.r + pixel.g + pixel.b) || pixel.r < 0f || pixel.g < 0f || pixel.b < 0f)
+				{
+					picture.BadPixels++;
+					continue;
+				}
+
+				if (x < Size / 2)
+				{
+					picture.LeftRed += pixel.r;
+					picture.LeftGreen += pixel.g;
+					picture.LeftBlue += pixel.b;
+				}
+				else
+				{
+					picture.RightRed += pixel.r;
+					picture.RightGreen += pixel.g;
+					picture.RightBlue += pixel.b;
+				}
+			}
+
+			picture.Left = picture.LeftRed + picture.LeftGreen + picture.LeftBlue;
+			picture.Right = picture.RightRed + picture.RightGreen + picture.RightBlue;
+			return picture;
+		}
+
+		private struct Picture
+		{
+			public double Left;
+			public double Right;
+			public double LeftRed, LeftGreen, LeftBlue;
+			public double RightRed, RightGreen, RightBlue;
+			public int BadPixels;
+
+			/// <summary>
+			/// The frame, the store's counts and every GPU mirror's state right after the render (diagnostics).
+			/// </summary>
+			public string State;
+
+			public double Total => Left + Right;
+
+			public override string ToString()
+				=> $"left {Left:F3} (r {LeftRed:F3}, g {LeftGreen:F3}, b {LeftBlue:F3}), right {Right:F3} (r {RightRed:F3}, g {RightGreen:F3}, b {RightBlue:F3}); {State}";
 		}
 	}
 }

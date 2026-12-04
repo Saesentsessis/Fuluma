@@ -36,25 +36,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		};
 
 		/// <summary>
-		/// The setters that rebuild the feature's passes.
-		/// </summary>
-		public enum RecreatingSetting
-		{
-			Create,
-			SpotLightDescriptor,
-			PointLightDescriptor,
-			UseSpotLightLods,
-			UsePointLightLods,
-			UseSceneDepth,
-			LightBufferScale,
-			LightBufferUpsample,
-			LightBufferLights,
-			LargeLightScreenSize,
-			OverrideStore,
-			GpuBufferType
-		}
-
-		/// <summary>
 		/// Materials with one of Fuluma's shaders and proxy meshes alive right now (the passes hide them from the scene,
 		/// so they only go away when a pass destroys them).
 		/// </summary>
@@ -98,6 +79,16 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			scene.AddLight(new Vector3(3f, -1.5f, 7f), Quaternion.LookRotation(new Vector3(-1f, 0.6f, 0f)));
 			scene.AddPointLight(new Vector3(1.5f, 1.5f, 5f));
 			scene.AddDynamicPointLight(new Vector3(2.5f, 2f, 8f), RenderScene.DefaultTestPointLight());
+		}
+
+		/// <summary>
+		/// Runs what waits for the next Editor update (<see cref="EditorApplication.delayCall"/>) now, as that update would.
+		/// </summary>
+		private static void RunDelayCalls()
+		{
+			var calls = EditorApplication.delayCall;
+			EditorApplication.delayCall = null;
+			calls?.Invoke();
 		}
 
 		// ---------- Setters that rebuild the passes ----------
@@ -819,16 +810,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		}
 
 		/// <summary>
-		/// Runs what waits for the next Editor update (<see cref="EditorApplication.delayCall"/>) now, as that update would.
-		/// </summary>
-		private static void RunDelayCalls()
-		{
-			var calls = EditorApplication.delayCall;
-			EditorApplication.delayCall = null;
-			calls?.Invoke();
-		}
-
-		/// <summary>
 		/// A feature switched off in the renderer (its checkbox, <c>SetActive(false)</c>) draws nothing and comes back
 		/// unchanged; a fidelity mask set to the value it already has, or to one that differs only in bits that mean
 		/// nothing, keeps the passes (no rebuild for nothing).
@@ -884,6 +865,25 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			{
 				feature.FidelityFeatures = mask;
 			}
+		}
+
+		/// <summary>
+		/// The setters that rebuild the feature's passes.
+		/// </summary>
+		public enum RecreatingSetting
+		{
+			Create,
+			SpotLightDescriptor,
+			PointLightDescriptor,
+			UseSpotLightLods,
+			UsePointLightLods,
+			UseSceneDepth,
+			LightBufferScale,
+			LightBufferUpsample,
+			LightBufferLights,
+			LargeLightScreenSize,
+			OverrideStore,
+			GpuBufferType
 		}
 	}
 }

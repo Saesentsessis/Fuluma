@@ -27,96 +27,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		private const float Near = 0.1f;
 		private const float Far = 100f;
 
-		[Test]
-		public void Shader_CompilesEveryDepthSourceAndLightModel()
-		{
-			GpuRequirement.IgnoreWithoutGraphicsDevice();
-
-			var shader = Shader.Find(ShaderName);
-			Assert.IsNotNull(shader, $"{ShaderName} not found.");
-
-			var material = new Material(shader);
-			try
-			{
-				var depthSources = new[] { null, "_FULUMA_DEPTH_INPUT_ATTACHMENT", "_FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA", "_DEPTH_LOW_RES", "_DEPTH_NONE" };
-				var keywordSets = depthSources.Select(d => d == null ? Array.Empty<string>() : new[] { d }).ToList();
-
-				// Every GPU buffer type.
-				foreach (var bufferType in new[] { "_FULUMA_STRUCTURED_BUFFERS", "_FULUMA_CONSTANT_BUFFERS", "_FULUMA_CONSTANT_BUFFERS_LARGE" })
-					keywordSets.Add(new[] { bufferType });
-
-				// Every clip class (the light model is material values).
-				foreach (var clip in new[] { "_FULUMA_CLIP_BOX_SINGLE", "_FULUMA_CLIP_BOX_PAIR", "_FULUMA_CLIP_BOX_UNION", "_FULUMA_CLIP_BOX_EXCLUDE", "_FULUMA_CLIP_BOXES" })
-					keywordSets.Add(new[] { clip });
-
-				foreach (var keywords in keywordSets)
-				{
-					material.shaderKeywords = keywords;
-					for (var pass = 0; pass < material.passCount; pass++)
-						ShaderUtil.CompilePass(material, pass, forceSync: true);
-				}
-
-				var errors = ShaderUtil.GetShaderMessages(shader)
-					.Where(m => m.severity == UnityEditor.Rendering.ShaderCompilerMessageSeverity.Error)
-					.Select(m => $"{m.file}({m.line}): {m.message} {m.messageDetails}")
-					.ToArray();
-
-				Assert.IsEmpty(errors, string.Join("\n", errors));
-				Assert.IsFalse(ShaderUtil.ShaderHasError(shader));
-			}
-			finally
-			{
-				Object.DestroyImmediate(material);
-			}
-		}
-
-		/// <summary>
-		/// The depth input attachment variants compile on every graphics API and read Fuluma's own input attachment (see
-		/// <see cref="FulumaSpotLightRenderPassTests.Shader_DepthInputAttachmentVariants_CompileOnEveryApi"/>).
-		/// </summary>
-		[Test]
-		public void Shader_DepthInputAttachmentVariants_CompileOnEveryApi()
-		{
-			GpuRequirement.IgnoreWithoutGraphicsDevice();
-
-			var shader = Shader.Find(ShaderName);
-			Assert.IsNotNull(shader, $"{ShaderName} not found.");
-			FulumaSpotLightRenderPassTests.AssertDepthInputAttachmentVariantsCompile(shader);
-		}
-
-		/// <summary>
-		/// A light of range 1 on the camera axis, seen from <paramref name="distance"/> (inside the light below 1), drawn
-		/// through a chord table baked for its model, against the model integrated by brute force along every pixel's ray:
-		/// the isotropic cases within 0.3-0.5%, high anisotropy within what a 128 x 256 two-channel half table gives.
-		/// </summary>
-		[TestCase(3f, 0f, false, false, 0.005f, TestName = "Render_LookupTable_MatchesBruteForce(g 0, outside)")]
-		[TestCase(0.5f, 0f, false, false, 0.005f, TestName = "Render_LookupTable_MatchesBruteForce(g 0, inside)")]
-		[TestCase(3f, 0f, true, false, 0.005f, TestName = "Render_LookupTable_MatchesBruteForce(g 0, unity falloff)")]
-		[TestCase(3f, 0f, false, true, 0.005f, TestName = "Render_LookupTable_MatchesBruteForce(g 0, point lamp)")]
-		[TestCase(3f, 0.3f, false, false, 0.01f, TestName = "Render_LookupTable_MatchesBruteForce(g 0.3, outside)")]
-		[TestCase(0.5f, 0.3f, false, false, 0.01f, TestName = "Render_LookupTable_MatchesBruteForce(g 0.3, inside)")]
-		[TestCase(3f, 0.6f, false, false, 0.02f, TestName = "Render_LookupTable_MatchesBruteForce(g 0.6, outside)")]
-		[TestCase(0.5f, 0.6f, false, false, 0.02f, TestName = "Render_LookupTable_MatchesBruteForce(g 0.6, inside)")]
-		[TestCase(3f, 0.8f, false, false, 0.04f, TestName = "Render_LookupTable_MatchesBruteForce(g 0.8, outside)")]
-		[TestCase(0.5f, 0.8f, false, false, 0.04f, TestName = "Render_LookupTable_MatchesBruteForce(g 0.8, inside)")]
-		[TestCase(3f, 0.9f, false, false, 0.08f, TestName = "Render_LookupTable_MatchesBruteForce(g 0.9, outside)")]
-		[TestCase(3f, 0.6f, true, false, 0.02f, TestName = "Render_LookupTable_MatchesBruteForce(unity falloff)")]
-		[TestCase(3f, 0.6f, false, true, 0.02f, TestName = "Render_LookupTable_MatchesBruteForce(point lamp)")]
-		public void Render_LookupTable_MatchesBruteForce(float distance, float anisotropy, bool unityFalloff, bool pointLamp, float tolerance)
-		{
-			GpuRequirement.IgnoreWithoutGraphicsDevice();
-
-			var table = PointLightChordTable.Create(ChordTableReference.Model(anisotropy, unityFalloff, pointLamp));
-			try
-			{
-				CompareWithBruteForce(distance, new List<string> { "_DEPTH_NONE" }, anisotropy, unityFalloff, pointLamp, table, tolerance);
-			}
-			finally
-			{
-				Object.DestroyImmediate(table);
-			}
-		}
-
 		/// <summary>
 		/// One light of range 1 on the camera axis, seen from <paramref name="distance"/>, rendered with <paramref name="keywords"/>
 		/// and the light model's material values
@@ -262,6 +172,96 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				Object.DestroyImmediate(remap);
 				Object.DestroyImmediate(material);
 				Object.DestroyImmediate(lods.Mesh);
+			}
+		}
+
+		[Test]
+		public void Shader_CompilesEveryDepthSourceAndLightModel()
+		{
+			GpuRequirement.IgnoreWithoutGraphicsDevice();
+
+			var shader = Shader.Find(ShaderName);
+			Assert.IsNotNull(shader, $"{ShaderName} not found.");
+
+			var material = new Material(shader);
+			try
+			{
+				var depthSources = new[] { null, "_FULUMA_DEPTH_INPUT_ATTACHMENT", "_FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA", "_DEPTH_LOW_RES", "_DEPTH_NONE" };
+				var keywordSets = depthSources.Select(d => d == null ? Array.Empty<string>() : new[] { d }).ToList();
+
+				// Every GPU buffer type.
+				foreach (var bufferType in new[] { "_FULUMA_STRUCTURED_BUFFERS", "_FULUMA_CONSTANT_BUFFERS", "_FULUMA_CONSTANT_BUFFERS_LARGE" })
+					keywordSets.Add(new[] { bufferType });
+
+				// Every clip class (the light model is material values).
+				foreach (var clip in new[] { "_FULUMA_CLIP_BOX_SINGLE", "_FULUMA_CLIP_BOX_PAIR", "_FULUMA_CLIP_BOX_UNION", "_FULUMA_CLIP_BOX_EXCLUDE", "_FULUMA_CLIP_BOXES" })
+					keywordSets.Add(new[] { clip });
+
+				foreach (var keywords in keywordSets)
+				{
+					material.shaderKeywords = keywords;
+					for (var pass = 0; pass < material.passCount; pass++)
+						ShaderUtil.CompilePass(material, pass, forceSync: true);
+				}
+
+				var errors = ShaderUtil.GetShaderMessages(shader)
+					.Where(m => m.severity == UnityEditor.Rendering.ShaderCompilerMessageSeverity.Error)
+					.Select(m => $"{m.file}({m.line}): {m.message} {m.messageDetails}")
+					.ToArray();
+
+				Assert.IsEmpty(errors, string.Join("\n", errors));
+				Assert.IsFalse(ShaderUtil.ShaderHasError(shader));
+			}
+			finally
+			{
+				Object.DestroyImmediate(material);
+			}
+		}
+
+		/// <summary>
+		/// The depth input attachment variants compile on every graphics API and read Fuluma's own input attachment (see
+		/// <see cref="FulumaSpotLightRenderPassTests.Shader_DepthInputAttachmentVariants_CompileOnEveryApi"/>).
+		/// </summary>
+		[Test]
+		public void Shader_DepthInputAttachmentVariants_CompileOnEveryApi()
+		{
+			GpuRequirement.IgnoreWithoutGraphicsDevice();
+
+			var shader = Shader.Find(ShaderName);
+			Assert.IsNotNull(shader, $"{ShaderName} not found.");
+			FulumaSpotLightRenderPassTests.AssertDepthInputAttachmentVariantsCompile(shader);
+		}
+
+		/// <summary>
+		/// A light of range 1 on the camera axis, seen from <paramref name="distance"/> (inside the light below 1), drawn
+		/// through a chord table baked for its model, against the model integrated by brute force along every pixel's ray:
+		/// the isotropic cases within 0.3-0.5%, high anisotropy within what a 128 x 256 two-channel half table gives.
+		/// </summary>
+		[TestCase(3f, 0f, false, false, 0.005f, TestName = "Render_LookupTable_MatchesBruteForce(g 0, outside)")]
+		[TestCase(0.5f, 0f, false, false, 0.005f, TestName = "Render_LookupTable_MatchesBruteForce(g 0, inside)")]
+		[TestCase(3f, 0f, true, false, 0.005f, TestName = "Render_LookupTable_MatchesBruteForce(g 0, unity falloff)")]
+		[TestCase(3f, 0f, false, true, 0.005f, TestName = "Render_LookupTable_MatchesBruteForce(g 0, point lamp)")]
+		[TestCase(3f, 0.3f, false, false, 0.01f, TestName = "Render_LookupTable_MatchesBruteForce(g 0.3, outside)")]
+		[TestCase(0.5f, 0.3f, false, false, 0.01f, TestName = "Render_LookupTable_MatchesBruteForce(g 0.3, inside)")]
+		[TestCase(3f, 0.6f, false, false, 0.02f, TestName = "Render_LookupTable_MatchesBruteForce(g 0.6, outside)")]
+		[TestCase(0.5f, 0.6f, false, false, 0.02f, TestName = "Render_LookupTable_MatchesBruteForce(g 0.6, inside)")]
+		[TestCase(3f, 0.8f, false, false, 0.04f, TestName = "Render_LookupTable_MatchesBruteForce(g 0.8, outside)")]
+		[TestCase(0.5f, 0.8f, false, false, 0.04f, TestName = "Render_LookupTable_MatchesBruteForce(g 0.8, inside)")]
+		[TestCase(3f, 0.9f, false, false, 0.08f, TestName = "Render_LookupTable_MatchesBruteForce(g 0.9, outside)")]
+		[TestCase(3f, 0.6f, true, false, 0.02f, TestName = "Render_LookupTable_MatchesBruteForce(unity falloff)")]
+		[TestCase(3f, 0.6f, false, true, 0.02f, TestName = "Render_LookupTable_MatchesBruteForce(point lamp)")]
+		public void Render_LookupTable_MatchesBruteForce(float distance, float anisotropy, bool unityFalloff, bool pointLamp, float tolerance)
+		{
+			GpuRequirement.IgnoreWithoutGraphicsDevice();
+
+			var table = PointLightChordTable.Create(ChordTableReference.Model(anisotropy, unityFalloff, pointLamp));
+			try
+			{
+				CompareWithBruteForce(distance, new List<string> { "_DEPTH_NONE" }, anisotropy, unityFalloff, pointLamp, table, tolerance);
+			}
+			finally
+			{
+				Object.DestroyImmediate(table);
 			}
 		}
 	}

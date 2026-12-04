@@ -83,15 +83,6 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 				_segments.Return(segment);
 		}
 
-		private static void EnsureCreated()
-		{
-			if (_segments.IsCreated)
-				return;
-
-			_segments = new UnsafeSegmentAllocator<int>(InitialSegmentCapacity, Allocator.Persistent);
-			_ids = new UnsafeSlotAllocator(InitialLightCapacity, Allocator.Persistent);
-		}
-
 		/// <summary>
 		/// Frees the pool and the IDs (code unload: every component's segment and ID go with the domain).
 		/// </summary>
@@ -104,6 +95,15 @@ namespace Saesentsessis.Fuluma.Rendering.Components
 				_ids.Dispose();
 
 			Array.Clear(_lights, 0, _lights.Length);
+		}
+
+		private static void EnsureCreated()
+		{
+			if (_segments.IsCreated)
+				return;
+
+			_segments = new UnsafeSegmentAllocator<int>(InitialSegmentCapacity, Allocator.Persistent);
+			_ids = new UnsafeSlotAllocator(InitialLightCapacity, Allocator.Persistent);
 		}
 
 #if FULUMA_LIFECYCLE_ATTRIBUTES

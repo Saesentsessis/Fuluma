@@ -19,28 +19,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 	/// </summary>
 	public class PointLightChordTableGpuBakeTests
 	{
-		private ComputeShader _compute;
-		private Material _material;
-		private Texture2D _curves;
-
-		[SetUp]
-		public void SetUp()
-		{
-			GpuRequirement.IgnoreWithoutGraphicsDevice();
-			(_compute, _material) = LoadBakeShaders();
-			_curves = CreateCurves(1);
-		}
-
-		[TearDown]
-		public void TearDown()
-		{
-			if (_material != null)
-				Object.DestroyImmediate(_material);
-
-			if (_curves != null)
-				Object.DestroyImmediate(_curves);
-		}
-
 		/// <summary>
 		/// A radial profile texture as the holder makes it (<see cref="LightProfile.CurveSamples"/> wide, one row per slice),
 		/// every row the range-scaled window; the caller destroys it.
@@ -98,28 +76,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			return request.GetData<float>().ToArray();
 		}
 
-		private RenderTexture BakeWithCompute(int rows, float g, bool unity, bool lamp, PointLightLookupAccuracy layout)
-		{
-			var target = PointLightChordTableGpuBaker.CreateTable(rows, 1, randomWrite: true);
-			using var commands = new CommandBuffer();
-			PointLightChordTableGpuBaker.BakeCompute(commands, _compute, target, 0, ChordTableReference.Model(g, unity, lamp, layout), _curves,
-				false);
-			Graphics.ExecuteCommandBuffer(commands);
-			return target;
-		}
-
-		private RenderTexture BakeWithTriangle(int rows, float g, bool unity, bool lamp, PointLightLookupAccuracy layout)
-		{
-			var target = PointLightChordTableGpuBaker.CreateTable(rows, 1, randomWrite: false);
-			var segments = CreateSegments(target);
-			using var commands = new CommandBuffer();
-			PointLightChordTableGpuBaker.BakeTriangle(commands, _material, new MaterialPropertyBlock(), segments, target, 0,
-				ChordTableReference.Model(g, unity, lamp, layout), _curves, false);
-			Graphics.ExecuteCommandBuffer(commands);
-			Object.DestroyImmediate(segments);
-			return target;
-		}
-
 		/// <summary>
 		/// Largest difference to the CPU table, both channels, in percent of the table's largest value (rows near h = range
 		/// have totals of 1e-6, in half's denormals: relative to their own total the comparison means nothing).
@@ -148,6 +104,35 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			{
 				cpu.Dispose();
 			}
+		}
+
+		private static void Save(string directory, PointLightLookupAccuracy layout, string path, float[] values)
+		{
+			var bytes = new byte[values.Length * sizeof(float)];
+			System.Buffer.BlockCopy(values, 0, bytes, 0, bytes.Length);
+			System.IO.File.WriteAllBytes(System.IO.Path.Combine(directory, $"chord_{layout}_{path}.bin"), bytes);
+		}
+
+		private ComputeShader _compute;
+		private Material _material;
+		private Texture2D _curves;
+
+		[SetUp]
+		public void SetUp()
+		{
+			GpuRequirement.IgnoreWithoutGraphicsDevice();
+			(_compute, _material) = LoadBakeShaders();
+			_curves = CreateCurves(1);
+		}
+
+		[TearDown]
+		public void TearDown()
+		{
+			if (_material != null)
+				Object.DestroyImmediate(_material);
+
+			if (_curves != null)
+				Object.DestroyImmediate(_curves);
 		}
 
 		[TestCase(128, 0.6f, false, false)]
@@ -196,12 +181,12 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			};
 
 			using var holder = new PointLightChordTableHolder(null, null);
-			holder.Update(rows, slices, LookupTableBaking.CPU);
+			holder.Update(rows, slices, LookupTableBaking.Cpu);
 			holder.BeforeCamera();
 
 			var table = (Texture2DArray)holder.Table;
 			TestContext.WriteLine($"copy texture support {SystemInfo.copyTextureSupport}, table readable {table.isReadable}");
-			Assert.AreEqual(LookupTableBaking.CPU, holder.Baking);
+			Assert.AreEqual(LookupTableBaking.Cpu, holder.Baking);
 			Assert.AreEqual(PointLightChordTableHolder.CopiesSlicesOnGpu == false, table.isReadable, "A CPU copy only without GPU copies.");
 
 			var columns = PointLightChordTable.ColumnsFor(rows);
@@ -295,11 +280,26 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			TestContext.WriteLine($"{rows} x {columns} tables (g {g}) saved to {directory}, compute {(computeSupported ? "included" : "unsupported")}");
 		}
 
-		private static void Save(string directory, PointLightLookupAccuracy layout, string path, float[] values)
+		private RenderTexture BakeWithCompute(int rows, float g, bool unity, bool lamp, PointLightLookupAccuracy layout)
 		{
-			var bytes = new byte[values.Length * sizeof(float)];
-			System.Buffer.BlockCopy(values, 0, bytes, 0, bytes.Length);
-			System.IO.File.WriteAllBytes(System.IO.Path.Combine(directory, $"chord_{layout}_{path}.bin"), bytes);
+			var target = PointLightChordTableGpuBaker.CreateTable(rows, 1, randomWrite: true);
+			using var commands = new CommandBuffer();
+			PointLightChordTableGpuBaker.BakeCompute(commands, _compute, target, 0, ChordTableReference.Model(g, unity, lamp, layout), _curves,
+				false);
+			Graphics.ExecuteCommandBuffer(commands);
+			return target;
+		}
+
+		private RenderTexture BakeWithTriangle(int rows, float g, bool unity, bool lamp, PointLightLookupAccuracy layout)
+		{
+			var target = PointLightChordTableGpuBaker.CreateTable(rows, 1, randomWrite: false);
+			var segments = CreateSegments(target);
+			using var commands = new CommandBuffer();
+			PointLightChordTableGpuBaker.BakeTriangle(commands, _material, new MaterialPropertyBlock(), segments, target, 0,
+				ChordTableReference.Model(g, unity, lamp, layout), _curves, false);
+			Graphics.ExecuteCommandBuffer(commands);
+			Object.DestroyImmediate(segments);
+			return target;
 		}
 	}
 }

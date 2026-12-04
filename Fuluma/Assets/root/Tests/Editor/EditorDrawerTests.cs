@@ -25,6 +25,17 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 	/// </summary>
 	public class EditorDrawerTests
 	{
+		private static float[] ScreenSizes(SerializedObject serialized)
+		{
+			serialized.Update();
+			var lods = serialized.FindProperty("lods");
+			var sizes = new float[lods.arraySize];
+			for (var i = 0; i < sizes.Length; i++)
+				sizes[i] = lods.GetArrayElementAtIndex(i).FindPropertyRelative("screenSize").floatValue;
+
+			return sizes;
+		}
+
 		private readonly List<Object> _created = new();
 
 		[TearDown]
@@ -37,23 +48,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			}
 
 			_created.Clear();
-		}
-
-		private T Track<T>(T obj) where T : Object
-		{
-			_created.Add(obj);
-			return obj;
-		}
-
-		private static float[] ScreenSizes(SerializedObject serialized)
-		{
-			serialized.Update();
-			var lods = serialized.FindProperty("lods");
-			var sizes = new float[lods.arraySize];
-			for (var i = 0; i < sizes.Length; i++)
-				sizes[i] = lods.GetArrayElementAtIndex(i).FindPropertyRelative("screenSize").floatValue;
-
-			return sizes;
 		}
 
 		// ---------- LOD bar commands ----------
@@ -380,6 +374,12 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var large = ByteSizeDrawer.SizeLabel(new ByteSizeAttribute(0, 4096), int.MaxValue, 4096);
 			Assert.AreEqual($"GPU {FormatUtils.FormatByteSize((long)int.MaxValue * 4096)}", large);
 			LogAssert.NoUnexpectedReceived();
+		}
+
+		private T Track<T>(T obj) where T : Object
+		{
+			_created.Add(obj);
+			return obj;
 		}
 	}
 }

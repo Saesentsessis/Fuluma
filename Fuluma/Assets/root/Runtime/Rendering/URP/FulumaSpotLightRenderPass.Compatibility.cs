@@ -72,32 +72,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			CommandBufferPool.Release(cmd);
 		}
 
-		public bool HasLightBufferLights(ref CameraData cameraData)
-		{
-			if (TryPrepareCamera(ref cameraData) == false)
-				return false;
-
-			var culler = FinishCulling(cameraData.camera);
-			return culler != null && (SplitsLargeLights == false || culler.LowResolutionLights > 0);
-		}
-
-		/// <summary>
-		/// The lights the light buffer takes (with Large Only the large and camera-inside ones, else all) into its bound
-		/// targets.
-		/// </summary>
-		public void DrawLowResolution(CommandBuffer cmd, ref CameraData cameraData, Texture lowResDepth)
-		{
-			if (TryPrepareCamera(ref cameraData) == false)
-				return;
-
-			var data = _compatibilityDrawData ??= new DrawPassData();
-			FillPassData(data, lowResolution: true, cameraData.camera, SplitsLargeLights ? DrawSet.Large : DrawSet.All);
-
-			var sampler = SplitsLargeLights ? FulumaProfiling.DrawLowResolutionSampler : FulumaProfiling.DrawSampler;
-			using (new ProfilingScope(cmd, sampler))
-				ExecuteDraws(new CommandBufferDrawCommands(cmd), data, lowResDepth);
-		}
-
 		/// <summary>
 		/// Once per camera, by whichever pass executes first (this one, or the light buffer's early pass): consumes the
 		/// culling started for it (or starts it), sets the depth keywords and binds the mirror's buffers.
@@ -133,6 +107,32 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			using (new ProfilingScope(cmd, FulumaProfiling.DrawSampler))
 				ExecuteDraws(new CommandBufferDrawCommands(cmd), data, null);
+		}
+
+		public bool HasLightBufferLights(ref CameraData cameraData)
+		{
+			if (TryPrepareCamera(ref cameraData) == false)
+				return false;
+
+			var culler = FinishCulling(cameraData.camera);
+			return culler != null && (SplitsLargeLights == false || culler.LowResolutionLights > 0);
+		}
+
+		/// <summary>
+		/// The lights the light buffer takes (with Large Only the large and camera-inside ones, else all) into its bound
+		/// targets.
+		/// </summary>
+		public void DrawLowResolution(CommandBuffer cmd, ref CameraData cameraData, Texture lowResDepth)
+		{
+			if (TryPrepareCamera(ref cameraData) == false)
+				return;
+
+			var data = _compatibilityDrawData ??= new DrawPassData();
+			FillPassData(data, lowResolution: true, cameraData.camera, SplitsLargeLights ? DrawSet.Large : DrawSet.All);
+
+			var sampler = SplitsLargeLights ? FulumaProfiling.DrawLowResolutionSampler : FulumaProfiling.DrawSampler;
+			using (new ProfilingScope(cmd, sampler))
+				ExecuteDraws(new CommandBufferDrawCommands(cmd), data, lowResDepth);
 		}
 
 		private readonly struct CommandBufferDrawCommands : IDrawCommands

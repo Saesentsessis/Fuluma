@@ -19,9 +19,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 	{
 		private const int Size = 64;
 
-		[SetUp]
-		public void SetUp() => GpuRequirement.IgnoreUnlessFakeLightsDraw();
-
 		private static void AddSceneAt(RenderScene scene, Vector3 offset, bool spot, bool point)
 		{
 			scene.SetCamera(offset, offset + Vector3.forward);
@@ -37,6 +34,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				scene.AddPointLight(offset + new Vector3(-0.5f, 0.4f, 1.2f));
 			}
 		}
+
+		[SetUp]
+		public void SetUp() => GpuRequirement.IgnoreUnlessFakeLightsDraw();
 
 		/// <summary>
 		/// World positions are 32-bit floats: 5 km from the origin one step is 0.5 mm, and every difference of two
