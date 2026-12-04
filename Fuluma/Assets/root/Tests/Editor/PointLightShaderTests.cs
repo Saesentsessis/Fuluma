@@ -273,7 +273,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		[TestCase(3f, 0.6f, false, true, 0.02f, TestName = "Render_LookupTable_MatchesBruteForce(point lamp)")]
 		public void Render_LookupTable_MatchesBruteForce(float distance, float anisotropy, bool unityFalloff, bool pointLamp, float tolerance)
 		{
-			GpuRequirement.IgnoreWithoutGraphicsDevice();
+			// Draws and compares the glow: like every render test, not on Mesa's llvmpipe (CI's GPU-less Linux runners).
+			GpuRequirement.IgnoreUnlessFakeLightsDraw();
 
 			var table = PointLightChordTable.Create(ChordTableReference.Model(anisotropy, unityFalloff, pointLamp));
 			try
