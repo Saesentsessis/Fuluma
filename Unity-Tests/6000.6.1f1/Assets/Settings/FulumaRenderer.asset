@@ -78,13 +78,25 @@ MonoBehaviour:
   scatteringAnisotropy: 0.7
   distanceFalloff: 0
   lampGlare: 0
-  fidelityFeatures: 65543
+  fidelityFeatures: 33357831
   nearPlaneFadeDistance: 0.5
   dynamicBufferCount: 3
+  gpuBufferType: 0
   spotLightDescriptor: {fileID: 0}
   maxSpotLights: 65536
   spotLightBufferSize: 256
   spotLightShader: {fileID: 4800000, guid: cf7c870b76acfe84d8c81a94ce073e15, type: 3}
+  pointLightDescriptor: {fileID: 0}
+  maxPointLights: 65536
+  pointLightBufferSize: 256
+  pointLightShader: {fileID: 4800000, guid: 58bfe1006a05f7a4eb0ecd8b4f7bf0aa, type: 3}
+  lookupTableRows: 128
+  lookupTableBaking: 0
+  lookupTableAccuracy: 0
+  lookupTableReleaseDelay: 15
+  lookupTableStrategy: 0
+  lookupTableComputeShader: {fileID: 7200000, guid: 4b4672ee2a3752446b56e62c171a8f7f, type: 3}
+  lookupTableRasterShader: {fileID: 4800000, guid: 72e76a3919afea44486d7caf6ef64e11, type: 3}
   clipBoxPieceLimit: 3
   clipBoxBufferSize: 16
   lightBufferScale: 0.5

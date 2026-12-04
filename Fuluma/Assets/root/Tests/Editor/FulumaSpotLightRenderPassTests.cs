@@ -169,17 +169,21 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		/// </summary>
 		internal static void AssertDepthInputAttachmentVariantsCompile(Shader shader)
 		{
-			var targets = new List<(UnityEditor.Rendering.ShaderCompilerPlatform platform, BuildTarget target, string buffers)>
+			// Per graphics API: whether its variants read the input attachment (OpenGL Core never does: no device there reads
+			// depth that way, and Core's fallback declaration doesn't compile on it).
+			var targets = new List<(UnityEditor.Rendering.ShaderCompilerPlatform platform, BuildTarget target, string buffers, bool input)>
 			{
-				(UnityEditor.Rendering.ShaderCompilerPlatform.D3D, BuildTarget.StandaloneWindows64, "_FULUMA_STRUCTURED_BUFFERS"),
-				(UnityEditor.Rendering.ShaderCompilerPlatform.Vulkan, BuildTarget.Android, "_FULUMA_STRUCTURED_BUFFERS"),
-				(UnityEditor.Rendering.ShaderCompilerPlatform.GLES3x, BuildTarget.Android, "_FULUMA_CONSTANT_BUFFERS"),
-				(UnityEditor.Rendering.ShaderCompilerPlatform.Metal, BuildTarget.iOS, "_FULUMA_STRUCTURED_BUFFERS")
+				(UnityEditor.Rendering.ShaderCompilerPlatform.D3D, BuildTarget.StandaloneWindows64, "_FULUMA_STRUCTURED_BUFFERS", true),
+				(UnityEditor.Rendering.ShaderCompilerPlatform.Vulkan, BuildTarget.Android, "_FULUMA_STRUCTURED_BUFFERS", true),
+				(UnityEditor.Rendering.ShaderCompilerPlatform.GLES3x, BuildTarget.Android, "_FULUMA_CONSTANT_BUFFERS", true),
+				(UnityEditor.Rendering.ShaderCompilerPlatform.GLES3x, BuildTarget.WebGL, "_FULUMA_CONSTANT_BUFFERS", true),
+				(UnityEditor.Rendering.ShaderCompilerPlatform.Metal, BuildTarget.iOS, "_FULUMA_STRUCTURED_BUFFERS", true),
+				(UnityEditor.Rendering.ShaderCompilerPlatform.OpenGLCore, BuildTarget.StandaloneLinux64, "_FULUMA_CONSTANT_BUFFERS", false)
 			};
 
 			// Not in 6000.3's enum.
 			if (System.Enum.TryParse<UnityEditor.Rendering.ShaderCompilerPlatform>("D3D12", out var d3d12))
-				targets.Add((d3d12, BuildTarget.StandaloneWindows64, "_FULUMA_STRUCTURED_BUFFERS"));
+				targets.Add((d3d12, BuildTarget.StandaloneWindows64, "_FULUMA_STRUCTURED_BUFFERS", true));
 
 			var framebufferInput = new System.Text.RegularExpressions.Regex("fbinput|fbfetch|subpass",
 				System.Text.RegularExpressions.RegexOptions.IgnoreCase);
@@ -190,11 +194,11 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			for (var passIndex = 0; passIndex < subShader.PassCount; passIndex++)
 			{
 				var pass = subShader.GetPass(passIndex);
-				foreach (var (platform, target, buffers) in targets)
+				foreach (var (platform, target, buffers, input) in targets)
 				foreach (var depth in new[] { null, "_FULUMA_DEPTH_INPUT_ATTACHMENT", "_FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA" })
 				{
 					var keywords = depth == null ? new[] { buffers } : new[] { buffers, depth };
-					var what = $"{pass.Name} {platform} {depth ?? "depth texture"}";
+					var what = $"{pass.Name} {platform} {target} {depth ?? "depth texture"}";
 
 					byte[] fragment = null;
 					foreach (var stage in new[] { UnityEditor.Rendering.ShaderType.Vertex, UnityEditor.Rendering.ShaderType.Fragment })
@@ -211,7 +215,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 						continue;
 
 					// Before 6000.6 nothing binds an input attachment: every variant is the depth-texture path.
-					var expectsInput = depth != null && FulumaSpotLightRenderPass.DepthInputAttachmentApiAvailable;
+					var expectsInput = depth != null && input && FulumaSpotLightRenderPass.DepthInputAttachmentApiAvailable;
 					var readsInput = ReadsFramebufferInput(pass, keywords, platform, target, fragment, framebufferInput);
 					if (readsInput != expectsInput)
 						failures.Add($"{what}: framebuffer input {(expectsInput ? "missing" : "present")} in the fragment code");
@@ -498,7 +502,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 		/// <summary>
 		/// Whether a compiled fragment variant reads a framebuffer input. Vulkan and GLES 3 give no preprocessed code: Vulkan's
-		/// SPIR-V is searched for a subpass image (OpTypeImage with Dim SubpassData, 6), GLES 3's GLSL for Core's input name;
+		/// SPIR-V is searched for a subpass image (OpTypeImage with Dim SubpassData, 6), GLES 3's and OpenGL Core's GLSL for
+		/// Core's input name;
 		/// the others' preprocessed code for any API's framebuffer-input form.
 		/// </summary>
 		private static bool ReadsFramebufferInput(ShaderData.Pass pass, string[] keywords, UnityEditor.Rendering.ShaderCompilerPlatform platform,
@@ -520,7 +525,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				return false;
 			}
 
-			if (platform == UnityEditor.Rendering.ShaderCompilerPlatform.GLES3x)
+			// GLSL (GLES 3, OpenGL Core: their preprocessing isn't available).
+			if (platform is UnityEditor.Rendering.ShaderCompilerPlatform.GLES3x or UnityEditor.Rendering.ShaderCompilerPlatform.OpenGLCore)
 				return framebufferInput.IsMatch(System.Text.Encoding.ASCII.GetString(fragment));
 
 			var code = pass.PreprocessVariant(UnityEditor.Rendering.ShaderType.Fragment, keywords, platform, target, stripLineDirectives: true);

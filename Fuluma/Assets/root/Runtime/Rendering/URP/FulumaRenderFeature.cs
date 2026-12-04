@@ -1351,12 +1351,22 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 #if UNITY_EDITOR
 		/// <summary>
+		/// <see cref="AssignDefaultShaders"/> before a player build (FulumaDefaultShadersBuildStep): a batch-mode or CI build
+		/// may never render, so <c>Create</c> never ran and a renderer saved by an older version keeps the shader fields it
+		/// didn't have (a 0.3.x renderer: the point light and lookup table bake shaders) empty, and the player would miss
+		/// those shaders. Fills only empty fields; nothing for test features that keep them empty.
+		/// </summary>
+		/// <returns>Whether a field was filled.</returns>
+		internal bool FillEmptyShadersForBuild() => KeepEmptyShadersForTests == false && AssignDefaultShaders();
+
+		/// <summary>
 		/// A player only contains shaders something references, and <c>Shader.Find</c> can't find a stripped one (a
 		/// downsampled light buffer then silently fell back to full resolution in builds). So empty shader fields get the
 		/// default shaders in the Editor, which the renderer asset then references. <c>Create</c> runs on load and on every
-		/// inspector change.
+		/// inspector change, and <see cref="FillEmptyShadersForBuild"/> before every player build.
 		/// </summary>
-		private void AssignDefaultShaders()
+		/// <returns>Whether a field was filled.</returns>
+		private bool AssignDefaultShaders()
 		{
 			var changed = false;
 
@@ -1396,6 +1406,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			if (changed)
 				UnityEditor.EditorUtility.SetDirty(this);
+
+			return changed;
 		}
 #endif
 		

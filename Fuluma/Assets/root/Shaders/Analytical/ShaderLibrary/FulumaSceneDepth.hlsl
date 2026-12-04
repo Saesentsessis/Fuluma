@@ -29,11 +29,18 @@ FULUMA_LOW_RES_DEPTH_TEXTURE(_FulumaLowResDepth);
 // (ShaderScriptableStripper.StripUnusedFeatures_RenderObjectDepthInputAttachment, URP 17.7). Players then drew with the
 // depth-texture variant, without that texture: the glow ignored the scene. Same declaration and load as URP's (Core's
 // framebuffer-input macros). Index 0 matches the passes' SetInputAttachment. Before Unity 6000.6 (UNITY_VERSION
-// 60060000) nothing binds it: those versions compile these variants as the depth-texture path.
-#if defined(_FULUMA_DEPTH_INPUT_ATTACHMENT) && UNITY_VERSION >= 60060000
+// 60060000) nothing binds it: those versions compile these variants as the depth-texture path. So does OpenGL Core: no
+// device there reads depth as an input attachment (SystemInfo.supportsDepthAttachmentAsInputAttachment, which the
+// passes check), and Core's fallback declaration for it, an unsized multisampled texture, doesn't compile on it (a Linux
+// player build failed on the MSAA variant).
+#if UNITY_VERSION >= 60060000 && !defined(SHADER_API_GLCORE)
+#define FULUMA_DEPTH_INPUT_ATTACHMENT_API
+#endif
+
+#if defined(_FULUMA_DEPTH_INPUT_ATTACHMENT) && defined(FULUMA_DEPTH_INPUT_ATTACHMENT_API)
 #define FULUMA_READS_DEPTH_INPUT_ATTACHMENT
 FRAMEBUFFER_INPUT_X_FLOAT(0);
-#elif defined(_FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA) && UNITY_VERSION >= 60060000
+#elif defined(_FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA) && defined(FULUMA_DEPTH_INPUT_ATTACHMENT_API)
 #define FULUMA_READS_DEPTH_INPUT_ATTACHMENT_MSAA
 FRAMEBUFFER_INPUT_X_FLOAT_MS(0);
 #endif

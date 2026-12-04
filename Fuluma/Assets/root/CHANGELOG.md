@@ -284,6 +284,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and hard seams appeared where light volumes met geometry. URP's build stripper removed the depth input attachment
   shader variants, because Fuluma used URP's own keyword names, and players fell back to a variant without scene depth.
   The Editor was not affected.
+- Players for OpenGL Core (Linux) didn't build on Unity 6.6 and newer: the depth input attachment variants, Fuluma's own
+  since the fix above, used an unsized multisampled texture there. OpenGL Core compiles them as the depth texture path
+  (no device there reads depth as an input attachment).
+- Batch-mode and CI builds of a renderer saved by an older version shipped without the shaders its feature had no
+  field for (point lights missing, lookup tables baked on the CPU): the feature fills empty shader fields only when
+  its renderer is created in the Editor. A pre-build step now fills them for every Fuluma feature the build carries
+  (only empty fields; an assigned shader is never replaced) and logs which features it filled.
 - Light removal (`Remove`, `ClearSpotLights`, `Clear`) while a frame is being drawn: the light was
   removed from the store at once, so the frame's culling results (light indices) and GPU copy pointed past the end or at
   other lights: on OpenGL ES 3 (constant buffers) the record upload read past the light list, elsewhere later cameras
