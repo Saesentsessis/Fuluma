@@ -19,8 +19,8 @@ Shader "Hidden/Fuluma/Analytical/SpotLight"
     Properties
     {
         _Intensity("Intensity", Float) = 1.0
-        // 1 / the near-plane fade distance, or 1e30 with the fade off (FulumaNearFade).
-        _FulumaNearFadeScale("Near Fade Scale", Float) = 2.0
+        // 1 / the near-plane fade distance, or 1e9 with the fade off (FulumaNearFade).
+        _FulumaNearFadeScale("Near Fade Scale", Float) = 1000000000
         // Depth test of the outside pass: LessEqual, or Always when the feature doesn't use scene depth (RenderGraph can
         // merge the pass into URP's opaque render pass, whose depth then stays bound).
         [Enum(UnityEngine.Rendering.CompareFunction)] _FulumaOutsideZTest("Outside Pass Depth Test", Float) = 4
@@ -88,10 +88,10 @@ Shader "Hidden/Fuluma/Analytical/SpotLight"
             // instructions per pixel, exact near the axis of cones wider than ~160 degrees.
             #pragma multi_compile_local_fragment _ _FULUMA_WIDE_CONES
 
-            // Light model (feature settings "Scattering"): phase function, distance falloff, lamp glare.
+            // Light model (feature settings "Scattering"): phase function, distance falloff (the lamp glare is a material
+            // value, _FulumaPhase.w).
             #pragma multi_compile_local_fragment _ _FULUMA_PHASE_HG
             #pragma multi_compile_local_fragment _ _FULUMA_FALLOFF_UNITY
-            #pragma multi_compile_local_fragment _ _FULUMA_POINT_LAMP
 
             // Shading quality of the drawn LOD (SpotLightProxyDescriptor.Quality): Fast = one sample per ray.
             #pragma multi_compile_local _ _FULUMA_ONE_SAMPLE
@@ -149,10 +149,10 @@ Shader "Hidden/Fuluma/Analytical/SpotLight"
             // instructions per pixel, exact near the axis of cones wider than ~160 degrees.
             #pragma multi_compile_local_fragment _ _FULUMA_WIDE_CONES
 
-            // Light model (feature settings "Scattering"): phase function, distance falloff, lamp glare.
+            // Light model (feature settings "Scattering"): phase function, distance falloff (the lamp glare is a material
+            // value, _FulumaPhase.w).
             #pragma multi_compile_local_fragment _ _FULUMA_PHASE_HG
             #pragma multi_compile_local_fragment _ _FULUMA_FALLOFF_UNITY
-            #pragma multi_compile_local_fragment _ _FULUMA_POINT_LAMP
 
             // Shading quality of the drawn LOD (SpotLightProxyDescriptor.Quality): Fast = one sample per ray.
             #pragma multi_compile_local _ _FULUMA_ONE_SAMPLE

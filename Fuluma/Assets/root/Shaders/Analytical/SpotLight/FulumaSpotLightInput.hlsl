@@ -49,10 +49,11 @@ float4 _FulumaSpotProxyShape;
 // after them would take a register of its own).
 CBUFFER_START(UnityPerMaterial)
     float _Intensity;
-    float _FulumaNearFadeScale;     // inside pass: 1 / the eye-depth distance past the near plane over which the glow fades in (1e30: no fade)
+    float _FulumaNearFadeScale;     // inside pass: 1 / the eye-depth distance past the near plane over which the glow fades in (1e9: no fade)
     float _FulumaClipPieceLimit;    // _FULUMA_CLIP_BOXES: most pieces of a ray integrated (3 to 5), the rest merge
     float _FulumaSpotChordSlice;    // _FULUMA_SPOT_INNER_TABLE: the Scattering settings' slice of the shared table
-    float4 _FulumaPhase;            // _FULUMA_PHASE_HG: (a, b, m) of the phase function, see FulumaSpotPhase
+    float4 _FulumaPhase;            // xyz, _FULUMA_PHASE_HG: (a, b, m) of the phase function, see FulumaSpotPhase; w: the
+                                    // lamp's padding (source radius^2, 0 for a point lamp), FulumaMakeSpotSampleConstants
     float4 _FulumaSpotChordScale;   // FULUMA_SPOT_CHORD_TABLE: the chord table's addressing (PointLightChordTable.ShaderScale)
     float4 _FulumaSpotProfileParams; // _FULUMA_SPOT_PROFILE: x: entries of the profile-to-slice remap, y: 1 / rows of the
                                      // per-slice textures

@@ -51,8 +51,7 @@ namespace Saesentsessis.Fuluma.Editor.Tools
 			new[] { "_DEPTH_LOW_RES", "_FULUMA_CLIP_BOXES" },
 			new[] { "_FULUMA_PHASE_HG" },
 			new[] { "_FULUMA_FALLOFF_UNITY" },
-			new[] { "_FULUMA_POINT_LAMP" },
-			new[] { "_FULUMA_PHASE_HG", "_FULUMA_FALLOFF_UNITY", "_FULUMA_POINT_LAMP" },
+			new[] { "_FULUMA_PHASE_HG", "_FULUMA_FALLOFF_UNITY" },
 			// The inner cone from the lookup table, Accurate and Fast, with and without the phase and a clip box.
 			new[] { "_FULUMA_SPOT_INNER_TABLE" },
 			new[] { "_FULUMA_SPOT_INNER_TABLE", "_FULUMA_PHASE_HG" },
@@ -69,17 +68,13 @@ namespace Saesentsessis.Fuluma.Editor.Tools
 			new[] { "_FULUMA_SPOT_PROFILE", "_FULUMA_ONE_SAMPLE", "_FULUMA_CLIP_BOX_SINGLE" }
 		};
 
-		// The point light shader's variants (every one reads the chord table): depth sources, near fade, falloff and lamp,
-		// every clip class, and the constant-buffer path (16 and 64 KB windows) with and without clip boxes.
+		// The point light shader's variants (every one reads the chord table): depth sources, every clip class, and the constant-buffer path (16 and 64 KB windows) with and without clip boxes.
 		private static readonly string[][] PointVariants =
 		{
 			Array.Empty<string>(),
 			new[] { "_FULUMA_DEPTH_INPUT_ATTACHMENT" },
 			new[] { "_DEPTH_LOW_RES" },
 			new[] { "_DEPTH_NONE" },
-			new[] { "_FULUMA_FALLOFF_UNITY" },
-			new[] { "_FULUMA_POINT_LAMP" },
-			new[] { "_FULUMA_FALLOFF_UNITY", "_FULUMA_POINT_LAMP" },
 			new[] { "_FULUMA_CLIP_BOX_SINGLE" },
 			new[] { "_FULUMA_CLIP_BOX_PAIR" },
 			new[] { "_FULUMA_CLIP_BOX_UNION" },

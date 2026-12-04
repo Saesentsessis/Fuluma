@@ -41,24 +41,13 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				var depthSources = new[] { null, "_FULUMA_DEPTH_INPUT_ATTACHMENT", "_FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA", "_DEPTH_LOW_RES", "_DEPTH_NONE" };
 				var keywordSets = depthSources.Select(d => d == null ? Array.Empty<string>() : new[] { d }).ToList();
 
-				// Every GPU buffer type, with and without the light model's keywords.
+				// Every GPU buffer type.
 				foreach (var bufferType in new[] { "_FULUMA_STRUCTURED_BUFFERS", "_FULUMA_CONSTANT_BUFFERS", "_FULUMA_CONSTANT_BUFFERS_LARGE" })
-				{
 					keywordSets.Add(new[] { bufferType });
-					keywordSets.Add(new[] { bufferType, "_FULUMA_FALLOFF_UNITY", "_FULUMA_POINT_LAMP" });
-				}
 
-				// Every clip class with every light model.
-				foreach (var clip in new[] { null, "_FULUMA_CLIP_BOX_SINGLE", "_FULUMA_CLIP_BOX_PAIR", "_FULUMA_CLIP_BOX_UNION", "_FULUMA_CLIP_BOX_EXCLUDE", "_FULUMA_CLIP_BOXES" })
-				foreach (var unityFalloff in new[] { false, true })
-				foreach (var pointLamp in new[] { false, true })
-				{
-					var keywords = new List<string>();
-					if (clip != null) keywords.Add(clip);
-					if (unityFalloff) keywords.Add("_FULUMA_FALLOFF_UNITY");
-					if (pointLamp) keywords.Add("_FULUMA_POINT_LAMP");
-					keywordSets.Add(keywords.ToArray());
-				}
+				// Every clip class (the light model is material values).
+				foreach (var clip in new[] { "_FULUMA_CLIP_BOX_SINGLE", "_FULUMA_CLIP_BOX_PAIR", "_FULUMA_CLIP_BOX_UNION", "_FULUMA_CLIP_BOX_EXCLUDE", "_FULUMA_CLIP_BOXES" })
+					keywordSets.Add(new[] { clip });
 
 				foreach (var keywords in keywordSets)
 				{
@@ -130,17 +119,14 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 		/// <summary>
 		/// One light of range 1 on the camera axis, seen from <paramref name="distance"/>, rendered with <paramref name="keywords"/>
+		/// and the light model's material values
 		/// and compared with the brute force: the worst relative error where the glow is at least 1% of the brightest pixel's
 		/// (fainter pixels within 1% of that brightest value), and the mean one.
 		/// </summary>
 		private static (double worst, double mean) CompareWithBruteForce(float distance, List<string> keywords, float anisotropy,
 			bool unityFalloff, bool pointLamp, Texture2D table, float tolerance)
 		{
-			keywords = new List<string>(keywords);
-			if (unityFalloff) keywords.Add("_FULUMA_FALLOFF_UNITY");
-			if (pointLamp) keywords.Add("_FULUMA_POINT_LAMP");
-
-			var pixels = Render(distance, keywords.ToArray(), table);
+			var pixels = Render(distance, keywords.ToArray(), PointLightChordTable.ShaderModel(unityFalloff, pointLamp), table);
 			var tan = math.tan(math.radians(FieldOfView * 0.5f));
 
 			// The pixel center's ray (the image is radially symmetric, so a flipped target reads the same), every pixel in one
@@ -200,7 +186,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		/// Draws one light (origin, range 1, white, intensity 1) with the inside pass (back faces, no depth test: correct from
 		/// anywhere) into a float target, seen from (0, 0, -distance) along +z, through <paramref name="table"/> (one slice).
 		/// </summary>
-		private static Color[] Render(float distance, string[] keywords, Texture2D table)
+		private static Color[] Render(float distance, string[] keywords, Vector4 model, Texture2D table)
 		{
 			var shader = Shader.Find(ShaderName);
 			Assert.IsNotNull(shader);
@@ -208,6 +194,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var lods = PointLightProxyMeshBuilder.CreateLods((PointLightProxyArrayDescriptor)null);
 			var material = new Material(shader) { shaderKeywords = keywords };
 			material.SetFloat("_Intensity", 1f);
+			material.SetVector("_FulumaPointLightModel", model);
 			// The shader samples a table array: one slice holding the given table.
 			var tableArray = PointLightChordTable.CreateTextureArray(table.height, 1);
 			tableArray.SetPixelData(table.GetPixelData<Unity.Mathematics.half2>(0), 0, 0);

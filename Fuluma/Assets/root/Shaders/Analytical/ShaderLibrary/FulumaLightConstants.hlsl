@@ -7,7 +7,8 @@
 // Source size as a fraction of the range: keeps 1 / d^2 finite at the lamp.
 #define FULUMA_SOURCE_RADIUS 0.02
 
-// _FULUMA_POINT_LAMP: the closest a ray's line is taken to pass by the lamp, as a fraction of the range.
+// The closest a ray's line is taken to pass by the lamp, as a fraction of the range (a point lamp, LampGlare.Point, has no
+// source size, so only this keeps 1 / h finite).
 #define FULUMA_POINT_LAMP_MIN_H 1.0e-4
 
 // The point light chord table's columns: uniform in asinh(u / k) / asinh(u_b / k) per row, u = s / H along the ray,

@@ -119,7 +119,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 		private const string PhaseHenyeyGreensteinKeywordName = "_FULUMA_PHASE_HG";
 		private const string FalloffUnityKeywordName = "_FULUMA_FALLOFF_UNITY";
-		private const string PointLampKeywordName = "_FULUMA_POINT_LAMP";
 		private const string OneSampleKeywordName = "_FULUMA_ONE_SAMPLE";
 		private const string InnerTableKeywordName = "_FULUMA_SPOT_INNER_TABLE";
 		private const string ProfileKeywordName = "_FULUMA_SPOT_PROFILE";
@@ -145,7 +144,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// <summary>
 		/// <c>_FulumaNearFadeScale</c> with the near-plane fade off: any eye depth past the near plane gives full glow.
 		/// </summary>
-		private const float NoNearFadeScale = 1e30f;
+		private const float NoNearFadeScale = 1e9f;
 
 		private static readonly int ClipBoxesId = Shader.PropertyToID("_FulumaClipBoxes");
 		private static readonly int ClipBoxReferencesId = Shader.PropertyToID("_FulumaSpotClipBoxReferences");
@@ -500,7 +499,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private LocalKeyword _wideConesKeyword;
 		private LocalKeyword _phaseHenyeyGreensteinKeyword;
 		private LocalKeyword _falloffUnityKeyword;
-		private LocalKeyword _pointLampKeyword;
 		private LocalKeyword _oneSampleKeyword;
 		private LocalKeyword _innerTableKeyword;
 		private LocalKeyword _profileKeyword;
@@ -1004,9 +1002,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// The light model's optional parts, each a shader variant: the phase function (with its anisotropy, a material
-		/// constant), the distance falloff and the lamp glare. The defaults (isotropic, range-scaled, no glare) are the
-		/// variant without any of them.
+		/// The light model's optional parts: the phase function (a shader variant, with its anisotropy, a material constant),
+		/// the distance falloff (a variant) and the lamp glare (a material constant). The defaults (isotropic, range-scaled)
+		/// are the variant without the keywords.
 		/// </summary>
 		public void SetScattering(ScatteringPhase phase, float anisotropy, DistanceFalloff falloff, LampGlare glare)
 		{
@@ -1598,7 +1596,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_wideConesKeyword = new LocalKeyword(shader, WideConesKeywordName);
 			_phaseHenyeyGreensteinKeyword = new LocalKeyword(shader, PhaseHenyeyGreensteinKeywordName);
 			_falloffUnityKeyword = new LocalKeyword(shader, FalloffUnityKeywordName);
-			_pointLampKeyword = new LocalKeyword(shader, PointLampKeywordName);
 			_oneSampleKeyword = new LocalKeyword(shader, OneSampleKeywordName);
 			_innerTableKeyword = new LocalKeyword(shader, InnerTableKeywordName);
 			_profileKeyword = new LocalKeyword(shader, ProfileKeywordName);
@@ -2011,7 +2008,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			foreach (var profile in _lookupProfiles)
 			{
 				hash = hash * 31 + UnityObjectId.Of(profile).GetHashCode();
-				hash = hash * 31 + (profile != null ? profile.Version : -1);
+				hash = hash * 31 + (profile != null ? profile.TableVersion : -1);
+				hash = hash * 31 + (profile != null ? profile.ColorVersion : -1);
 				hash = hash * 31 + (profile is SpotLightProfile spot ? spot.AngularVersion : -1);
 			}
 
@@ -2186,10 +2184,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			if (material == null)
 				return;
 
+			// w: the lamp's padding (FulumaMakeSpotSampleConstants), source radius^2 or 0 for a point lamp.
+			phaseConstants.w = glare == LampGlare.Point ? 0f : (float)(PointLightChordTable.SourceRadius * PointLightChordTable.SourceRadius);
 			material.SetKeyword(_phaseHenyeyGreensteinKeyword, phase == ScatteringPhase.HenyeyGreenstein);
 			material.SetVector(PhaseId, phaseConstants);
 			material.SetKeyword(_falloffUnityKeyword, falloff == DistanceFalloff.Unity);
-			material.SetKeyword(_pointLampKeyword, glare == LampGlare.Point);
 		}
 
 		/// <summary>

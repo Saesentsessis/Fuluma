@@ -246,7 +246,7 @@ float3 FulumaSpotGlowColor(FulumaSpotLight light, FULUMA_SPOT_VALUE scattering)
 // The near-plane fade (inside pass): the proxy fragment's eye depth (the view vector along the camera's forward axis,
 // perspective and orthographic alike) gives 0 where the near plane cuts the proxy, 1 from the fade distance on, so the cut
 // leaves no hard edge; the outside pass never fades (culling keeps its lights clear of the fade zone). No keyword: with the
-// fade off the scale is 1e30, which gives 1 past the near plane (the max keeps a fragment exactly on it from fading).
+// fade off the scale is 1e9, which gives 1 past the near plane (the max keeps a fragment exactly on it from fading).
 float FulumaNearFade(Varyings input)
 {
 #if defined(FULUMA_INSIDE_PASS)

@@ -50,7 +50,6 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			pattern = schema.WithValue(pattern, FulumaShaderKeywords.ScatteringPhase,
 				feature.ScatteringPhase == ScatteringPhase.HenyeyGreenstein ? 1 : 0);
 			pattern = schema.WithValue(pattern, FulumaShaderKeywords.DistanceFalloff, feature.DistanceFalloff == DistanceFalloff.Unity ? 1 : 0);
-			pattern = schema.WithValue(pattern, FulumaShaderKeywords.LampGlare, feature.LampGlare == LampGlare.Point ? 1 : 0);
 			pattern = schema.WithValues(pattern, FulumaShaderKeywords.GpuBufferType,
 				KeywordValues(ReachableVariants(feature, context)));
 			pattern = schema.WithValues(pattern, FulumaShaderKeywords.SpotLightQuality, Qualities(feature));
@@ -77,8 +76,6 @@ namespace Saesentsessis.Fuluma.Editor.Build
 				pattern = schema.WithValue(pattern, FulumaShaderKeywords.ClipClass, 0);
 
 			// The chord table holds the phase and the window; the falloff and lamp keywords pick the scale and the padding.
-			pattern = schema.WithValue(pattern, FulumaShaderKeywords.DistanceFalloff, feature.DistanceFalloff == DistanceFalloff.Unity ? 1 : 0);
-			pattern = schema.WithValue(pattern, FulumaShaderKeywords.LampGlare, feature.LampGlare == LampGlare.Point ? 1 : 0);
 			pattern = schema.WithValues(pattern, FulumaShaderKeywords.GpuBufferType,
 				KeywordValues(ReachableVariants(feature, context)));
 

@@ -101,6 +101,13 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		}
 
 		/// <summary>
+		/// The point light shader's <c>_FulumaPointLightModel</c>: x = the lamp's padding (<see cref="SourceRadius"/>^2, 0
+		/// for a point lamp), y, z = the light's scale <c>range * y + z</c> (range-scaled: 1 / (4 pi), 0; Unity: 0, 1).
+		/// </summary>
+		public static Vector4 ShaderModel(bool unityFalloff, bool pointLamp)
+			=> new(pointLamp ? 0f : (float)(SourceRadius * SourceRadius), unityFalloff ? 0f : 0.25f / math.PI, unityFalloff ? 1f : 0f, 0f);
+
+		/// <summary>
 		/// The distance from the lamp (in range units) of a row.
 		/// </summary>
 		public static double RowToDistance(int row, int rows)

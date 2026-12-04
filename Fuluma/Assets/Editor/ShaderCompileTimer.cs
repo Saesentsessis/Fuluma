@@ -29,12 +29,12 @@ namespace Saesentsessis.Fuluma.Editor.Tools
 		private static readonly string[] Common =
 		{
 			"_FULUMA_CONSTANT_BUFFERS", "_FULUMA_CONSTANT_BUFFERS_LARGE", "_FULUMA_DEPTH_INPUT_ATTACHMENT", "_DEPTH_LOW_RES",
-			"_DEPTH_NONE", "_FULUMA_FALLOFF_UNITY", "_FULUMA_POINT_LAMP"
+			"_DEPTH_NONE"
 		};
 
 		private static readonly string[] PointOnly = { "_FULUMA_2COLOR_GRADIENT_PROFILE", "_FULUMA_ACCURATE_CHORD_COLUMNS" };
 
-		private static readonly string[] SpotOnly = { "_FULUMA_PHASE_HG", "_FULUMA_ONE_SAMPLE", "_FULUMA_SPOT_INNER_TABLE", "_FULUMA_WIDE_CONES" };
+		private static readonly string[] SpotOnly = { "_FULUMA_PHASE_HG", "_FULUMA_FALLOFF_UNITY", "_FULUMA_ONE_SAMPLE", "_FULUMA_SPOT_INNER_TABLE", "_FULUMA_WIDE_CONES" };
 
 		public static void TimeFromCommandLine()
 		{
@@ -116,7 +116,7 @@ namespace Saesentsessis.Fuluma.Editor.Tools
 						if (clip != null) keywords.Add(clip);
 						if (extras)
 						{
-							keywords.AddRange(new[] { "_FULUMA_PHASE_HG", "_FULUMA_FALLOFF_UNITY", "_FULUMA_POINT_LAMP", "_FULUMA_WIDE_CONES",
+							keywords.AddRange(new[] { "_FULUMA_PHASE_HG", "_FULUMA_FALLOFF_UNITY", "_FULUMA_WIDE_CONES",
 								"_FULUMA_SPOT_INNER_TABLE", "_FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA" });
 						}
 

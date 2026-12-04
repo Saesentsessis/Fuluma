@@ -44,7 +44,7 @@ public static class FulumaProfilingBuild
 	/// </summary>
 	private static readonly (string group, int keep)[] MatrixVariants =
 	{
-		("clipClass", 0), ("wideConePrecision", 0), ("scatteringPhase", 0), ("distanceFalloff", 0), ("lampGlare", 0),
+		("clipClass", 0), ("wideConePrecision", 0), ("scatteringPhase", 0), ("distanceFalloff", 0),
 		("gpuBufferType", 0)
 	};
 
@@ -65,7 +65,7 @@ public static class FulumaProfilingBuild
 	// Spot lights keep both phases and both inner-cone settings (the lookup table prototype is measured on them).
 	private static readonly (string group, int keep)[] PointLutSpotVariants =
 	{
-		("clipClass", 0), ("wideConePrecision", 0), ("distanceFalloff", 0), ("lampGlare", 0), ("gpuBufferType", 0),
+		("clipClass", 0), ("wideConePrecision", 0), ("distanceFalloff", 0), ("gpuBufferType", 0),
 		("spotLightQuality", 0)
 	};
 
@@ -80,16 +80,15 @@ public static class FulumaProfilingBuild
 	// without the inner table; point lights monochrome with sqrt columns (they have no phase keyword).
 	private static readonly (string group, int[] keep)[] RegistrySpotVariants =
 	{
-		("depthSource", new[] { 0, 1 }), ("nearPlaneFade", new[] { 1 }), ("clipClass", new[] { 0 }),
+		("depthSource", new[] { 0, 1 }), ("clipClass", new[] { 0 }),
 		("wideConePrecision", new[] { 0 }), ("scatteringPhase", new[] { 0, 1 }), ("distanceFalloff", new[] { 0 }),
-		("lampGlare", new[] { 0 }), ("gpuBufferType", new[] { 0 }), ("spotLightQuality", new[] { 0 }),
+		("gpuBufferType", new[] { 0 }), ("spotLightQuality", new[] { 0 }),
 		("spotLightLookupTable", new[] { 0, 1 })
 	};
 
 	private static readonly (string group, int[] keep)[] RegistryPointVariants =
 	{
-		("depthSource", new[] { 0, 1 }), ("nearPlaneFade", new[] { 1 }), ("clipClass", new[] { 0 }),
-		("distanceFalloff", new[] { 0 }), ("lampGlare", new[] { 0 }), ("gpuBufferType", new[] { 0 }),
+		("depthSource", new[] { 0, 1 }), ("clipClass", new[] { 0 }), ("gpuBufferType", new[] { 0 }),
 		("pointLightProfileColor", new[] { 0 }), ("lookupTableAccuracy", new[] { 0 })
 	};
 
@@ -112,9 +111,9 @@ public static class FulumaProfilingBuild
 	// Accurate and Fast, unprofiled and profiled, both phases; the rest as the registry build.
 	private static readonly (string group, int[] keep)[] SpotProfileSpotVariants =
 	{
-		("depthSource", new[] { 0, 1 }), ("nearPlaneFade", new[] { 1 }), ("clipClass", new[] { 0 }),
+		("depthSource", new[] { 0, 1 }), ("clipClass", new[] { 0 }),
 		("wideConePrecision", new[] { 0 }), ("scatteringPhase", new[] { 0, 1 }), ("distanceFalloff", new[] { 0 }),
-		("lampGlare", new[] { 0 }), ("gpuBufferType", new[] { 0 }), ("spotLightQuality", new[] { 0, 1 }),
+		("gpuBufferType", new[] { 0 }), ("spotLightQuality", new[] { 0, 1 }),
 		("spotLightLookupTable", new[] { 1 }), ("spotLightProfile", new[] { 0, 1, 2 })
 	};
 
@@ -123,16 +122,15 @@ public static class FulumaProfilingBuild
 	// registry build.
 	private static readonly (string group, int[] keep)[] FastTableSpotVariants =
 	{
-		("depthSource", new[] { 0, 1 }), ("nearPlaneFade", new[] { 1 }), ("clipClass", new[] { 0 }),
+		("depthSource", new[] { 0, 1 }), ("clipClass", new[] { 0 }),
 		("wideConePrecision", new[] { 0 }), ("scatteringPhase", new[] { 0, 1 }), ("distanceFalloff", new[] { 0 }),
-		("lampGlare", new[] { 0 }), ("gpuBufferType", new[] { 0 }), ("spotLightQuality", new[] { 0, 1 }),
+		("gpuBufferType", new[] { 0 }), ("spotLightQuality", new[] { 0, 1 }),
 		("spotLightLookupTable", new[] { 0, 1 })
 	};
 
 	private static readonly (string group, int[] keep)[] FastTablePointVariants =
 	{
-		("depthSource", new[] { 0 }), ("nearPlaneFade", new[] { 1 }), ("clipClass", new[] { 0 }),
-		("distanceFalloff", new[] { 0 }), ("lampGlare", new[] { 0 }), ("gpuBufferType", new[] { 0 }),
+		("depthSource", new[] { 0 }), ("clipClass", new[] { 0 }), ("gpuBufferType", new[] { 0 }),
 		("pointLightProfileColor", new[] { 0 }), ("lookupTableAccuracy", new[] { 0 })
 	};
 
@@ -144,7 +142,7 @@ public static class FulumaProfilingBuild
 
 	private static readonly (string group, int keep)[] PointLutPointVariants =
 	{
-		("clipClass", 0), ("distanceFalloff", 0), ("lampGlare", 0), ("gpuBufferType", 0)
+		("clipClass", 0), ("gpuBufferType", 0)
 	};
 
 	/// <summary>
@@ -331,9 +329,9 @@ public static class FulumaProfilingBuild
 	/// </summary>
 	private static readonly (string group, int[] keep)[] ClipLoopSpotVariants =
 	{
-		("depthSource", new[] { 0, 1 }), ("nearPlaneFade", new[] { 1 }), ("clipClass", new[] { 1, 2, 5 }),
+		("depthSource", new[] { 0, 1 }), ("clipClass", new[] { 1, 2, 5 }),
 		("wideConePrecision", new[] { 0 }), ("scatteringPhase", new[] { 0 }), ("distanceFalloff", new[] { 0 }),
-		("lampGlare", new[] { 0 }), ("gpuBufferType", new[] { 0, 2 }), ("spotLightQuality", new[] { 0 }),
+		("gpuBufferType", new[] { 0, 2 }), ("spotLightQuality", new[] { 0 }),
 		("spotLightLookupTable", new[] { 1 })
 	};
 
@@ -383,19 +381,19 @@ public static class FulumaProfilingBuild
 	private static bool _eighthVariants;
 
 	/// <summary>
-	/// Spot shader groups <see cref="BuildAndroidVulkanEighthPlayer"/> pins (17280 / 8 = 2160 variants).
+	/// Spot shader groups <see cref="BuildAndroidVulkanEighthPlayer"/> pins (17280 / 4 = 4320 variants since near fade and lamp glare became material values; 2160 when measured).
 	/// </summary>
 	private static readonly (string group, int keep)[] EighthSpotVariants =
 	{
-		("distanceFalloff", 0), ("lampGlare", 0), ("wideConePrecision", 0)
+		("distanceFalloff", 0), ("wideConePrecision", 0)
 	};
 
 	/// <summary>
-	/// Point shader groups <see cref="BuildAndroidVulkanEighthPlayer"/> pins (4320 / 8 = 540 variants).
+	/// Point shader groups <see cref="BuildAndroidVulkanEighthPlayer"/> pins (720 / 2 = 360 variants since near fade, falloff and lamp glare became material values; 540 when measured).
 	/// </summary>
 	private static readonly (string group, int keep)[] EighthPointVariants =
 	{
-		("distanceFalloff", 0), ("lampGlare", 0), ("pointLightProfileColor", 0)
+		("pointLightProfileColor", 0)
 	};
 
 	/// <summary>

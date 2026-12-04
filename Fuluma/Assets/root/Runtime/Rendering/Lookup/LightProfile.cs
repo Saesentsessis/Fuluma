@@ -10,7 +10,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 	/// </summary>
 	/// <remarks>
 	/// Spot lights also take a <see cref="SpotLightProfile"/>, which adds the penumbra's shape. Changing a profile rebakes
-	/// its slice on the next frame.
+	/// its slices on the next frame, except for its colors (and color mode), which only rewrite the profile's colors.
 	/// </remarks>
 	[CreateAssetMenu(fileName = "New Light Profile", menuName = "Saesentsessis/Fuluma/Light Profile")]
 	public class LightProfile : ScriptableObject
@@ -19,6 +19,25 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		/// Samples of <see cref="RadialProfile"/> baked per profile, over the distance from the lamp 0 to the range.
 		/// </summary>
 		internal const int CurveSamples = 256;
+
+		/// <summary>
+		/// A curve's keys hashed (an Inspector edit changes the curve in place).
+		/// </summary>
+		internal static int CurveHash(AnimationCurve curve)
+		{
+			if (curve == null)
+				return 0;
+
+			var hash = 17 + (int)curve.preWrapMode * 3 + (int)curve.postWrapMode * 7;
+			for (var i = 0; i < curve.length; i++)
+			{
+				var key = curve[i];
+				hash = System.HashCode.Combine(hash, key.time, key.value, key.inTangent, key.outTangent, key.inWeight, key.outWeight,
+					(int)key.weightedMode);
+			}
+
+			return hash;
+		}
 
 		[Tooltip("What the lookup tables are baked from: the light model, the model with an authored radial profile, or a texture you provide.")]
 		[SerializeField] private LightProfileSource source = LightProfileSource.Model;
@@ -47,10 +66,29 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		[Tooltip("Raw Table source with Two-Color Gradient: the blend-weighted chord table (the Raw Table's integral with the Blend weight inside it; same format). Without it the profile draws uncolored.")]
 		[SerializeField] private Texture2D rawGradientTable;
 
+		// What OnValidate last saw, hashed per version (an Inspector edit doesn't say which field changed).
+		[System.NonSerialized] private int _seenTableHash;
+		[System.NonSerialized] private int _seenGradientHash;
+		[System.NonSerialized] private int _seenColorHash;
+		[System.NonSerialized] private bool _seen;
+
 		/// <summary>
-		/// Bumped on every change, so passes rebake the profile's slice (Inspector edits and the setters).
+		/// Bumped when what the chord table is baked from changes (source, anisotropy, radial profile, raw table;
+		/// <see cref="MarkChanged"/>): the profile's chord and gradient slices rebake.
 		/// </summary>
-		internal int Version { get; private set; }
+		internal int TableVersion { get; private set; }
+
+		/// <summary>
+		/// Bumped when what only the gradient table adds changes (Blend curve, raw gradient table; <see cref="MarkChanged"/>):
+		/// the profile's gradient slice rebakes, its chord slice stays.
+		/// </summary>
+		internal int GradientVersion { get; private set; }
+
+		/// <summary>
+		/// Bumped when the colors or the color mode change: no slice rebakes, the passes rewrite the profile's color texels
+		/// (and pick the colored draws by the mode).
+		/// </summary>
+		internal int ColorVersion { get; private set; }
 
 		/// <summary>
 		/// What the lookup tables are baked from.
@@ -61,7 +99,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			set
 			{
 				source = value;
-				Version++;
+				TableVersion++;
 			}
 		}
 
@@ -74,7 +112,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			set
 			{
 				anisotropy = PointLightChordTable.ClampAnisotropy(value);
-				Version++;
+				TableVersion++;
 			}
 		}
 
@@ -88,7 +126,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			set
 			{
 				radialProfile = value;
-				Version++;
+				TableVersion++;
 			}
 		}
 
@@ -101,13 +139,10 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			set
 			{
 				rawTable = value;
-				Version++;
+				TableVersion++;
 			}
 		}
 
-		/// <summary>
-		/// Has every pass rebake this profile, after changing its curve in place or its raw table's pixels.
-		/// </summary>
 		/// <summary>
 		/// How the glow is colored on top of the light's color.
 		/// </summary>
@@ -117,7 +152,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			set
 			{
 				colorMode = value;
-				Version++;
+				ColorVersion++;
 			}
 		}
 
@@ -130,7 +165,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			set
 			{
 				coreColor = value;
-				Version++;
+				ColorVersion++;
 			}
 		}
 
@@ -143,7 +178,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			set
 			{
 				edgeColor = value;
-				Version++;
+				ColorVersion++;
 			}
 		}
 
@@ -157,7 +192,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			set
 			{
 				colorBlend = value;
-				Version++;
+				GradientVersion++;
 			}
 		}
 
@@ -171,7 +206,7 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 			set
 			{
 				rawGradientTable = value;
-				Version++;
+				GradientVersion++;
 			}
 		}
 
@@ -182,7 +217,15 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		internal bool HasTwoColorGradient
 			=> colorMode == LightProfileColorMode.TwoColorGradient && (source != LightProfileSource.RawTable || rawGradientTable != null);
 
-		public void MarkChanged() => Version++;
+		/// <summary>
+		/// Has every pass rebake this profile, after changing its curves in place or its raw tables' pixels (colors need
+		/// nothing: the passes read them every frame).
+		/// </summary>
+		public void MarkChanged()
+		{
+			TableVersion++;
+			GradientVersion++;
+		}
 
 		/// <summary>
 		/// <see cref="RadialProfile"/> sampled at <see cref="CurveSamples"/> even steps from 0 to 1 into
@@ -225,12 +268,27 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		}
 
 		/// <summary>
-		/// Clamps an Inspector edit and changes <see cref="Version"/> (the lookup slices rebake). Subclasses call it first.
+		/// Clamps an Inspector edit and bumps the versions whose fields changed, so a color edit rebakes nothing (the lookup
+		/// slices rebake only for their own inputs). Subclasses call it first.
 		/// </summary>
 		protected virtual void OnValidate()
 		{
 			anisotropy = PointLightChordTable.ClampAnisotropy(anisotropy);
-			Version++;
+
+			var table = System.HashCode.Combine((int)source, anisotropy, CurveHash(radialProfile), rawTable != null ? rawTable.GetHashCode() : 0);
+			var gradient = System.HashCode.Combine(CurveHash(colorBlend), rawGradientTable != null ? rawGradientTable.GetHashCode() : 0);
+			var color = System.HashCode.Combine((int)colorMode, coreColor, edgeColor);
+			if (_seen == false || table != _seenTableHash)
+				TableVersion++;
+			if (_seen == false || gradient != _seenGradientHash)
+				GradientVersion++;
+			if (_seen == false || color != _seenColorHash)
+				ColorVersion++;
+
+			_seen = true;
+			_seenTableHash = table;
+			_seenGradientHash = gradient;
+			_seenColorHash = color;
 		}
 	}
 }

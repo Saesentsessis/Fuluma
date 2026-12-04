@@ -31,13 +31,15 @@ struct FulumaPackedPointLightData
 // Storage of the drawn lights, per GPU buffer type.
 #include "FulumaPointLightStorage.hlsl"
 
-// The scalars share the first 16 B register, then the float4: 32 B (a scalar after it would take a register of its own).
+// The scalars share the first 16 B register, then the float4s: 48 B (a scalar after them would take a register of its own).
 CBUFFER_START(UnityPerMaterial)
     float _Intensity;
-    float _FulumaNearFadeScale;     // inside pass: 1 / the eye-depth distance past the near plane over which the glow fades in (1e30: no fade)
+    float _FulumaNearFadeScale;     // inside pass: 1 / the eye-depth distance past the near plane over which the glow fades in (1e9: no fade)
     float _FulumaClipPieceLimit;    // _FULUMA_CLIP_BOXES: most pieces of a ray integrated (3 to 5), the rest merge
     float _FulumaPointProfileCount; // entries of the profile-to-slice remap (profile indices a light may hold)
     float4 _FulumaPointChordScale;  // the chord table's addressing, see PointLightChordTable.ShaderScale
+    float4 _FulumaPointLightModel;  // x: the lamp's padding (source radius^2, 0 for a point lamp), y, z: the light's scale
+                                    // range * y + z (range-scaled 1 / (4 pi), 0; Unity 0, 1); PointLightChordTable.ShaderModel
 CBUFFER_END
 
 // Profile index to table slice (FulumaPointLightRenderPass.UpdateRemap): only profiles some light uses have a slice. One texel per

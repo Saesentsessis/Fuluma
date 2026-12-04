@@ -17,10 +17,12 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		[Tooltip("The penumbra's brightness from the inner cone (0) to the outer cone (1), clamped to 0-1: the inner cone is always full brightness, so the curve should start at 1. The default is (1 - x) squared, the shape spot lights draw without a profile.")]
 		[SerializeField] private AnimationCurve angularProfile = DefaultAngularProfile();
 
+		[System.NonSerialized] private int _seenAngularHash;
+		[System.NonSerialized] private bool _seenAngular;
+
 		/// <summary>
 		/// Changes whenever the angular profile does (its row of the angular texture is rewritten, <c>SpotLightProfileFit</c>);
-		/// edits to the light profile's own fields change <see cref="LightProfile.Version"/> instead. An Inspector edit
-		/// changes both.
+		/// edits to the light profile's own fields change its other versions instead.
 		/// </summary>
 		internal int AngularVersion { get; private set; }
 
@@ -47,6 +49,13 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		protected override void OnValidate()
 		{
 			base.OnValidate();
+
+			var angular = CurveHash(angularProfile);
+			if (_seenAngular && angular == _seenAngularHash)
+				return;
+
+			_seenAngular = true;
+			_seenAngularHash = angular;
 			AngularVersion++;
 		}
 	}

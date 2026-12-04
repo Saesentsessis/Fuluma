@@ -30,7 +30,7 @@ Stripping only affects player builds (and asset bundle builds, see Limits); the 
 |---|---|
 | Depth source | Scene Depth off: `_DEPTH_NONE`. On: the depth texture and `_DEPTH_LOW_RES` (both paths, so Light Buffer Scale can change at runtime; user's choice), plus both input attachment variants on 6000.6+ (device support and the camera target's MSAA are only known at runtime). |
 | Clip class | Clip Boxes on: all six; off: none |
-| Wide cones, phase, falloff, point lamp | the feature's settings |
+| Wide cones, phase, falloff (spot only) | the feature's settings |
 | GPU buffer type | Per compiler platform (since 2026-11-29): what `GpuBufferTypes.Reachable` gives for the feature's setting on each of the platform's graphics APIs (union; D3D11 and D3D12 share `D3D` before 6000.7), from the spec-only table `GpuBufferApiSupport` (design: ShaderWorks' `docs/dev/PerPlatformStripping.md`, section 4). No platform or no mapped API: everything the setting can pick anywhere. |
 | Light buffer `_FULUMA_CHECKERBOARD` | Depth Aware with scene depth: on; else off. Kept even at scale 1 (user's choice). |
 

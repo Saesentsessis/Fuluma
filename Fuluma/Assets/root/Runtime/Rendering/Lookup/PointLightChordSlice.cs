@@ -5,7 +5,8 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 	/// <summary>
 	/// What one slice of the point light chord table array is baked from: the light model (always: the anisotropy and,
 	/// for now, the render feature's falloff and lamp), and the <see cref="LightProfile"/> it stands for, if any, with the
-	/// profile's version when the slice was described (a changed profile rebakes its slice).
+	/// profile's versions of what the slice is baked from when it was described (a change there rebakes the slice; the
+	/// profile's colors are no part of it).
 	/// </summary>
 	internal readonly struct PointLightChordSlice : IEquatable<PointLightChordSlice>
 	{
@@ -16,7 +17,15 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		/// </summary>
 		public readonly LightProfile Profile;
 
+		/// <summary>
+		/// The profile's <see cref="LightProfile.TableVersion"/>.
+		/// </summary>
 		public readonly int ProfileVersion;
+
+		/// <summary>
+		/// A gradient slice's <see cref="LightProfile.GradientVersion"/> (0 for a chord slice).
+		/// </summary>
+		public readonly int GradientVersion;
 
 		/// <summary>
 		/// A slice of the gradient table array (<see cref="LightProfileColorMode.TwoColorGradient"/>): the integral with the
@@ -29,8 +38,9 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 		{
 			Model = model;
 			Profile = profile;
-			ProfileVersion = profile != null ? profile.Version : 0;
+			ProfileVersion = profile != null ? profile.TableVersion : 0;
 			Gradient = gradient && profile != null;
+			GradientVersion = Gradient ? profile.GradientVersion : 0;
 		}
 
 		/// <summary>
@@ -73,11 +83,11 @@ namespace Saesentsessis.Fuluma.Rendering.Lookup
 
 		public bool Equals(PointLightChordSlice other)
 			=> Model == other.Model && ReferenceEquals(Profile, other.Profile) && ProfileVersion == other.ProfileVersion &&
-			   Gradient == other.Gradient;
+			   Gradient == other.Gradient && GradientVersion == other.GradientVersion;
 
 		public override bool Equals(object obj) => obj is PointLightChordSlice other && Equals(other);
 
 		public override int GetHashCode()
-			=> HashCode.Combine(Model, Profile != null ? Profile.GetHashCode() : 0, ProfileVersion, Gradient);
+			=> HashCode.Combine(Model, Profile != null ? Profile.GetHashCode() : 0, ProfileVersion, Gradient, GradientVersion);
 	}
 }

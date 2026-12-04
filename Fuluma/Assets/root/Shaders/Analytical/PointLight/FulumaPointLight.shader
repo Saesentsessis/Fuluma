@@ -21,8 +21,8 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
     Properties
     {
         _Intensity("Intensity", Float) = 1.0
-        // 1 / the near-plane fade distance, or 1e30 with the fade off (FulumaPointNearFade).
-        _FulumaNearFadeScale("Near Fade Scale", Float) = 2.0
+        // 1 / the near-plane fade distance, or 1e9 with the fade off (FulumaPointNearFade).
+        _FulumaNearFadeScale("Near Fade Scale", Float) = 1000000000
         // Depth test of the outside pass: LessEqual, or Always when the feature doesn't use scene depth.
         [Enum(UnityEngine.Rendering.CompareFunction)] _FulumaOutsideZTest("Outside Pass Depth Test", Float) = 4
         _FulumaClipPieceLimit("Clip Box Piece Limit", Float) = 3
@@ -73,10 +73,8 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
             #pragma multi_compile_local_fragment _ _FULUMA_DEPTH_INPUT_ATTACHMENT _FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA _DEPTH_LOW_RES _DEPTH_NONE
 
             // Light model (feature settings "Scattering", shared with spot lights): the phase and the falloff's window are
-            // in the chord table; these two pick the light's scale (distance falloff) and the ray's padding (lamp glare),
-            // which the table's rows are baked with.
-            #pragma multi_compile_local_vertex _ _FULUMA_FALLOFF_UNITY
-            #pragma multi_compile_local_fragment _ _FULUMA_POINT_LAMP
+            // in the chord table; the light's scale (distance falloff) and the ray's padding (lamp glare), which the table's
+            // rows are baked with, are material values (_FulumaPointLightModel).
 
             // Lights limited by clip boxes, one variant per clip class (feature setting; only while the store uses boxes).
             #pragma multi_compile_local _ _FULUMA_CLIP_BOX_SINGLE _FULUMA_CLIP_BOX_PAIR _FULUMA_CLIP_BOX_UNION _FULUMA_CLIP_BOX_EXCLUDE _FULUMA_CLIP_BOXES
@@ -120,9 +118,6 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
             #pragma fragment FulumaPointLightFragment
 
             #pragma multi_compile_local_fragment _ _FULUMA_DEPTH_INPUT_ATTACHMENT _FULUMA_DEPTH_INPUT_ATTACHMENT_MSAA _DEPTH_LOW_RES _DEPTH_NONE
-
-            #pragma multi_compile_local_vertex _ _FULUMA_FALLOFF_UNITY
-            #pragma multi_compile_local_fragment _ _FULUMA_POINT_LAMP
 
             // Lights limited by clip boxes, one variant per clip class (feature setting; only while the store uses boxes).
             #pragma multi_compile_local _ _FULUMA_CLIP_BOX_SINGLE _FULUMA_CLIP_BOX_PAIR _FULUMA_CLIP_BOX_UNION _FULUMA_CLIP_BOX_EXCLUDE _FULUMA_CLIP_BOXES

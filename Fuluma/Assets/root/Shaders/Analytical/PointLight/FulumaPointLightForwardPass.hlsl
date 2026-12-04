@@ -17,7 +17,8 @@ struct Attributes
 // - the table's slice (the light's profile) joins the general variant's references row (z) or box 0's flat term (w) in
 //   the pair, union and exclude variants; without clip boxes it has a row of its own (4 rows, far below the limit):
 //   in place of 1 / range^2 in the radiance row it cost 2.9% GPU time on a Mali-G77 (the per-pixel rcp), more than the
-//   row saved (docs/dev/LookupTextures.md, "Cost isolation").
+//   row saved (docs/dev/LookupTextures.md, "Cost isolation"). That row also carries the lamp's padding times range^2
+//   (per pixel it cost 4% on the Mali-G77; with clip boxes it is computed per pixel, FulumaPointPaddingOf).
 #if defined(_FULUMA_CLIP_BOX_SINGLE)
 #define FULUMA_POINT_ROLE_IN_BOX0
 #endif
@@ -34,11 +35,12 @@ struct Varyings
 {
     float4 positionCS : SV_POSITION;
     float3 viewVectorWS : TEXCOORD0;                        // world position minus camera position
-    nointerpolation float4 lightToCameraRange : TEXCOORD1;  // xyz: camera position minus light position, w: range
+    nointerpolation float4 lightToCameraRange2 : TEXCOORD1; // xyz: camera position minus light position, w: range^2
     nointerpolation float4 radianceInverseRange2 : TEXCOORD2;   // xyz: radiance times the light's scale
                                                                 // (FulumaPointLightScale), w: 1 / range^2
 #if defined(FULUMA_POINT_SLICE_OWN_ROW)
-    nointerpolation float chordSlice : TEXCOORD3;           // the table's slice (the light's profile), without clip boxes
+    // Without clip boxes: x the table's slice (the light's profile), y the lamp's padding times range^2.
+    nointerpolation float2 chordSlicePadding : TEXCOORD3;
 #endif
 #if defined(_FULUMA_CLIP_BOXES)
     // The light's packed clip box references (xy), and the table's slice (z, FULUMA_POINT_SLICE_IN_REFERENCES).
@@ -102,7 +104,17 @@ float FulumaPointChordSliceOf(Varyings input)
 #elif defined(FULUMA_POINT_SLICE_IN_BOX0)
     return input.clipBox0FlatW.w;
 #else
-    return input.chordSlice;
+    return input.chordSlicePadding.x;
+#endif
+}
+
+// The lamp's padding times range^2 (FulumaPointLampPadding): from the vertex stage without clip boxes, else per pixel.
+float FulumaPointPaddingOf(Varyings input, float range2)
+{
+#if defined(FULUMA_POINT_SLICE_OWN_ROW)
+    return input.chordSlicePadding.y;
+#else
+    return FulumaPointLampPadding(range2);
 #endif
 }
 
@@ -123,7 +135,8 @@ Varyings FulumaPointLightVertex(Attributes input)
     Varyings output;
     output.positionCS = TransformWorldToHClip(positionWS);
     output.viewVectorWS = positionWS - cameraPosition;
-    output.lightToCameraRange = float4(cameraPosition - light.position, light.range);
+    float range2 = light.range * light.range;
+    output.lightToCameraRange2 = float4(cameraPosition - light.position, range2);
     // Only profiles some light uses have a slice: the remap gives it (FulumaPointLightRenderPass.UpdateRemap). A profile
     // without one yet (-1) puts every vertex outside the clip volume: the light draws nothing this frame.
     float sliceOrNone = FulumaPointSliceOfProfile(light.profile);
@@ -138,9 +151,9 @@ Varyings FulumaPointLightVertex(Attributes input)
     output.gradientRadianceSlice = float4(radiance * (edge - coreSlice.rgb), coreSlice.w);
     radiance *= coreSlice.rgb;
 #endif
-    output.radianceInverseRange2 = float4(radiance, rcp(light.range * light.range));
+    output.radianceInverseRange2 = float4(radiance, rcp(range2));
 #if defined(FULUMA_POINT_SLICE_OWN_ROW)
-    output.chordSlice = (float)slice;
+    output.chordSlicePadding = float2((float)slice, FulumaPointLampPadding(range2));
 #endif
 
     // The rows the clip box function fills in part get their other values first: it takes the whole (initialized) output.
@@ -166,18 +179,18 @@ void FulumaGetPointViewRay(Varyings input, float inverseViewLength, out float3 r
     UNITY_BRANCH
     if (IsPerspectiveProjection())
     {
-        rayToLight = input.lightToCameraRange.xyz;
+        rayToLight = input.lightToCameraRange2.xyz;
         rayDirection = input.viewVectorWS * inverseViewLength;
     }
     else
     {
         rayDirection = GetViewForwardDir();
-        rayToLight = input.lightToCameraRange.xyz + input.viewVectorWS - rayDirection * dot(input.viewVectorWS, rayDirection);
+        rayToLight = input.lightToCameraRange2.xyz + input.viewVectorWS - rayDirection * dot(input.viewVectorWS, rayDirection);
     }
 }
 
 // The near-plane fade (inside pass only), as for spot lights (FulumaNearFade): 0 where the near plane cuts the proxy, 1
-// from the fade distance on; no keyword, scale 1e30 with the fade off.
+// from the fade distance on; no keyword, scale 1e9 with the fade off.
 float FulumaPointNearFade(Varyings input)
 {
 #if defined(FULUMA_INSIDE_PASS)
@@ -218,12 +231,12 @@ half4 FulumaPointLightGlow(Varyings input)
     float3 rayToLight, rayDirection;
     FulumaGetPointViewRay(input, inverseViewLength, rayToLight, rayDirection);
 
-    float range = input.lightToCameraRange.w;
     FulumaPointRay ray = FulumaMakePointRay(rayToLight, rayDirection);
 
     // The chord through the sphere, from the ray's origin on (a camera inside the light starts there).
-    float range2 = range * range;
+    float range2 = input.lightToCameraRange2.w;
     float inverseRange2 = input.radianceInverseRange2.w;
+    s_FulumaPointPadding = FulumaPointPaddingOf(input, range2);
     if (ray.h2 >= range2)
         return half4(0.0, 0.0, 0.0, 0.0);
 

@@ -2608,8 +2608,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.AreEqual(4f, pass.LowResolutionMaterial.GetFloat("_FulumaNearFadeScale"));
 
 			scene.UseNearPlaneFade(false, 0.25f);
-			Assert.AreEqual(1e30f, pass.Material.GetFloat("_FulumaNearFadeScale"));
-			Assert.AreEqual(1e30f, pass.LowResolutionMaterial.GetFloat("_FulumaNearFadeScale"));
+			Assert.AreEqual(1e9f, pass.Material.GetFloat("_FulumaNearFadeScale"));
+			Assert.AreEqual(1e9f, pass.LowResolutionMaterial.GetFloat("_FulumaNearFadeScale"));
 		}
 
 		/// <summary>

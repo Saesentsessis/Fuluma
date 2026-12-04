@@ -610,6 +610,29 @@ and `PointLightChordTable.ShaderModel` are gone); the phase keyword stays off wi
 instructions per lookup variant (table 91 -> 89, one box 127 -> 125, general 238 -> 236); the lookup variants are x4
 again in the schema, and Automatic stripping keeps only the feature's falloff and lamp.
 
+**Keywords gone again (user, 2026-12-04, for the variant count):** `_FULUMA_NEAR_FADE` (both shaders), `_FULUMA_POINT_LAMP`
+(both) and the point shader's `_FULUMA_FALLOFF_UNITY` (vertex only) are material values: `_FulumaNearFadeScale` (1 /
+distance, 1e9 off), `_FulumaPhase.w` (spot lamp padding), `_FulumaPointLightModel` (point padding, scale). The spot
+shader keeps `_FULUMA_FALLOFF_UNITY` (fragment, every sample). Spot 51,840 -> 17,280 variants, point 4,320 -> 720.
+Phones (`Builds/Profiling/model_ab.sh`, 3 interleaved rounds, 1024 lights, thermal 0; "constants" = a build with the
+defaults hard-coded, i.e. the old keyword-off variants; GPU Mcycles):
+
+| | 11T constants -> material | 15C constants -> material |
+|---|---|---|
+| Spot iso | 10.71 -> 10.51 (-1.9%) | 36.65 -> 37.21 (+1.5%) |
+| Spot g 0.8 | 11.21 -> 11.22 (0%) | 40.48 -> 40.83 (+0.9%) |
+| Point g 0.8, padding per pixel | 16.30 -> 16.96 (+4.1%) | 52.68 -> 52.79 (+0.2%) |
+
+The point cost was the per-pixel padding (uniform x range^2, then the max), not the near fade (fade on and off measured
+the same). **Padding in the vertex stage** (without clip boxes: the slice row becomes `chordSlicePadding`, x slice, y
+padding x range^2; TEXCOORD1.w carries range^2 instead of the range; clip variants compute the padding per pixel):
+
+| Point g 0.8 | 11T fade on / off | 15C fade on / off |
+|---|---|---|
+| constants | 16.28 / 16.28 | 52.18 / 52.38 |
+| padding per pixel | 16.97 (+4.2%) / 16.95 | 52.90 (+1.4%) / 52.98 |
+| padding in vertex | 16.46 (+1.1%) / 16.47 | 51.79 (-0.7%) / 51.86 |
+
 #### Varyings packed (user's request, 2026-12-02)
 
 Flat values share rows only with flat values, interpolated with interpolated. The point shader's spare components:

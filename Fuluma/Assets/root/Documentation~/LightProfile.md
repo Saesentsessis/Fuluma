@@ -22,8 +22,9 @@ A profile takes one slice of the lookup table, rows × rows × 8 bytes (128 KB a
 light uses it: profiles in the list that no light picks cost nothing. When the last light using a profile is gone, its
 slice stays for the feature's **Lookup Table Release Delay** (15 s by default), so a light that comes back reuses it,
 then it is freed (`FulumaRenderFeature.ReleaseUnusedLookupSlices()` frees unused slices at once). How the table grows
-and shrinks is the feature's **Lookup Table Strategy**. Editing a profile rebakes its slice on the next frame; reordering
-the list moves no slice.
+and shrinks is the feature's **Lookup Table Strategy**. Editing a profile rebakes its slice on the next frame (the Blend
+curve or the raw gradient table: only its gradient slice); its colors and color mode rebake nothing, the lights take
+them on the next frame. Reordering the list moves no slice.
 
 ## Sources
 

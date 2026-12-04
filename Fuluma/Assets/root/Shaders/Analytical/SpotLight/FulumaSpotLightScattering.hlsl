@@ -26,8 +26,8 @@
 // _FULUMA_FALLOFF_UNITY: URP's own attenuation instead, in world units, without the range scale and without isotropic
 // scattering's 1 / (4 pi), so intensity means what a Unity Light's does:
 //   f(d) = (1 - (d^2/r^2)^2)^2 / (d^2 + e^2)
-// _FULUMA_POINT_LAMP: a point lamp, e = 0 (h is only kept above FULUMA_POINT_LAMP_MIN_H * r so 1 / h stays finite): the glow
-// of rays passing the lamp grows without bound.
+// Lamp glare Point (_FulumaPhase.w = 0): a point lamp, e = 0 (h is only kept above FULUMA_POINT_LAMP_MIN_H * r so 1 / h
+// stays finite): the glow of rays passing the lamp grows without bound.
 // Angular falloff: saturate((cos - cosOuter) * angleScale)^2. The inner cone comes from the packed data:
 // angleScale = 1 / (cosInner - cosOuter), so cosInner = cosOuter + 1 / angleScale.
 // Phase function: 1 / (4 pi) above is isotropic scattering. _FULUMA_PHASE_HG multiplies each sample by Henyey-Greenstein's
@@ -217,18 +217,15 @@ float FulumaSpotQuadratureSegment(FulumaSpotRay ray, FulumaSpotSegmentEnd start,
 // Per-light and per-ray constants, shared by every segment and sample. inverseH: 1 / sqrt(h^2 + e^2).
 FulumaSpotSampleConstants FulumaMakeSpotSampleConstants(FulumaSpotRay ray, FulumaSpotLight light, out float inverseH)
 {
-#if defined(_FULUMA_POINT_LAMP)
-    float minimumH = FULUMA_POINT_LAMP_MIN_H * light.range;
-    float paddedH2 = max(ray.h2, minimumH * minimumH);
-#else
-    float epsilon = FULUMA_SOURCE_RADIUS * light.range;
-    float paddedH2 = ray.h2 + epsilon * epsilon;
-#endif
+    // h^2 + (source radius * range)^2, or for a point lamp (padding 0) h^2 kept above (FULUMA_POINT_LAMP_MIN_H * range)^2,
+    // which the padded lamp never reaches.
+    float range2 = light.range * light.range;
+    float paddedH2 = max(ray.h2 + _FulumaPhase.w * range2, FULUMA_POINT_LAMP_MIN_H * FULUMA_POINT_LAMP_MIN_H * range2);
     inverseH = rsqrt(paddedH2);
 
     FulumaSpotSampleConstants constants;
     constants.h = paddedH2 * inverseH;
-    constants.inverseRange2 = rcp(light.range * light.range);
+    constants.inverseRange2 = rcp(range2);
     constants.angleScale = light.angleScale;
     constants.falloffBias = light.cosOuter * light.angleScale;
     constants.slice = light.slice;

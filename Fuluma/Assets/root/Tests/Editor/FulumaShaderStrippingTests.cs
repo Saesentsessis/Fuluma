@@ -90,15 +90,15 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		}
 
 		// Custom mode keeping everything counts every variant of every pass: both light shaders' passes have the same groups
-		// (the near-plane fade is a material value). Spot: 480 per pass, GPU buffer type, quality, inner-cone table and profile
-		// (3 types, 2 qualities, 2 table settings, unprofiled, profiled and two-color): 2 x 480 x 36. The checkerboard only in
-		// the downsample pass and the camera depth texture in the downsample and depth-aware composite passes (2 x 2 + 1 + 2,
-		// in each of the light buffer's two SubShaders: gathers and loads). The point light shader (every variant reads the
-		// chord table): 5 depth sources x 6 clip classes x 2 falloffs x 2 glares x 3 GPU buffer types x 2 profile colors x 2
-		// column layouts per pass: 2 x 1440.
+		// (the near-plane fade and the lamp glare are material values). Spot: 240 per pass, GPU buffer type, quality,
+		// inner-cone table and profile (3 types, 2 qualities, 2 table settings, unprofiled, profiled and two-color):
+		// 2 x 240 x 36. The checkerboard only in the downsample pass and the camera depth texture in the downsample and
+		// depth-aware composite passes (2 x 2 + 1 + 2, in each of the light buffer's two SubShaders: gathers and loads). The
+		// point light shader (every variant reads the chord table; falloff and lamp are material values): 5 depth sources x
+		// 6 clip classes x 3 GPU buffer types x 2 profile colors x 2 column layouts per pass: 2 x 360.
 		// Keeping one value per group keeps exactly one variant per pass.
-		[TestCase("spotLight", 34560, 2)]
-		[TestCase("pointLight", 2880, 2)]
+		[TestCase("spotLight", 17280, 2)]
+		[TestCase("pointLight", 720, 2)]
 		[TestCase("lightBuffer", 14, 6)]
 		public void Preview_CountsEveryPassWithItsOwnGroups(string schemaId, long variants, long oneValueEach)
 		{
@@ -179,10 +179,10 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 #endif
 				Assert.AreEqual(expectedDepth, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.DepthSource)));
 				Assert.AreEqual(FulumaShaderKeywords.ClipClass.AllValues, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.ClipClass)));
-				// The chord table holds the phase: the point shader has no phase or quality keyword.
+				// The chord table holds the phase, the falloff's scale and the lamp's padding are material values: the point
+				// shader has no light model or quality keyword.
 				CollectionAssert.DoesNotContain(schema.Groups, FulumaShaderKeywords.ScatteringPhase);
-				Assert.AreEqual(0b01UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.DistanceFalloff)));
-				Assert.AreEqual(0b01UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.LampGlare)));
+				CollectionAssert.DoesNotContain(schema.Groups, FulumaShaderKeywords.DistanceFalloff);
 
 				feature.UseSceneDepth = false;
 				feature.UseNearPlaneFade = false;
@@ -194,8 +194,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 				Assert.AreEqual(1UL << FulumaShaderKeywords.DepthNone, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.DepthSource)));
 				Assert.AreEqual(0b01UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.ClipClass)));
-				Assert.AreEqual(0b10UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.DistanceFalloff)));
-				Assert.AreEqual(0b10UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.LampGlare)));
 			}
 			finally
 			{
@@ -222,7 +220,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				Assert.AreEqual(0b01UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.WideConePrecision)));
 				Assert.AreEqual(0b01UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.ScatteringPhase)));
 				Assert.AreEqual(0b01UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.DistanceFalloff)));
-				Assert.AreEqual(0b01UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.LampGlare)));
 				Assert.AreEqual(0b01UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.SpotLightQuality)),
 					"The built-in LODs are all Accurate.");
 
@@ -244,7 +241,6 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				Assert.AreEqual(0b01UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.ClipClass)));
 				Assert.AreEqual(0b10UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.ScatteringPhase)));
 				Assert.AreEqual(0b10UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.DistanceFalloff)));
-				Assert.AreEqual(0b10UL, schema.GetValues(pattern, schema.IndexOf(FulumaShaderKeywords.LampGlare)));
 				Assert.AreEqual(0b01UL, lightBuffer.GetValues(FulumaShaderStrippingSource.LightBufferPattern(feature), 0),
 					"Without scene depth the buffer composites bilinearly.");
 				Assert.AreEqual(0b01UL, lightBuffer.GetValues(FulumaShaderStrippingSource.LightBufferPattern(feature), lightBufferDepth),
@@ -358,7 +354,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var expected = new List<string>
 			{
 				"_DEPTH_LOW_RES", "_DEPTH_NONE", "_FULUMA_WIDE_CONES", "_FULUMA_PHASE_HG", "_FULUMA_FALLOFF_UNITY",
-				"_FULUMA_POINT_LAMP", "_FULUMA_ONE_SAMPLE", "_FULUMA_CLIP_BOX_SINGLE", "_FULUMA_CLIP_BOX_PAIR", "_FULUMA_CLIP_BOX_UNION",
+				"_FULUMA_ONE_SAMPLE", "_FULUMA_CLIP_BOX_SINGLE", "_FULUMA_CLIP_BOX_PAIR", "_FULUMA_CLIP_BOX_UNION",
 				"_FULUMA_CLIP_BOX_EXCLUDE", "_FULUMA_CLIP_BOXES", "_FULUMA_CHECKERBOARD"
 			};
 			if (constantBuffers)

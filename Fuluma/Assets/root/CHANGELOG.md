@@ -77,9 +77,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   profile moved next to its intensity, so the clip box references fit in the light data row. A 16 KB window holds 512
   point lights (was 341), 64 KB 2048 (was 1365), and each visible light uploads a third less.
 - The spot and point shaders' per-material constants pack into 48 and 32 B (were 64 and 48).
-- **Near Plane Fade is a material value, no longer a shader keyword:** `_FULUMA_NEAR_FADE` is gone; off, the inside pass's
-  fade scale is huge, so the glow stays whole. The inside passes keep half the variants they had (spot shader 34,560 in
-  all, was 51,840; point 2,880, was 4,320), and the stripping group Near Plane Fade is gone.
+- **Near Plane Fade, Lamp Glare and the point lights' Distance Falloff are material values, no longer shader keywords:**
+  `_FULUMA_NEAR_FADE` and `_FULUMA_POINT_LAMP` are gone, and `_FULUMA_FALLOFF_UNITY` stays only in the spot shader (its
+  fragment stage reads it at every sample). Off, the inside pass's fade scale is huge, so the glow stays whole; the lamp's
+  padding and the point light's scale are constants on the materials. Spot shader 17,280 variants in all (was 51,840),
+  point 720 (was 4,320); the stripping groups Near Plane Fade and Lamp Glare are gone, Distance Falloff is spot-only.
+- **A light profile's colors and color mode no longer rebake its lookup slices:** the profile keeps a version per kind of
+  input (table: source, anisotropy, radial profile, raw table; gradient: Blend curve, raw gradient table; colors), and
+  an Inspector edit bumps only the versions whose fields changed. Recoloring a profile only rewrites its colors; a Blend
+  edit rebakes only its gradient slice; a spot light profile's angular curve only refits its rows.
 - `LightStore.SetClipBoxes(light, boxes)` returns false, and changes nothing, for a list that names the same box twice
   (with either role). A component's clip box slots still count a repeated box once (the first slot's role).
 - Shader keywords `_DEPTH_AS_INPUT_ATTACHMENT` and `_DEPTH_AS_INPUT_ATTACHMENT_MSAA` are renamed

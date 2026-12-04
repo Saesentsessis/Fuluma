@@ -73,12 +73,6 @@ namespace Saesentsessis.Fuluma.Editor.Build
 			KeywordValue.Of("_FULUMA_FALLOFF_UNITY", "Unity")
 		});
 
-		public static readonly KeywordGroup LampGlare = new("lampGlare", "Lamp Glare", new[]
-		{
-			KeywordValue.None("None"),
-			KeywordValue.Of("_FULUMA_POINT_LAMP", "Point")
-		});
-
 		/// <summary>
 		/// Whether a point light's profile draws with a two-color gradient (culling draws those lights apart).
 		/// </summary>
@@ -150,14 +144,14 @@ namespace Saesentsessis.Fuluma.Editor.Build
 
 		public static readonly ShaderKeywordSchema SpotLight = new("spotLight", SpotLightShaderName, "Spot Light Shader", new[]
 		{
-			DepthSource, ClipClass, WideConePrecision, ScatteringPhase, DistanceFalloff, LampGlare, GpuBufferType,
+			DepthSource, ClipClass, WideConePrecision, ScatteringPhase, DistanceFalloff, GpuBufferType,
 			SpotLightQuality, SpotLightLookupTable, SpotLightProfile
 		});
 
 		public static readonly ShaderKeywordSchema PointLight = new("pointLight", PointLightShaderName, "Point Light Shader", new[]
 		{
 			// No phase or quality: every point light draws through the chord table, which holds the phase.
-			DepthSource, ClipClass, DistanceFalloff, LampGlare, GpuBufferType, PointLightProfileColor,
+			DepthSource, ClipClass, GpuBufferType, PointLightProfileColor,
 			PointLightLookupAccuracy
 		});
 

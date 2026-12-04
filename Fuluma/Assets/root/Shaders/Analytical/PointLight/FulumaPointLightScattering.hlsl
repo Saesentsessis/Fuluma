@@ -9,7 +9,7 @@
 // lamp keeps H >= FULUMA_POINT_LAMP_MIN_H * range instead) and s = t - tClosest = H tan(phi) (the airlight angle),
 // ds / (d^2 + e^2) = dphi / H exactly, so
 //   glow = scale / H * integral of window(d)^2 * phase dphi,   d^2 = h^2 + s^2,
-// scale = range / (4 pi) (or 1 for URP's falloff, _FULUMA_FALLOFF_UNITY).
+// scale = range / (4 pi) (or 1 for URP's falloff; _FulumaPointLightModel.yz).
 //
 // The integral comes from a pre-integrated chord table Q(h, phi), the cumulative integral of window^2 * phase from -90
 // degrees, baked on the CPU or GPU (PointLightChordTableHolder.cs) into a table array, one slice per light profile (slice
@@ -22,6 +22,16 @@
 // The drawn light's slice of the table array, set once per fragment (FulumaPointLightGlow) before any table fetch: the
 // clipped paths build their constants deep inside, where the varyings aren't at hand.
 static float s_FulumaPointChordSlice;
+
+// The drawn light's lamp padding times range^2 (FulumaPointLampPadding), set with the slice.
+static float s_FulumaPointPadding;
+
+// What pads the ray's distance from the lamp, times range^2: the source radius^2 (_FulumaPointLightModel.x), 0 for a point
+// lamp (whose h^2 is kept above FULUMA_POINT_LAMP_MIN_H^2 instead, FulumaMakePointConstants).
+float FulumaPointLampPadding(float range2)
+{
+    return _FulumaPointLightModel.x * range2;
+}
 
 // Two-color gradient profiles: the drawn light's slice of the gradient table array (negative: none), set with the chord
 // slice. A piece then integrates two values (FULUMA_POINT_VALUE): the chord integral (x) and its Blend-weighted part (y).
@@ -54,11 +64,7 @@ FulumaPointRay FulumaMakePointRay(float3 rayToLight, float3 rayDirection)
 // folds it into the radiance. The chord table holds the window but not this scale.
 float FulumaPointLightScale(float range)
 {
-#if defined(_FULUMA_FALLOFF_UNITY)
-    return 1.0;
-#else
-    return range * (0.25 / PI);
-#endif
+    return range * _FulumaPointLightModel.y + _FulumaPointLightModel.z;
 }
 
 // What every piece of one ray shares: the padded distance H from the lamp and the table row. The pieces' integrals are
@@ -74,12 +80,9 @@ struct FulumaPointConstants
 // range2: range^2, inverseRange2: 1 / range^2 (per light, from the vertex stage).
 FulumaPointConstants FulumaMakePointConstants(FulumaPointRay ray, float range2, float inverseRange2)
 {
-    // The table's rows are baked with the same padding (the lamp keyword picks it).
-#if defined(_FULUMA_POINT_LAMP)
-    float paddedH2 = max(ray.h2, FULUMA_POINT_LAMP_MIN_H * FULUMA_POINT_LAMP_MIN_H * range2);
-#else
-    float paddedH2 = ray.h2 + FULUMA_SOURCE_RADIUS * FULUMA_SOURCE_RADIUS * range2;
-#endif
+    // The table's rows are baked with the same padding: h^2 + (source radius * range)^2, or for a point lamp (padding 0)
+    // h^2 kept above (FULUMA_POINT_LAMP_MIN_H * range)^2, which the padded lamp never reaches.
+    float paddedH2 = max(ray.h2 + s_FulumaPointPadding, FULUMA_POINT_LAMP_MIN_H * FULUMA_POINT_LAMP_MIN_H * range2);
 
     FulumaPointConstants constants;
     constants.inverseH = rsqrt(paddedH2);
