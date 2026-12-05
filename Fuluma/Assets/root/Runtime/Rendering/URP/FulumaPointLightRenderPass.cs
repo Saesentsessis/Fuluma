@@ -326,23 +326,23 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// <summary>
 		/// The chord table's GPU bake shaders (<see cref="LookupTableBaking"/>); null: that path doesn't exist.
 		/// </summary>
-		private readonly ComputeShader _lookupCompute;
-		private readonly Shader _lookupRasterShader;
+		private ComputeShader _lookupCompute;
+		private Shader _lookupRasterShader;
 
-		private readonly bool _depthAsInputAttachment;
+		private bool _depthAsInputAttachment;
 
 		/// <summary>
 		/// <see cref="FulumaSpotLightRenderPass.CompatibilityModeActive"/> when this pass was created.
 		/// </summary>
 		private readonly bool _compatibilityPath;
 
-		private readonly bool _useSceneDepth;
+		private bool _useSceneDepth;
 
 		/// <summary>
 		/// Whether the full-resolution draws read URP's <c>_CameraDepthTexture</c> (scene depth without a depth input
-		/// attachment; fixed per pass).
+		/// attachment; follows <see cref="SplitsLargeLights"/>).
 		/// </summary>
-		private readonly bool _needsCameraDepthTexture;
+		private bool _needsCameraDepthTexture;
 
 		/// <summary>
 		/// The downsampled light buffer this pass draws into; null at full resolution.
@@ -433,16 +433,36 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		private Mesh _proxyMesh;
 
-		// Per LOD, for culling: switch sizes and inflations; for statistics: triangles.
-		private float[] _lodScreenSizes;
-		private float[] _lodInflations;
-		private int[] _lodTriangles;
+		/// <summary>
+		/// What <see cref="_proxyMesh"/> was built from (see <see cref="TryHandOverProxyLods"/>).
+		/// </summary>
+		private ProxyLodsKey _proxyKey;
+
+		// Per LOD, one slot for each LOD the culler can sort into (PointLightProxyArrayDescriptor.MaxLodCount); the first
+		// _builtLodCount hold the proxy mesh's LODs. For culling: switch sizes and inflations; for statistics: triangles.
+		private readonly float[] _lodScreenSizes = new float[PointLightProxyArrayDescriptor.MaxLodCount];
+		private readonly float[] _lodInflations = new float[PointLightProxyArrayDescriptor.MaxLodCount];
+		private readonly int[] _lodTriangles = new int[PointLightProxyArrayDescriptor.MaxLodCount];
 
 		/// <summary>
-		/// Per LOD its authored <see cref="LightQuality"/>, and a bit per quality some LOD uses: only the closed form
-		/// (unprofiled lights with the table off) under Henyey-Greenstein scattering reads them.
+		/// Per LOD its authored <see cref="LightQuality"/>: only the closed form (unprofiled lights with the table off)
+		/// under Henyey-Greenstein scattering reads them.
 		/// </summary>
-		private LightQuality[] _lodQualities;
+		private readonly LightQuality[] _lodQualities = new LightQuality[PointLightProxyArrayDescriptor.MaxLodCount];
+
+		/// <summary>
+		/// LODs the proxy mesh holds: every LOD of the descriptor, whether or not <see cref="_useLods"/>.
+		/// </summary>
+		private int _builtLodCount;
+
+		/// <summary>
+		/// Whether culling picks a LOD per light (<see cref="SetLods"/>); off: LOD0 for every light.
+		/// </summary>
+		private bool _useLods;
+
+		/// <summary>
+		/// A bit per quality any drawn LOD uses (<see cref="LodCount"/>).
+		/// </summary>
 		private int _qualityMask;
 
 		/// <summary>
@@ -649,13 +669,15 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// store's GPU mirror.</param>
 		/// <param name="lookupCompute">The chord table's compute bake shader, or null.</param>
 		/// <param name="lookupRasterShader">The chord table's full-screen triangle bake shader, or null.</param>
+		/// <param name="proxySource">The pass this one replaces, or null: its proxy mesh is taken over when it was built
+		/// from the same descriptor, contents and LOD count (<see cref="TryHandOverProxyLods"/>).</param>
 		/// <exception cref="ArgumentNullException"><paramref name="store"/> is null.</exception>
 		public FulumaPointLightRenderPass(LightStore store, Shader shader, int initialCapacity = 256,
 			PointLightProxyArrayDescriptor proxyDescriptor = null, bool useLods = true, FulumaLightBufferPass lightBuffer = null,
 			bool useSceneDepth = true, int initialSpotCapacity = LightGpuMirror.MinimumCapacity,
 			int initialClipBoxCapacity = ClipBoxGpuSection.MinimumCapacity,
 			int dynamicBufferCount = LightGpuMirror.DefaultRingLength, GpuBufferType bufferType = GpuBufferType.Auto,
-			ComputeShader lookupCompute = null, Shader lookupRasterShader = null)
+			ComputeShader lookupCompute = null, Shader lookupRasterShader = null, FulumaPointLightRenderPass proxySource = null)
 		{
 			_lookupCompute = lookupCompute;
 			_lookupRasterShader = lookupRasterShader;
@@ -663,17 +685,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_lightBufferPass = lightBuffer;
 			_useSceneDepth = useSceneDepth;
 
-			// The light buffer reads its own low-resolution depth. Full-resolution draws (no buffer, or the small lights of
-			// LargeOnly) read the depth input attachment where supported, else URP's depth texture (always on the
-			// Compatibility path).
-			var fullResolution = _lightBufferPass == null || SplitsLargeLights;
-			_depthAsInputAttachment = _useSceneDepth && fullResolution && _compatibilityPath == false
-			                          && FulumaSpotLightRenderPass.DepthInputAttachmentSupported;
-			_needsCameraDepthTexture = _useSceneDepth && fullResolution && _depthAsInputAttachment == false;
-			ConfigureInput(_needsCameraDepthTexture ? ScriptableRenderPassInput.Depth : ScriptableRenderPassInput.None);
-#if UNITY_6000_0_OR_NEWER
-			requiresIntermediateTexture = _depthAsInputAttachment;
-#endif
+			ConfigureFullResolutionDepth();
 
 			if (store == null)
 				throw new ArgumentNullException(nameof(store));
@@ -697,7 +709,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					capabilities.ConstantBufferOffsetAlignment);
 			}
 
-			CreateMaterialAndProxy(shader, proxyDescriptor, useLods);
+			CreateMaterialAndProxy(shader, proxyDescriptor, useLods, proxySource);
 			SetBufferTypeKeyword(_material);
 			if (_lightBufferPass != null)
 				CreateLowResolutionMaterial();
@@ -778,7 +790,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// <summary>
 		/// Proxy LODs drawn (submeshes of <see cref="ProxyMesh"/>).
 		/// </summary>
-		internal int LodCount => _lodScreenSizes?.Length ?? 0;
+		internal int LodCount => _useLods ? _builtLodCount : math.min(1, _builtLodCount);
 
 		/// <summary>
 		/// Whether the last prepared camera drew with the clip box variants (for tests).
@@ -946,6 +958,106 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			ApplyNearPlaneFade(_material, enabled, distance);
 			ApplyNearPlaneFade(_lowResolutionMaterial, enabled, distance);
 			_holderVersion++;
+		}
+
+		/// <summary>
+		/// Follows the light buffer's new <see cref="FulumaLightBufferPass.Lights"/>: the full-resolution draws' depth
+		/// source and URP's depth inputs from the next frame, and forgets which cameras had lights for the buffer.
+		/// </summary>
+		public void OnLightBufferLightsChanged()
+		{
+			ConfigureFullResolutionDepth();
+			_lightBufferLightsLastFrame.Clear();
+		}
+
+		/// <summary>
+		/// Whether culling picks a proxy LOD per light by its screen size, from the next camera; off: every light draws with
+		/// LOD0 and culling takes its fast path. The proxy mesh holds every LOD either way, so nothing is built.
+		/// </summary>
+		public void SetLods(bool enabled)
+		{
+			if (enabled == _useLods)
+				return;
+
+			_useLods = enabled;
+			UpdateQualityMask();
+
+			// The reuse key doesn't hold the LOD count.
+			_culledKeyValid = false;
+		}
+
+		/// <summary>
+		/// Draws with <paramref name="shader"/> from the next camera: the holder materials take it (Unity keeps their
+		/// properties and keyword states by name, and the scene depth keywords are set again), and so do the copies, which
+		/// sync from them again (nothing is destroyed: this runs inside <c>OnValidate</c> too). The feature applies every
+		/// other setting again after it. Ignored for null or the shader
+		/// already in use, and on a pass created without a shader (which the feature rebuilds instead).
+		/// </summary>
+		public void SetShader(Shader shader)
+		{
+			if (shader == null || _material == null || shader == _material.shader)
+				return;
+
+			_material.shader = shader;
+			if (_lowResolutionMaterial != null)
+				_lowResolutionMaterial.shader = shader;
+
+			CreateKeywords(shader);
+			SetBufferTypeKeyword(_material);
+			if (_lowResolutionMaterial != null)
+				SetBufferTypeKeyword(_lowResolutionMaterial);
+
+			ApplySceneDepth();
+			ApplyModelKeywords(_material);
+			if (_lowResolutionMaterial != null)
+				ApplyModelKeywords(_lowResolutionMaterial);
+
+			SetCopiesShader(shader);
+			_holderVersion++;
+		}
+
+		/// <summary>
+		/// The chord table's GPU bake shaders, for the next bakes (slices already baked stay); null: that path falls back.
+		/// </summary>
+		public void SetLookupShaders(ComputeShader lookupCompute, Shader lookupRasterShader)
+		{
+			_lookupCompute = lookupCompute;
+			_lookupRasterShader = lookupRasterShader;
+		}
+
+		/// <summary>
+		/// Whether the lights read the scene's depth, from the next frame (see <see cref="UsesSceneDepth"/>): the depth
+		/// keywords and outside-pass depth test of the materials, the full-resolution draws' depth source and URP's depth
+		/// inputs. The light buffer pass follows separately (<see cref="FulumaLightBufferPass.UsesSceneDepth"/>).
+		/// </summary>
+		public void SetSceneDepth(bool enabled)
+		{
+			if (enabled == _useSceneDepth)
+				return;
+
+			_useSceneDepth = enabled;
+			ConfigureFullResolutionDepth();
+			_lightBufferLightsLastFrame.Clear();
+			ApplySceneDepth();
+			_holderVersion++;
+		}
+
+		/// <summary>
+		/// Hands this pass's proxy mesh to a pass replacing it, when <paramref name="key"/> is what it was built from: the
+		/// mesh then belongs to the caller and this pass (being replaced, never drawn again) no longer destroys it.
+		/// </summary>
+		internal bool TryHandOverProxyLods(in ProxyLodsKey key, out PointLightProxyLods lods)
+		{
+			if (_proxyMesh == null || _proxyKey != key)
+			{
+				lods = default;
+				return false;
+			}
+
+			lods = new PointLightProxyLods(_proxyMesh, _lodInflations.AsSpan(0, _builtLodCount).ToArray(),
+				_lodScreenSizes.AsSpan(0, _builtLodCount).ToArray(), _lodQualities.AsSpan(0, _builtLodCount).ToArray());
+			_proxyMesh = null;
+			return true;
 		}
 
 		/// <summary>
@@ -1290,7 +1402,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			data.Mirror = _mirror;
 			data.ConstantWindows = _constantWindows;
 			data.Mesh = _proxyMesh;
-			data.LodCount = _lodScreenSizes.Length;
+			data.LodCount = LodCount;
 			data.StaticMaterials = lowResolution ? _staticLowResolutionMaterials : _staticMaterials;
 			data.DynamicMaterials = lowResolution ? _dynamicLowResolutionMaterials : _dynamicMaterials;
 			data.ClipClassCount = _clipBoxesActive ? ClipClassCount : 1;
@@ -1307,6 +1419,119 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
+		/// The light buffer reads its own low-resolution depth. Full-resolution draws (no buffer, or the small lights of
+		/// LargeOnly) read the depth input attachment where supported, else URP's depth texture (always on the
+		/// Compatibility path).
+		/// </summary>
+		private void ConfigureFullResolutionDepth()
+		{
+			var fullResolution = _lightBufferPass == null || SplitsLargeLights;
+			_depthAsInputAttachment = _useSceneDepth && fullResolution && _compatibilityPath == false
+			                          && FulumaSpotLightRenderPass.DepthInputAttachmentSupported;
+			_needsCameraDepthTexture = _useSceneDepth && fullResolution && _depthAsInputAttachment == false;
+			ConfigureInput(_needsCameraDepthTexture ? ScriptableRenderPassInput.Depth : ScriptableRenderPassInput.None);
+#if UNITY_6000_0_OR_NEWER
+			requiresIntermediateTexture = _depthAsInputAttachment;
+#endif
+		}
+
+		/// <summary>
+		/// <see cref="_qualityMask"/> from the LODs drawn now (<see cref="LodCount"/>).
+		/// </summary>
+		private void UpdateQualityMask()
+		{
+			_qualityMask = 0;
+			for (var lod = 0; lod < LodCount; lod++)
+				_qualityMask |= 1 << (int)_lodQualities[lod];
+		}
+
+		/// <summary>
+		/// The scene depth keywords and outside-pass depth test of the holder materials (<see cref="_useSceneDepth"/>); the
+		/// copies take them when they sync.
+		/// </summary>
+		private void ApplySceneDepth()
+		{
+			var zTest = (float)(_useSceneDepth ? CompareFunction.LessEqual : CompareFunction.Always);
+			if (_material != null)
+			{
+				_material.SetKeyword(_depthNoneKeyword, _useSceneDepth == false);
+				_material.SetFloat(OutsideZTestId, zTest);
+			}
+
+			if (_lowResolutionMaterial != null)
+			{
+				_lowResolutionMaterial.SetKeyword(_depthLowResKeyword, _useSceneDepth);
+				_lowResolutionMaterial.SetKeyword(_depthNoneKeyword, _useSceneDepth == false);
+				_lowResolutionMaterial.SetFloat(OutsideZTestId, zTest);
+			}
+		}
+
+		/// <summary>
+		/// Gives every material copy <paramref name="shader"/> ([0] of the static sets is the holder itself); they sync
+		/// their properties and keywords from the holders on next use.
+		/// </summary>
+		private void SetCopiesShader(Shader shader)
+		{
+			for (var i = 0; i < MaterialSetSize; i++)
+			{
+				if (i > 0)
+				{
+					SetShaderOf(_staticMaterials[i], shader);
+					SetShaderOf(_staticLowResolutionMaterials[i], shader);
+				}
+
+				SetShaderOf(_dynamicMaterials[i], shader);
+				SetShaderOf(_dynamicLowResolutionMaterials[i], shader);
+			}
+
+			static void SetShaderOf(Material material, Shader shader)
+			{
+				if (material != null)
+					material.shader = shader;
+			}
+		}
+
+		/// <summary>
+		/// Destroys every material copy ([0] of the static sets is the holder itself).
+		/// </summary>
+		private void DestroyMaterialCopies()
+		{
+			for (var i = 0; i < MaterialSetSize; i++)
+			{
+				if (i > 0)
+				{
+					CoreUtils.Destroy(_staticMaterials[i]);
+					CoreUtils.Destroy(_staticLowResolutionMaterials[i]);
+					_staticMaterials[i] = null;
+					_staticLowResolutionMaterials[i] = null;
+				}
+
+				CoreUtils.Destroy(_dynamicMaterials[i]);
+				CoreUtils.Destroy(_dynamicLowResolutionMaterials[i]);
+				_dynamicMaterials[i] = null;
+				_dynamicLowResolutionMaterials[i] = null;
+			}
+		}
+
+		/// <summary>
+		/// Builds the proxy mesh LODs; an invalid descriptor logs why and falls back to the built-in LODs.
+		/// </summary>
+		private static PointLightProxyLods CreateProxyLods(PointLightProxyArrayDescriptor proxyDescriptor, int lodCount)
+		{
+			try
+			{
+				return PointLightProxyMeshBuilder.CreateLods(proxyDescriptor, lodCount);
+			}
+			catch (ArgumentException exception) when (proxyDescriptor != null)
+			{
+				// No LODs, a band below 3 vertices, a resolution out of range, or more vertices than 16-bit indices allow.
+				Debug.LogError(StringUtils.PrependFulumaPrefix(string.Format(InvalidProxyDescriptorMessage, exception.Message)),
+					proxyDescriptor);
+				return PointLightProxyMeshBuilder.CreateLods((PointLightProxyArrayDescriptor)null, lodCount);
+			}
+		}
+
+		/// <summary>
 		/// Whether this camera's last culling had lights for the downsampled buffer (a camera not seen yet counts as yes).
 		/// Bounded: forgets every camera once it has seen many.
 		/// </summary>
@@ -1318,36 +1543,39 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			return _lightBufferLightsLastFrame.TryGetValue(camera, out var any) == false || any;
 		}
 
-		private void CreateMaterialAndProxy(Shader shader, PointLightProxyArrayDescriptor proxyDescriptor, bool useLods)
+		private void CreateMaterialAndProxy(Shader shader, PointLightProxyArrayDescriptor proxyDescriptor, bool useLods,
+			FulumaPointLightRenderPass proxySource)
 		{
-			var lodCount = useLods ? PointLightProxyArrayDescriptor.MaxLodCount : 1;
-			PointLightProxyLods lods;
-			try
-			{
-				lods = PointLightProxyMeshBuilder.CreateLods(proxyDescriptor, lodCount);
-			}
-			catch (ArgumentException exception) when (proxyDescriptor != null)
-			{
-				// No LODs, a band below 3 vertices, a resolution out of range, or more vertices than 16-bit indices allow.
-				Debug.LogError(StringUtils.PrependFulumaPrefix(string.Format(InvalidProxyDescriptorMessage, exception.Message)),
-					proxyDescriptor);
-				lods = PointLightProxyMeshBuilder.CreateLods((PointLightProxyArrayDescriptor)null, lodCount);
-			}
+			// Every LOD is built, whether or not they are used: SetLods switches between them and LOD0 in place.
+			const int lodCount = PointLightProxyArrayDescriptor.MaxLodCount;
+			_proxyKey = ProxyLodsKey.Of(proxyDescriptor, lodCount);
+			if (proxySource == null || proxySource.TryHandOverProxyLods(_proxyKey, out var lods) == false)
+				lods = CreateProxyLods(proxyDescriptor, lodCount);
 
 			_proxyMesh = lods.Mesh;
-			_lodScreenSizes = lods.ScreenSizes;
-			_lodInflations = lods.Inflations;
-			_lodTriangles = new int[lods.Count];
+			_builtLodCount = lods.Count;
 			for (var lod = 0; lod < lods.Count; lod++)
+			{
 				_lodTriangles[lod] = (int)(_proxyMesh.GetIndexCount(lod) / 3);
+				_lodScreenSizes[lod] = lods.ScreenSizes[lod];
+				_lodInflations[lod] = lods.Inflations[lod];
+				_lodQualities[lod] = lods.Qualities[lod];
+			}
 
-			_lodQualities = lods.Qualities;
-			_qualityMask = 0;
-			foreach (var quality in _lodQualities)
-				_qualityMask |= 1 << (int)quality;
+			_useLods = useLods;
+			UpdateQualityMask();
 
 			_material = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
+			CreateKeywords(shader);
+			ApplySceneDepth();
+			ApplyModelKeywords(_material);
+		}
 
+		/// <summary>
+		/// The keywords this pass sets, for <paramref name="shader"/> (a <see cref="LocalKeyword"/> belongs to one shader).
+		/// </summary>
+		private void CreateKeywords(Shader shader)
+		{
 			_depthInputKeyword = new LocalKeyword(shader, DepthInputKeywordName);
 			_depthInputMsaaKeyword = new LocalKeyword(shader, DepthInputMsaaKeywordName);
 			_depthLowResKeyword = new LocalKeyword(shader, DepthLowResKeywordName);
@@ -1362,9 +1590,6 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_closedFormKeyword = new LocalKeyword(shader, ClosedFormKeywordName);
 			_phaseHenyeyGreensteinKeyword = new LocalKeyword(shader, PhaseHenyeyGreensteinKeywordName);
 			_oneSampleKeyword = new LocalKeyword(shader, OneSampleKeywordName);
-			_material.SetKeyword(_depthNoneKeyword, _useSceneDepth == false);
-			_material.SetFloat(OutsideZTestId, (float)(_useSceneDepth ? CompareFunction.LessEqual : CompareFunction.Always));
-			ApplyModelKeywords(_material);
 		}
 
 		/// <summary>
@@ -1374,9 +1599,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private void CreateLowResolutionMaterial()
 		{
 			_lowResolutionMaterial = new Material(_material.shader) { hideFlags = HideFlags.HideAndDontSave };
-			_lowResolutionMaterial.SetKeyword(_depthLowResKeyword, _useSceneDepth);
-			_lowResolutionMaterial.SetKeyword(_depthNoneKeyword, _useSceneDepth == false);
-			_lowResolutionMaterial.SetFloat(OutsideZTestId, _material.GetFloat(OutsideZTestId));
+			ApplySceneDepth();
 			SetBufferTypeKeyword(_lowResolutionMaterial);
 			ApplyModelKeywords(_lowResolutionMaterial);
 		}
@@ -1412,7 +1635,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				return;
 
 			var cullingCamera = PointLightCullingCamera.Create(view, projection, position, camera.orthographic,
-				camera.nearClipPlane, _lodScreenSizes, _lodInflations, largeLightScreenSize, _nearFadeCullingDistance);
+				camera.nearClipPlane, _lodScreenSizes.AsSpan(0, LodCount), _lodInflations.AsSpan(0, LodCount), largeLightScreenSize,
+				_nearFadeCullingDistance);
 
 			_culler.Schedule(_mirror.Store, cullingCamera, _mirror.PointLights.StaticCount, _mirror.PointLights.DynamicCount,
 				partitionByClipClass, _profileFlags.AsArray(), clipBoxes ? ClipClasses.General : ClipClasses.NoBoxes);
@@ -2166,22 +2390,10 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				_lowResolutionMaterial = null;
 			}
 
-			// The static sets' [0] (Accurate, no boxes, no flag) are the holders destroyed above; every other entry is a copy.
-			for (var i = 0; i < MaterialSetSize; i++)
-			{
-				if (i > 0)
-				{
-					CoreUtils.Destroy(_staticMaterials[i]);
-					CoreUtils.Destroy(_staticLowResolutionMaterials[i]);
-				}
-
-				CoreUtils.Destroy(_dynamicMaterials[i]);
-				CoreUtils.Destroy(_dynamicLowResolutionMaterials[i]);
-				_staticMaterials[i] = null;
-				_staticLowResolutionMaterials[i] = null;
-				_dynamicMaterials[i] = null;
-				_dynamicLowResolutionMaterials[i] = null;
-			}
+			// The static sets' [0] (Accurate, no boxes, no flag) are the holders destroyed above.
+			DestroyMaterialCopies();
+			_staticMaterials[0] = null;
+			_staticLowResolutionMaterials[0] = null;
 
 			_lightBufferLightsLastFrame.Clear();
 		}

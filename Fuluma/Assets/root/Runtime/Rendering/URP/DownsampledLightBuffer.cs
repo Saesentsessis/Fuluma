@@ -107,9 +107,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// <see cref="PickLightFormat"/>).
 		/// </summary>
 		private readonly GraphicsFormat _lightFormat;
+		private LocalKeyword _checkerboardKeyword;
 		private Material _material;
 
 		private float _scale;
+		private LightBufferUpsample _upsample;
 
 		/// <param name="scale">Fraction of the camera's width and height, below 1 (see <see cref="LightBufferScaling"/>).</param>
 		public DownsampledLightBuffer(Shader shader, float scale, LightBufferUpsample upsample)
@@ -118,9 +120,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				throw new ArgumentNullException(nameof(shader));
 
 			Scale = scale;
-			Upsample = upsample;
 			_material = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
-			_material.SetKeyword(new LocalKeyword(shader, CheckerboardKeywordName), upsample == LightBufferUpsample.DepthAware);
+			_checkerboardKeyword = new LocalKeyword(shader, CheckerboardKeywordName);
+			Upsample = upsample;
 			_lightFormat = PickLightFormat();
 			OnCreated();
 		}
@@ -135,7 +137,20 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			set => _scale = LightBufferScaling.Clamp(value);
 		}
 
-		public LightBufferUpsample Upsample { get; }
+		/// <summary>
+		/// How the buffer is upscaled: the composite pass, and the depth downsample's farthest/nearest checkerboard for
+		/// depth-aware upscaling. Takes effect from the next recorded camera.
+		/// </summary>
+		public LightBufferUpsample Upsample
+		{
+			get => _upsample;
+			set
+			{
+				_upsample = value;
+				if (_material != null)
+					_material.SetKeyword(_checkerboardKeyword, value == LightBufferUpsample.DepthAware);
+			}
+		}
 
 		/// <summary>
 		/// Takes the camera color's format for the glow even where a float format renders: what a device without float
@@ -174,6 +189,21 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			if (cameraDepth != null)
 				_material.SetTexture(CameraDepthId, cameraDepth);
+		}
+
+		/// <summary>
+		/// Blits with <paramref name="shader"/> from the next camera: the material takes it, its keywords are made for it
+		/// and set again. Ignored for null.
+		/// </summary>
+		public void SetShader(Shader shader)
+		{
+			if (shader == null || _material == null || shader == _material.shader)
+				return;
+
+			_material.shader = shader;
+			_checkerboardKeyword = new LocalKeyword(shader, CheckerboardKeywordName);
+			OnCreated();
+			Upsample = _upsample;
 		}
 
 		public void Dispose()

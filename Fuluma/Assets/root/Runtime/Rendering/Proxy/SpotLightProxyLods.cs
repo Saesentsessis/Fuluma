@@ -30,12 +30,26 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 		/// </summary>
 		public readonly LightQuality[] Qualities;
 
-		public SpotLightProxyLods(Mesh mesh, SpotLightProxyShape[] shapes, float[] screenSizes, LightQuality[] qualities)
+		/// <summary>
+		/// Every LOD's band resolutions back to back, <see cref="BandCounts"/> per LOD: what each LOD was built from (its
+		/// <see cref="SpotLightProxyLodCache"/> entry).
+		/// </summary>
+		public readonly int[] Bands;
+
+		/// <summary>
+		/// Bands per LOD in <see cref="Bands"/>.
+		/// </summary>
+		public readonly int[] BandCounts;
+
+		public SpotLightProxyLods(Mesh mesh, SpotLightProxyShape[] shapes, float[] screenSizes, LightQuality[] qualities,
+			int[] bands, int[] bandCounts)
 		{
 			Mesh = mesh;
 			Shapes = shapes;
 			ScreenSizes = screenSizes;
 			Qualities = qualities;
+			Bands = bands;
+			BandCounts = bandCounts;
 		}
 
 		public int Count => Shapes?.Length ?? 0;

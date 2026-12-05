@@ -4,6 +4,7 @@ using System.Diagnostics;
 using NUnit.Framework;
 using Saesentsessis.Fuluma.Core;
 using Saesentsessis.Fuluma.Data;
+using Saesentsessis.Fuluma.Rendering.Buffers;
 using Saesentsessis.Fuluma.Rendering.Components;
 using Saesentsessis.Fuluma.Rendering.Lookup;
 using Saesentsessis.Fuluma.Rendering.Proxy;
@@ -41,6 +42,11 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				Assert.Ignore("Set FULUMA_BENCHMARK=1 to run the benchmark.");
 		}
 
+		/// <summary>
+		/// Milliseconds since <paramref name="start"/> (a <see cref="Stopwatch.GetTimestamp"/> value).
+		/// </summary>
+		private static double Milliseconds(long start) => (Stopwatch.GetTimestamp() - start) * 1000.0 / Stopwatch.Frequency;
+
 		private static double Median(double[] values, int skip = 0)
 		{
 			var sorted = new double[values.Length - skip];
@@ -55,10 +61,23 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		private LightProfile _pointProfile;
 		private LightProfile _coloredProfile;
 		private SpotLightProfile _spotProfile;
+		private bool _tracedHolders;
+
+		/// <summary>
+		/// The test assembly traces every GPU mirror holder with its creation stack (<see cref="MirrorHolderTracing"/>,
+		/// ~0.7 ms per pass), which a rebuild outside the tests never pays: off while measuring.
+		/// </summary>
+		[SetUp]
+		public void SetUp()
+		{
+			_tracedHolders = LightGpuMirror.TraceHoldersForTests;
+			LightGpuMirror.TraceHoldersForTests = false;
+		}
 
 		[TearDown]
 		public void TearDown()
 		{
+			LightGpuMirror.TraceHoldersForTests = _tracedHolders;
 			if (_scene != null)
 			{
 				foreach (var handle in _handles)
@@ -259,6 +278,22 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 				_scene.RenderFrameAndWait();
 
 				Measure("ReleaseUnusedLookupSlices", _ => feature.ReleaseUnusedLookupSlices());
+
+				// The Inspector's way (a SerializedObject edit runs OnValidate): applied in place, or a rebuild.
+				var intensity = feature.LightIntensity;
+				restore.Add(() => feature.LightIntensity = intensity);
+				Measure("Inspector edit: Light Intensity (applied in place)", run => EditInspector(feature, "lightIntensity",
+					p => p.floatValue = run % 2 == 0 ? intensity * 1.5f : intensity));
+				var largeSize = feature.LargeLightScreenSize;
+				restore.Add(() => feature.LargeLightScreenSize = largeSize);
+				Measure("Inspector edit: Large Light Screen Size (applied in place)", run => EditInspector(feature, "largeLightScreenSize",
+					p => p.floatValue = run % 2 == 0 ? largeSize * 0.5f + 0.05f : largeSize));
+				var bufferType = feature.GpuBufferType;
+				var otherBufferType = bufferType == GpuBufferType.PreferStructured ? GpuBufferType.Auto : GpuBufferType.PreferStructured;
+				restore.Add(() => feature.GpuBufferType = bufferType);
+				Measure("Inspector edit: GPU Buffer Type (rebuilds the passes)", run => EditInspector(feature, "gpuBufferType",
+					p => p.intValue = (int)(run % 2 == 0 ? otherBufferType : bufferType)));
+				UnityEditor.EditorUtility.ClearDirty(feature);
 			}
 			finally
 			{
@@ -280,22 +315,21 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var calls = new double[Runs];
 			var frames = new double[Runs];
 			var extras = new double[Runs];
-			var watch = new Stopwatch();
 			var firstExtra = 0.0;
 			for (var run = -warmUp; run < Runs; run++)
 			{
 				_scene.RenderFrameAndWait();
-				watch.Restart();
+				var start = Stopwatch.GetTimestamp();
 				_scene.RenderFrameAndWait();
-				var unchanged = watch.Elapsed.TotalMilliseconds;
+				var unchanged = Milliseconds(start);
 
-				watch.Restart();
+				start = Stopwatch.GetTimestamp();
 				change(run + warmUp);
-				var call = watch.Elapsed.TotalMilliseconds * 1000.0;
+				var call = Milliseconds(start) * 1000.0;
 
-				watch.Restart();
+				start = Stopwatch.GetTimestamp();
 				_scene.RenderFrameAndWait();
-				var frame = watch.Elapsed.TotalMilliseconds;
+				var frame = Milliseconds(start);
 				if (run == -warmUp)
 					firstExtra = frame - unchanged;
 
@@ -321,16 +355,27 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		private void UpdateBaseline()
 		{
 			var frames = new double[Runs];
-			var watch = new Stopwatch();
 			_scene.RenderFrameAndWait();
 			for (var run = 0; run < frames.Length; run++)
 			{
-				watch.Restart();
+				var start = Stopwatch.GetTimestamp();
 				_scene.RenderFrameAndWait();
-				frames[run] = watch.Elapsed.TotalMilliseconds;
+				frames[run] = Milliseconds(start);
 			}
 
 			TestContext.WriteLine(FormattableString.Invariant($"{"(frame without a change)",-72} {"",10} {Median(frames),9:F3}"));
+		}
+
+		private static void EditInspector(FulumaRenderFeature feature, string field, Action<UnityEditor.SerializedProperty> edit)
+		{
+			var serialized = new UnityEditor.SerializedObject(feature);
+			edit(serialized.FindProperty(field));
+			serialized.ApplyModifiedPropertiesWithoutUndo();
+
+			// The replaced passes of a rebuild are disposed on the next Editor update: run it now.
+			var calls = UnityEditor.EditorApplication.delayCall;
+			UnityEditor.EditorApplication.delayCall = null;
+			calls?.Invoke();
 		}
 
 		private void CreateProfiles()

@@ -63,7 +63,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			// Depth-aware upscaling compares depths, which needs the scene depth.
 			return new FulumaLightBufferPass(new DownsampledLightBuffer(shader, scale,
-				useSceneDepth ? upsample : LightBufferUpsample.Bilinear), lights, largeLightScreenSize, useSceneDepth);
+				useSceneDepth ? upsample : LightBufferUpsample.Bilinear), upsample, lights, largeLightScreenSize, useSceneDepth);
 		}
 
 		/// <summary>
@@ -71,9 +71,14 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		private readonly bool _compatibilityPath;
 
-		private readonly LightBufferLights _lights;
-		private readonly float _largeLightScreenSize;
-		private readonly bool _useSceneDepth;
+		private LightBufferLights _lights;
+		private float _largeLightScreenSize;
+		private bool _useSceneDepth;
+
+		/// <summary>
+		/// The upsample asked for; without scene depth the buffer upscales bilinearly (see <see cref="Upsample"/>).
+		/// </summary>
+		private LightBufferUpsample _upsample;
 
 		/// <summary>
 		/// The light passes drawing into the buffer, in the order they draw.
@@ -104,13 +109,14 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 		private bool _warnedMissingDepth;
 
-		private FulumaLightBufferPass(DownsampledLightBuffer buffer, LightBufferLights lights, float largeLightScreenSize,
-			bool useSceneDepth)
+		private FulumaLightBufferPass(DownsampledLightBuffer buffer, LightBufferUpsample upsample, LightBufferLights lights,
+			float largeLightScreenSize, bool useSceneDepth)
 		{
 			_compatibilityPath = FulumaSpotLightRenderPass.CompatibilityModeActive;
 			_buffer = buffer;
+			_upsample = upsample;
 			_lights = lights;
-			_largeLightScreenSize = math.max(LightBufferScaling.MinLargeLightScreenSize, largeLightScreenSize);
+			LargeLightScreenSize = largeLightScreenSize;
 			_useSceneDepth = useSceneDepth;
 			ConfigureDepthSource(1, intermediateDepth: false);
 		}
@@ -131,24 +137,68 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// How the buffer is upscaled.
+		/// How the buffer is upscaled. Set takes effect from the next camera; without scene depth the buffer stays
+		/// bilinear (depth-aware upscaling compares depths).
 		/// </summary>
-		public LightBufferUpsample Upsample => _buffer?.Upsample ?? LightBufferUpsample.Bilinear;
+		public LightBufferUpsample Upsample
+		{
+			get => _buffer?.Upsample ?? LightBufferUpsample.Bilinear;
+			internal set
+			{
+				_upsample = value;
+				if (_buffer != null)
+					_buffer.Upsample = _useSceneDepth ? value : LightBufferUpsample.Bilinear;
+			}
+		}
 
 		/// <summary>
-		/// Which lights the buffer shades.
+		/// Which lights the buffer shades. Set takes effect from the next frame: the light passes switch their
+		/// full-resolution depth source (<see cref="ILightBufferClient.OnLightBufferLightsChanged"/>).
 		/// </summary>
-		public LightBufferLights Lights => _lights;
+		public LightBufferLights Lights
+		{
+			get => _lights;
+			internal set
+			{
+				if (value == _lights)
+					return;
+
+				_lights = value;
+				foreach (var client in _clients)
+					client.OnLightBufferLightsChanged();
+			}
+		}
 
 		/// <summary>
-		/// With <see cref="LightBufferLights.LargeOnly"/>: the screen size from which a light is drawn into the buffer.
+		/// With <see cref="LightBufferLights.LargeOnly"/>: the screen size from which a light is drawn into the buffer. A
+		/// culling threshold: set takes effect from the next culling.
 		/// </summary>
-		public float LargeLightScreenSize => _largeLightScreenSize;
+		public float LargeLightScreenSize
+		{
+			get => _largeLightScreenSize;
+			internal set => _largeLightScreenSize = math.max(LightBufferScaling.MinLargeLightScreenSize, value);
+		}
 
 		/// <summary>
-		/// Whether the lights read the scene's depth (see <see cref="FulumaSpotLightRenderPass.UsesSceneDepth"/>).
+		/// Whether the lights read the scene's depth (see <see cref="FulumaSpotLightRenderPass.UsesSceneDepth"/>). Set
+		/// takes effect from the next frame: the upsample (bilinear without depth), the early pass (none without depth) and
+		/// the depth targets follow; the light passes take the same value through their own
+		/// <see cref="FulumaSpotLightRenderPass.SetSceneDepth"/>.
 		/// </summary>
-		public bool UsesSceneDepth => _useSceneDepth;
+		public bool UsesSceneDepth
+		{
+			get => _useSceneDepth;
+			internal set
+			{
+				if (value == _useSceneDepth)
+					return;
+
+				_useSceneDepth = value;
+				_warnedMissingDepth = false;
+				Upsample = _upsample;
+				Timing = _timing;
+			}
+		}
 
 		/// <summary>
 		/// Whether only the large and camera-inside lights go through the buffer, the rest drawing at full resolution.
@@ -291,6 +341,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			return inputs;
 		}
+
+		/// <summary>
+		/// The buffer's downsample and composite shader, from the next camera (see
+		/// <see cref="DownsampledLightBuffer.SetShader"/>).
+		/// </summary>
+		internal void SetShader(Shader shader) => _buffer?.SetShader(shader);
 
 		/// <summary>
 		/// Releases the buffer's material and targets.

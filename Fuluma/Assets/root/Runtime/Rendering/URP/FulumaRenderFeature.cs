@@ -90,6 +90,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		private static LookupTableStrategy Defined(LookupTableStrategy value)
 			=> (uint)value > (uint)LookupTableStrategy.LeastMemory ? LookupTableStrategy.FewerRebuilds : value;
 
+		private static LightBufferUpsample Defined(LightBufferUpsample value)
+			=> (uint)value > (uint)LightBufferUpsample.Bilinear ? LightBufferUpsample.DepthAware : value;
+
+		private static LightBufferLights Defined(LightBufferLights value)
+			=> (uint)value > (uint)LightBufferLights.LargeOnly ? LightBufferLights.All : value;
+
 		/// <summary>
 		/// A camera rendering into a depth-only texture (shadow or depth captures).
 		/// </summary>
@@ -261,6 +267,14 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		[System.NonSerialized] private bool _validating;
 
+#if UNITY_EDITOR
+		/// <summary>
+		/// The settings the passes were last built (<see cref="Create"/>) or updated (<see cref="OnValidate"/>) with: an
+		/// Inspector edit rebuilds the passes only when a setting that shapes them changed.
+		/// </summary>
+		[System.NonSerialized] private FulumaRenderFeatureSettings _appliedSettings;
+#endif
+
 		/// <summary>
 		/// Whether <see cref="AddRenderPasses"/> already looked for this feature's renderer data again (once per pass: on
 		/// URP 14 the lookup scans every loaded object and allocates).
@@ -275,9 +289,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		[System.NonSerialized] private bool _recreatePending;
 
 		/// <summary>
-		/// The optional rendering features in use. Setting it applies only what changed: <see cref="FidelityFeatures.SceneDepth"/>
-		/// <see cref="FidelityFeatures.SpotLightLods"/> and <see cref="FidelityFeatures.PointLightLods"/> recreate the passes,
-		/// the lookup table and light profile features apply from the next frame, the others immediately.
+		/// The optional rendering features in use. Setting it applies only what changed: Scene Depth, the LOD, lookup table
+		/// and light profile features from the next frame, the others immediately. None recreates the passes.
 		/// </summary>
 		public FidelityFeatures FidelityFeatures
 		{
@@ -291,31 +304,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					return;
 
 				fidelityFeatures = value;
-
-				// Both shape the pass; a new pass applies every other feature as well.
-				if ((changed & (FidelityFeatures.SceneDepth | FidelityFeatures.SpotLightLods | FidelityFeatures.PointLightLods)) != 0)
-				{
-					RequestRecreate();
-					return;
-				}
-
-				if ((changed & FidelityFeatures.ClipBoxes) != 0)
-				{
-					_spotLightRenderPass?.SetClipBoxes(IsUsing(FidelityFeatures.ClipBoxes), clipBoxPieceLimit);
-					_pointLightRenderPass?.SetClipBoxes(IsUsing(FidelityFeatures.ClipBoxes), clipBoxPieceLimit);
-				}
-
-				if ((changed & FidelityFeatures.NearPlaneFade) != 0)
-				{
-					_spotLightRenderPass?.SetNearPlaneFade(IsUsing(FidelityFeatures.NearPlaneFade), nearPlaneFadeDistance);
-					_pointLightRenderPass?.SetNearPlaneFade(IsUsing(FidelityFeatures.NearPlaneFade), nearPlaneFadeDistance);
-				}
-
-				if ((changed & FidelityFeatures.WideConePrecision) != 0)
-					_spotLightRenderPass?.SetWideConePrecision(IsUsing(FidelityFeatures.WideConePrecision));
-
-				if ((changed & LookupAndProfileFeatures) != 0)
-					ApplyLookupAndProfileFeatures();
+				ApplyFidelityFeatures(changed);
 			}
 		}
 
@@ -447,7 +436,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 		/// <summary>
 		/// Shader the spot lights are drawn with; null means the default (<c>Hidden/Fuluma/Analytical/SpotLight</c>).
-		/// Changing it recreates the pass.
+		/// Applies from the next camera (recreates the passes only when the spot pass has no shader to swap).
 		/// </summary>
 		public Shader SpotLightShader
 		{
@@ -458,13 +447,13 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					return;
 
 				spotLightShader = value;
-				RequestRecreate();
+				ApplyLightShaders();
 			}
 		}
 
 		/// <summary>
 		/// Whether each light gets a proxy LOD by its screen size (<see cref="FidelityFeatures.SpotLightLods"/>); off draws
-		/// every light with LOD0 (and culls faster). Changing it recreates the pass.
+		/// every light with LOD0 (and culls faster). Applies from the next camera.
 		/// </summary>
 		public bool UseSpotLightLods
 		{
@@ -474,7 +463,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 		/// <summary>
 		/// Shader the point lights are drawn with; null means the default (<c>Hidden/Fuluma/Analytical/PointLight</c>).
-		/// Changing it recreates the passes.
+		/// Applies from the next camera (recreates the passes only when the point pass has no shader to swap).
 		/// </summary>
 		public Shader PointLightShader
 		{
@@ -485,7 +474,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					return;
 
 				pointLightShader = value;
-				RequestRecreate();
+				ApplyLightShaders();
 			}
 		}
 
@@ -525,7 +514,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 		/// <summary>
 		/// Whether each point light gets a proxy LOD by its screen size (<see cref="FidelityFeatures.PointLightLods"/>);
-		/// off draws every point light with LOD0 (and culls faster). Changing it recreates the passes.
+		/// off draws every point light with LOD0 (and culls faster). Applies from the next camera.
 		/// </summary>
 		public bool UsePointLightLods
 		{
@@ -623,35 +612,29 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 		/// <summary>
 		/// The lookup table's compute bake (<see cref="LookupTableBaking.PreferGpuCompute"/>); null: that bake
-		/// falls back. Changing it recreates the passes.
+		/// falls back. Applies to the next bakes.
 		/// </summary>
 		public ComputeShader LookupTableComputeShader
 		{
 			get => lookupTableComputeShader;
 			set
 			{
-				if (value == lookupTableComputeShader)
-					return;
-
 				lookupTableComputeShader = value;
-				RequestRecreate();
+				_pointLightRenderPass?.SetLookupShaders(lookupTableComputeShader, lookupTableRasterShader);
 			}
 		}
 
 		/// <summary>
 		/// The lookup table's full-screen triangle bake (<see cref="LookupTableBaking.GpuRaster"/>,
-		/// <c>Hidden/Fuluma/PointChordTableBake</c>); null: that bake falls back. Changing it recreates the passes.
+		/// <c>Hidden/Fuluma/PointChordTableBake</c>); null: that bake falls back. Applies to the next bakes.
 		/// </summary>
 		public Shader LookupTableRasterShader
 		{
 			get => lookupTableRasterShader;
 			set
 			{
-				if (value == lookupTableRasterShader)
-					return;
-
 				lookupTableRasterShader = value;
-				RequestRecreate();
+				_pointLightRenderPass?.SetLookupShaders(lookupTableComputeShader, lookupTableRasterShader);
 			}
 		}
 
@@ -696,7 +679,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 		/// <summary>
 		/// Whether the lights read the scene's depth (<see cref="FidelityFeatures.SceneDepth"/>; see
-		/// <see cref="FulumaSpotLightRenderPass.UsesSceneDepth"/>). Changing it recreates the pass.
+		/// <see cref="FulumaSpotLightRenderPass.UsesSceneDepth"/>). Applies from the next frame.
 		/// </summary>
 		public bool UseSceneDepth
 		{
@@ -720,52 +703,46 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// How a downsampled light buffer is upscaled. Changing it recreates the pass.
+		/// How a downsampled light buffer is upscaled. Applies from the next camera.
 		/// </summary>
 		public LightBufferUpsample LightBufferUpsample
 		{
 			get => lightBufferUpsample;
 			set
 			{
-				if (value == lightBufferUpsample)
-					return;
-
-				lightBufferUpsample = value;
-				RequestRecreate();
+				lightBufferUpsample = Defined(value);
+				if (_lightBufferPass != null)
+					_lightBufferPass.Upsample = lightBufferUpsample;
 			}
 		}
 
 		/// <summary>
-		/// Which lights a downsampled light buffer shades. Changing it recreates the pass.
+		/// Which lights a downsampled light buffer shades. Applies from the next frame.
 		/// </summary>
 		public LightBufferLights LightBufferLights
 		{
 			get => lightBufferLights;
 			set
 			{
-				if (value == lightBufferLights)
-					return;
-
-				lightBufferLights = value;
-				RequestRecreate();
+				lightBufferLights = Defined(value);
+				if (_lightBufferPass != null)
+					_lightBufferPass.Lights = lightBufferLights;
 			}
 		}
 
 		/// <summary>
 		/// With <see cref="Rendering.URP.LightBufferLights.LargeOnly"/>: the screen size (bounding-sphere diameter over
-		/// screen height) from which a light is shaded in the downsampled buffer. Changing it recreates the pass.
+		/// screen height) from which a light is shaded in the downsampled buffer. A culling threshold: applies from the next
+		/// culling.
 		/// </summary>
 		public float LargeLightScreenSize
 		{
 			get => largeLightScreenSize;
 			set
 			{
-				value = math.clamp(value, LightBufferScaling.MinLargeLightScreenSize, 1f);
-				if (value == largeLightScreenSize)
-					return;
-
-				largeLightScreenSize = value;
-				RequestRecreate();
+				largeLightScreenSize = math.clamp(value, LightBufferScaling.MinLargeLightScreenSize, 1f);
+				if (_lightBufferPass != null)
+					_lightBufferPass.LargeLightScreenSize = largeLightScreenSize;
 			}
 		}
 
@@ -934,8 +911,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		}
 
 		/// <summary>
-		/// Shader of the downsampled light buffer; null means the default (<c>Hidden/Fuluma/LightBuffer</c>). Changing it
-		/// recreates the pass.
+		/// Shader of the downsampled light buffer; null means the default (<c>Hidden/Fuluma/LightBuffer</c>). Applies from
+		/// the next camera (recreates the passes only when a downsampled buffer is missing for want of a shader).
 		/// </summary>
 		public Shader LightBufferShader
 		{
@@ -946,7 +923,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 					return;
 
 				lightBufferShader = value;
-				RequestRecreate();
+				ApplyLightBufferShader();
 			}
 		}
 
@@ -956,20 +933,13 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		public LightStore Store => overrideStore == null ? LightStore.Default : overrideStore;
 
 		/// <summary>
-		/// Where the lights are culled. Only CPU culling exists so far, so every value culls on the CPU. Changing it
-		/// recreates the pass.
+		/// Where the lights are culled. Only CPU culling exists so far, so every value culls on the CPU and changing it has
+		/// no effect yet (no rebuild either; GPU culling will decide what it needs).
 		/// </summary>
 		internal CullingBackend Culling
 		{
 			get => cullingBackend;
-			set
-			{
-				if (value == cullingBackend)
-					return;
-				
-				cullingBackend = value;
-				RequestRecreate();
-			}
+			set => cullingBackend = value;
 		}
 
 		/// <summary>
@@ -1071,6 +1041,13 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		public void ReleaseUnusedLookupSlices() => LookupTableRegistry.ReleaseUnused();
 
 		/// <summary>
+		/// Frees, at once, every cached spot light proxy LOD no render pass draws with (in every feature): LODs built for
+		/// descriptors, or LOD sets, no longer assigned. A later rebuild that needs one builds it again (about 0.1 ms per
+		/// LOD) instead of copying it.
+		/// </summary>
+		public void ReleaseUnusedProxyLods() => SpotLightProxyLodCache.ReleaseUnused();
+
+		/// <summary>
 		/// (Re)creates the spot light, point light and light buffer passes from the current settings. URP calls it when the
 		/// renderer is built and when the feature changes in the inspector; in the Editor it also fills empty shader fields
 		/// with the default shaders. A light pass whose shader can't be found logs an error and draws nothing; the light
@@ -1112,7 +1089,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			try
 			{
-				CreatePasses();
+				CreatePasses(previous, previousPoint);
 			}
 			finally
 			{
@@ -1120,6 +1097,10 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				DisposeReplacedPass(previousPoint);
 				DisposeReplacedPass(previousLightBuffer);
 			}
+
+#if UNITY_EDITOR
+			_appliedSettings = CaptureSettings();
+#endif
 		}
 
 		/// <summary>
@@ -1253,6 +1234,107 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			=> new(lookupTableRows, lookupTableAccuracy, lookupTableBaking, lookupTableStrategy, lookupTableReleaseDelay,
 				lookupTableComputeShader, lookupTableRasterShader);
 
+		/// <summary>
+		/// Applies the <paramref name="changed"/> fidelity features that don't shape the passes to the existing ones.
+		/// </summary>
+		private void ApplyFidelityFeatures(FidelityFeatures changed)
+		{
+			if ((changed & FidelityFeatures.SceneDepth) != 0)
+			{
+				var useSceneDepth = IsUsing(FidelityFeatures.SceneDepth);
+				if (_lightBufferPass != null)
+					_lightBufferPass.UsesSceneDepth = useSceneDepth;
+
+				_spotLightRenderPass?.SetSceneDepth(useSceneDepth);
+				_pointLightRenderPass?.SetSceneDepth(useSceneDepth);
+			}
+
+			if ((changed & FidelityFeatures.ClipBoxes) != 0)
+			{
+				_spotLightRenderPass?.SetClipBoxes(IsUsing(FidelityFeatures.ClipBoxes), clipBoxPieceLimit);
+				_pointLightRenderPass?.SetClipBoxes(IsUsing(FidelityFeatures.ClipBoxes), clipBoxPieceLimit);
+			}
+
+			if ((changed & FidelityFeatures.NearPlaneFade) != 0)
+			{
+				_spotLightRenderPass?.SetNearPlaneFade(IsUsing(FidelityFeatures.NearPlaneFade), nearPlaneFadeDistance);
+				_pointLightRenderPass?.SetNearPlaneFade(IsUsing(FidelityFeatures.NearPlaneFade), nearPlaneFadeDistance);
+			}
+
+			if ((changed & FidelityFeatures.WideConePrecision) != 0)
+				_spotLightRenderPass?.SetWideConePrecision(IsUsing(FidelityFeatures.WideConePrecision));
+
+			if ((changed & FidelityFeatures.SpotLightLods) != 0)
+				_spotLightRenderPass?.SetLods(IsUsing(FidelityFeatures.SpotLightLods));
+
+			if ((changed & FidelityFeatures.PointLightLods) != 0)
+				_pointLightRenderPass?.SetLods(IsUsing(FidelityFeatures.PointLightLods));
+
+			if ((changed & LookupAndProfileFeatures) != 0)
+				ApplyLookupAndProfileFeatures();
+		}
+
+		/// <summary>
+		/// The spot and point shaders (the fields, or the defaults when empty) swapped into the existing passes, which then
+		/// take every material setting again; a pass created without a shader, or a shader that can't be found, rebuilds
+		/// the passes instead.
+		/// </summary>
+		private void ApplyLightShaders()
+		{
+			var spotShader = SpotLightShaderToUse();
+			var pointShader = PointLightShaderToUse();
+			if (spotShader == null || pointShader == null || _spotLightRenderPass == null || _pointLightRenderPass == null
+			    || _spotLightRenderPass.IsCreated == false || _pointLightRenderPass.IsCreated == false)
+			{
+				RequestRecreate();
+				return;
+			}
+
+			_spotLightRenderPass.SetShader(spotShader);
+			_pointLightRenderPass.SetShader(pointShader);
+			ApplyMaterialSettings();
+		}
+
+		/// <summary>
+		/// The light buffer shader (the field, or the default when empty) swapped into the existing buffer; a downsampled
+		/// buffer missing for want of a shader rebuilds the passes instead.
+		/// </summary>
+		private void ApplyLightBufferShader()
+		{
+			var shader = lightBufferShader != null ? lightBufferShader : Shader.Find(DownsampledLightBuffer.ShaderName);
+			if (_lightBufferPass != null && shader != null)
+				_lightBufferPass.SetShader(shader);
+			else if (LightBufferScaling.IsDownsampled(lightBufferScale) && _spotLightRenderPass != null)
+				RequestRecreate();
+		}
+
+		/// <summary>
+		/// Every setting the light passes keep on their materials, applied again (after a shader swap).
+		/// </summary>
+		private void ApplyMaterialSettings()
+		{
+			_spotLightRenderPass?.SetIntensity(lightIntensity);
+			_pointLightRenderPass?.SetIntensity(lightIntensity);
+			_spotLightRenderPass?.SetNearPlaneFade(IsUsing(FidelityFeatures.NearPlaneFade), nearPlaneFadeDistance);
+			_pointLightRenderPass?.SetNearPlaneFade(IsUsing(FidelityFeatures.NearPlaneFade), nearPlaneFadeDistance);
+			_spotLightRenderPass?.SetWideConePrecision(IsUsing(FidelityFeatures.WideConePrecision));
+			_spotLightRenderPass?.SetClipBoxes(IsUsing(FidelityFeatures.ClipBoxes), clipBoxPieceLimit);
+			_pointLightRenderPass?.SetClipBoxes(IsUsing(FidelityFeatures.ClipBoxes), clipBoxPieceLimit);
+			ApplyScattering();
+		}
+
+		/// <summary>
+		/// The spot light shader passes are built with: the field, else the default (none in tests that keep it empty).
+		/// </summary>
+		private Shader SpotLightShaderToUse()
+			=> spotLightShader != null || KeepEmptyShadersForTests ? spotLightShader : Shader.Find(DefaultSpotLightShaderName);
+
+		/// <summary>
+		/// The point light shader passes are built with: the field, else the default (none in tests that keep it empty).
+		/// </summary>
+		private Shader PointLightShaderToUse()
+			=> pointLightShader != null || KeepEmptyShadersForTests ? pointLightShader : Shader.Find(DefaultPointLightShaderName);
+
 		private void ApplyScattering()
 		{
 			_spotLightRenderPass?.SetScattering(scatteringPhase, scatteringAnisotropy, distanceFalloff, lampGlare);
@@ -1276,18 +1358,15 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_pointLightRenderPass?.SetUnprofiledLookupTable(IsUsing(FidelityFeatures.PointLightLookupTable));
 		}
 
-		private void CreatePasses()
+		/// <param name="previous">The spot pass being replaced (or null): its proxy mesh carries over when it fits.</param>
+		/// <param name="previousPoint">Likewise for the point pass.</param>
+		private void CreatePasses(FulumaSpotLightRenderPass previous, FulumaPointLightRenderPass previousPoint)
 		{
 			var useSceneDepth = IsUsing(FidelityFeatures.SceneDepth);
 
 			// A missing shader still gets a pass, which logs an error and draws nothing.
-			var shader = spotLightShader != null || KeepEmptyShadersForTests
-				? spotLightShader
-				: Shader.Find(DefaultSpotLightShaderName);
-
-			var pointShader = pointLightShader != null || KeepEmptyShadersForTests
-				? pointLightShader
-				: Shader.Find(DefaultPointLightShaderName);
+			var shader = SpotLightShaderToUse();
+			var pointShader = PointLightShaderToUse();
 
 			// Only for light passes that draw: otherwise nothing is enqueued.
 			var lightBuffer = shader != null || pointShader != null
@@ -1299,7 +1378,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			_spotLightRenderPass = new FulumaSpotLightRenderPass(Store, shader, spotLightBufferSize, spotLightDescriptor,
 				IsUsing(FidelityFeatures.SpotLightLods), lightBuffer, useSceneDepth, clipBoxBufferSize, dynamicBufferCount,
-				gpuBufferType, pointLightBufferSize)
+				gpuBufferType, pointLightBufferSize, previous)
 			{
 				renderPassEvent = @event,
 				CompatibilityContext = _compatibilityContext,
@@ -1308,7 +1387,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 
 			_pointLightRenderPass = new FulumaPointLightRenderPass(Store, pointShader, pointLightBufferSize, pointLightDescriptor,
 				IsUsing(FidelityFeatures.PointLightLods), lightBuffer, useSceneDepth, spotLightBufferSize, clipBoxBufferSize,
-				dynamicBufferCount, gpuBufferType, lookupTableComputeShader, lookupTableRasterShader)
+				dynamicBufferCount, gpuBufferType, lookupTableComputeShader, lookupTableRasterShader, previousPoint)
 			{
 				renderPassEvent = @event,
 				CompatibilityContext = _compatibilityContext,
@@ -1474,11 +1553,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			largeLightScreenSize = ClampFinite(largeLightScreenSize, LightBufferScaling.MinLargeLightScreenSize, 1f,
 				LightBufferScaling.DefaultLargeLightScreenSize);
 
-			if ((uint)lightBufferLights > (uint)LightBufferLights.LargeOnly)
-				lightBufferLights = LightBufferLights.All;
-
-			if ((uint)lightBufferUpsample > (uint)LightBufferUpsample.Bilinear)
-				lightBufferUpsample = LightBufferUpsample.DepthAware;
+			lightBufferLights = Defined(lightBufferLights);
+			lightBufferUpsample = Defined(lightBufferUpsample);
 
 			lightBufferTiming = Defined(lightBufferTiming);
 
@@ -1533,12 +1609,24 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 #if UNITY_EDITOR
 		/// <summary>
 		/// Replaces <see cref="ScriptableRendererFeature"/>'s own <c>OnValidate</c> (same condition: a URP pipeline exists),
-		/// marking that <see cref="Create"/> runs from it.
+		/// which rebuilt the passes on every Inspector edit (about 2-3 ms, and as much again on the next frame): a change
+		/// that doesn't shape the passes (<see cref="FulumaRenderFeatureSettings.NeedsRebuild"/>) is applied to them as the
+		/// property setters do; others rebuild them, marking that <see cref="Create"/> runs from here.
 		/// </summary>
 		private void OnValidate()
 		{
 			if (RenderPipelineManager.currentPipeline is not UniversalRenderPipeline)
 				return;
+
+			SanitizeSettings();
+			var current = CaptureSettings();
+			if ((_spotLightRenderPass != null || _pointLightRenderPass != null)
+			    && FulumaRenderFeatureSettings.NeedsRebuild(_appliedSettings, current) == false)
+			{
+				ApplyInPlace(_appliedSettings, current);
+				_appliedSettings = current;
+				return;
+			}
 
 			_validating = true;
 			try
@@ -1549,6 +1637,129 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			{
 				_validating = false;
 			}
+		}
+
+		/// <summary>
+		/// The serialized settings as they are now (see <see cref="_appliedSettings"/>).
+		/// </summary>
+		private FulumaRenderFeatureSettings CaptureSettings() => new()
+		{
+			Store = overrideStore,
+			SpotLightDescriptor = spotLightDescriptor,
+			PointLightDescriptor = pointLightDescriptor,
+			SpotLightShader = spotLightShader,
+			PointLightShader = pointLightShader,
+			LightBufferShader = lightBufferShader,
+			LookupTableComputeShader = lookupTableComputeShader,
+			LookupTableRasterShader = lookupTableRasterShader,
+			Values = new FulumaRenderFeatureValues
+			{
+				Shape = new FulumaRenderFeatureShape
+				{
+					Captured = 1,
+					GpuBufferType = gpuBufferType,
+					Downsampled = LightBufferScaling.IsDownsampled(lightBufferScale) ? 1 : 0
+				},
+				Scattering = new FulumaRenderFeatureScattering
+				{
+					ScatteringPhase = scatteringPhase,
+					ScatteringAnisotropy = scatteringAnisotropy,
+					DistanceFalloff = distanceFalloff,
+					LampGlare = lampGlare,
+					LookupTableRows = lookupTableRows,
+					LookupTableAccuracy = lookupTableAccuracy,
+					LookupTableBaking = lookupTableBaking,
+					LookupTableReleaseDelay = lookupTableReleaseDelay,
+					LookupTableStrategy = lookupTableStrategy
+				},
+				FidelityFeatures = fidelityFeatures,
+				LightBufferScale = lightBufferScale,
+				LightBufferUpsample = lightBufferUpsample,
+				LightBufferLights = lightBufferLights,
+				LargeLightScreenSize = largeLightScreenSize,
+				LightIntensity = lightIntensity,
+				ClipBoxPieceLimit = clipBoxPieceLimit,
+				NearPlaneFadeDistance = nearPlaneFadeDistance,
+				MaxSpotLights = maxSpotLights,
+				MaxPointLights = maxPointLights,
+				LightBufferTiming = lightBufferTiming,
+				RenderPassEvent = @event,
+				CameraLayers = cameraLayers.value,
+				DynamicBufferCount = dynamicBufferCount
+			}
+		};
+
+		/// <summary>
+		/// Applies an Inspector edit that doesn't need new passes (the fields already hold the new values): each changed
+		/// group as its property setter does. Buffer sizes and the dynamic buffer count need nothing: they only size the
+		/// store's GPU copy when it is created, which a rebuild would reuse too.
+		/// </summary>
+		private void ApplyInPlace(in FulumaRenderFeatureSettings previous, in FulumaRenderFeatureSettings current)
+		{
+			if (previous.SpotLightShader != current.SpotLightShader || previous.PointLightShader != current.PointLightShader)
+				ApplyLightShaders();
+
+			if (previous.LightBufferShader != current.LightBufferShader)
+				ApplyLightBufferShader();
+
+			if (previous.LookupTableComputeShader != current.LookupTableComputeShader
+			    || previous.LookupTableRasterShader != current.LookupTableRasterShader)
+				_pointLightRenderPass?.SetLookupShaders(lookupTableComputeShader, lookupTableRasterShader);
+
+			var was = previous.Values;
+			var now = current.Values;
+			if (FulumaRenderFeatureSettings.Same(was, now))
+				return;
+
+			if (FulumaRenderFeatureSettings.Same(was.LightIntensity, now.LightIntensity) == false)
+			{
+				_spotLightRenderPass?.SetIntensity(lightIntensity);
+				_pointLightRenderPass?.SetIntensity(lightIntensity);
+			}
+
+			if (FulumaRenderFeatureSettings.Same(was.Scattering, now.Scattering) == false)
+				ApplyScattering();
+
+			var changedFeatures = was.FidelityFeatures ^ now.FidelityFeatures;
+			if (changedFeatures != FidelityFeatures.None)
+				ApplyFidelityFeatures(changedFeatures);
+
+			if (FulumaRenderFeatureSettings.Same(was.ClipBoxPieceLimit, now.ClipBoxPieceLimit) == false)
+			{
+				_spotLightRenderPass?.SetClipBoxes(IsUsing(FidelityFeatures.ClipBoxes), clipBoxPieceLimit);
+				_pointLightRenderPass?.SetClipBoxes(IsUsing(FidelityFeatures.ClipBoxes), clipBoxPieceLimit);
+			}
+
+			if (FulumaRenderFeatureSettings.Same(was.NearPlaneFadeDistance, now.NearPlaneFadeDistance) == false)
+			{
+				_spotLightRenderPass?.SetNearPlaneFade(IsUsing(FidelityFeatures.NearPlaneFade), nearPlaneFadeDistance);
+				_pointLightRenderPass?.SetNearPlaneFade(IsUsing(FidelityFeatures.NearPlaneFade), nearPlaneFadeDistance);
+			}
+
+			if (FulumaRenderFeatureSettings.Same(was.MaxSpotLights, now.MaxSpotLights) == false && _spotLightRenderPass != null)
+				_spotLightRenderPass.MaxVisibleLights = maxSpotLights;
+
+			if (FulumaRenderFeatureSettings.Same(was.MaxPointLights, now.MaxPointLights) == false && _pointLightRenderPass != null)
+				_pointLightRenderPass.MaxVisibleLights = maxPointLights;
+
+			// Both below full resolution (NeedsRebuild covers the other cases).
+			if (FulumaRenderFeatureSettings.Same(was.LightBufferScale, now.LightBufferScale) == false && _lightBufferPass != null)
+				_lightBufferPass.Scale = lightBufferScale;
+
+			if (FulumaRenderFeatureSettings.Same(was.LightBufferTiming, now.LightBufferTiming) == false && _lightBufferPass != null)
+				_lightBufferPass.Timing = lightBufferTiming;
+
+			if (FulumaRenderFeatureSettings.Same(was.LightBufferUpsample, now.LightBufferUpsample) == false)
+				LightBufferUpsample = lightBufferUpsample;
+
+			if (FulumaRenderFeatureSettings.Same(was.LightBufferLights, now.LightBufferLights) == false)
+				LightBufferLights = lightBufferLights;
+
+			if (FulumaRenderFeatureSettings.Same(was.LargeLightScreenSize, now.LargeLightScreenSize) == false)
+				LargeLightScreenSize = largeLightScreenSize;
+
+			if (FulumaRenderFeatureSettings.Same(was.RenderPassEvent, now.RenderPassEvent) == false)
+				RenderPassEvent = @event;
 		}
 #endif
 

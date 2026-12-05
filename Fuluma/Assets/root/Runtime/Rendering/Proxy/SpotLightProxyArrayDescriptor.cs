@@ -73,6 +73,32 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 		/// </summary>
 		internal void SetLods(SpotLightProxyDescriptor[] value) => lods = value;
 
+		/// <summary>
+		/// A hash of every LOD's values (<see cref="ProxyLodsKey"/>): a rebuilt render pass reuses its predecessor's proxy
+		/// mesh only while it matches, so an edited asset is built again.
+		/// </summary>
+		internal int ContentHash()
+		{
+			var hash = new HashCode();
+			hash.Add(lods.Length);
+			foreach (var lod in lods)
+			{
+				if (lod == null)
+				{
+					hash.Add(-1);
+					continue;
+				}
+
+				hash.Add(lod.ScreenSize);
+				hash.Add(lod.Quality);
+				hash.Add(lod.BandResolutions.Length);
+				foreach (var resolution in lod.BandResolutions)
+					hash.Add(resolution);
+			}
+
+			return hash.ToHashCode();
+		}
+
 		private int CountBands()
 		{
 			var count = 0;

@@ -659,7 +659,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		}
 
 		/// <summary>
-		/// Shades these lights in a downsampled light buffer until <see cref="Dispose"/> (recreates the feature's pass).
+		/// Shades these lights in a downsampled light buffer until <see cref="Dispose"/> (applied to the feature's passes).
 		/// </summary>
 		public void UseLightBufferLights(LightBufferLights lights, float largeScreenSize = LightBufferScaling.DefaultLargeLightScreenSize)
 		{
@@ -675,7 +675,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 		}
 
 		/// <summary>
-		/// Upscales a downsampled light buffer this way until <see cref="Dispose"/> (recreates the feature's pass).
+		/// Upscales a downsampled light buffer this way until <see cref="Dispose"/> (applied to the feature's passes).
 		/// </summary>
 		public void UseLightBufferUpsample(LightBufferUpsample upsample)
 		{

@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1] - 2026-12-05
+
+### Added
+
+- `FulumaRenderFeature.ReleaseUnusedProxyLods()`: frees every cached spot light proxy LOD no render pass draws with
+  (the LODs of descriptors or LOD sets no longer assigned).
+
+### Changed
+
+- Inspector edits of the render feature rebuild its passes only for settings that shape them (see below), as the
+  property setters do. Every other setting is applied to the existing passes: dragging such a field no longer
+  rebuilds the passes every frame. Buffer sizes and the dynamic buffer count apply when the store's GPU copy is next
+  created, as before.
+- Light Buffer Lights, Light Buffer Upsample, Large Light Screen Size, Scene Depth, Spot Light LODs, Point Light LODs
+  and the shaders (spot, point, light buffer, lookup table bakes) no longer rebuild the passes, from the Inspector or
+  from their setters: they apply to the existing passes from the next frame (a shader swaps into the existing
+  materials; the proxy meshes always hold every LOD, and the LOD flags pick all of them or LOD0). Only the store, the
+  proxy descriptors, GPU Buffer Type and a light buffer scale moving to or from full resolution still rebuild them (and
+  a shader assigned to a pass that had none).
+- A pass rebuild reuses the replaced passes' proxy meshes when they come from the same source (the built-in LODs, or
+  the same unchanged descriptor asset, at the same LOD count), skipping the spot proxy fit: most of a rebuild's time.
+- Spot light proxy LODs are cached by their band resolutions: a LOD built once (built-in or from any descriptor) is
+  copied instead of generated and fitted again (the built-in set: 0.3 ms to 8 µs).
+
 ## [0.4.0] - 2026-12-04
 
 ### Added
@@ -469,6 +493,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   support compute shaders and structured buffers in vertex shaders: verified on Direct3D 11 and 12 and on Vulkan
   (Mali-G52, Mali-G77); OpenGL ES 3.x isn't supported yet (Mali's drivers have no vertex-stage structured buffers).
 
+[0.4.1]: https://github.com/Saesentsessis/Fuluma/releases/tag/0.4.1
 [0.4.0]: https://github.com/Saesentsessis/Fuluma/releases/tag/0.4.0
 [0.3.1]: https://github.com/Saesentsessis/Fuluma/releases/tag/0.3.1
 [0.3.0]: https://github.com/Saesentsessis/Fuluma/releases/tag/0.3.0

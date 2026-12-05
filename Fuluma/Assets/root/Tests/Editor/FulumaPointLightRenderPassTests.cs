@@ -390,14 +390,25 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			}
 		}
 
+		/// <summary>
+		/// Without LODs the pass draws LOD0 only, but its mesh holds every LOD, so turning them on builds nothing.
+		/// </summary>
 		[Test]
-		public void Pass_WithoutLods_BuildsOneLod()
+		public void Pass_WithoutLods_DrawsLod0_AndTurnsLodsOnInPlace()
 		{
 			var pass = new FulumaPointLightRenderPass(_store, _shader, useLods: false);
 			try
 			{
+				var mesh = pass.ProxyMesh;
 				Assert.AreEqual(1, pass.LodCount);
-				Assert.AreEqual(1, pass.ProxyMesh.subMeshCount);
+				Assert.AreEqual(3, mesh.subMeshCount, "The built-in set's three LODs are built either way.");
+
+				pass.SetLods(true);
+				Assert.AreEqual(3, pass.LodCount);
+				Assert.AreSame(mesh, pass.ProxyMesh);
+
+				pass.SetLods(false);
+				Assert.AreEqual(1, pass.LodCount);
 			}
 			finally
 			{
