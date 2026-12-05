@@ -872,7 +872,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		}
 
 		[Test]
-		public void Pass_WithoutLodsAndDownsampled_BuildsOneLod_AndLeavesNothingBehind()
+		public void Pass_WithoutLodsAndDownsampled_DrawsLod0_AndLeavesNothingBehind()
 		{
 			var lightBufferShader = Shader.Find(DownsampledLightBuffer.ShaderName);
 			Assert.IsNotNull(lightBufferShader, $"Shader '{DownsampledLightBuffer.ShaderName}' not found.");
@@ -886,7 +886,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var pass = new FulumaSpotLightRenderPass(_store, _shader, useLods: false, lightBuffer: lightBuffer);
 			Assert.AreEqual(LightBufferUpsample.Bilinear, lightBuffer.Upsample);
 			Assert.AreEqual(1, pass.LodCount);
-			Assert.AreEqual(1, pass.ProxyMesh.subMeshCount);
+			Assert.AreEqual(3, pass.ProxyMesh.subMeshCount, "The built-in set's three LODs are built either way (SetLods).");
 			Assert.AreEqual(0.125f, lightBuffer.Scale);
 			Assert.IsFalse(pass.UsesDepthInputAttachment, "The downsampled buffer reads its own low-resolution depth.");
 			pass.Dispose();

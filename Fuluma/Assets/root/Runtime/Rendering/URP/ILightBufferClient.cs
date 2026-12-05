@@ -26,6 +26,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 	/// </summary>
 	internal interface ILightBufferClient
 	{
+		/// <summary>
+		/// The buffer's <see cref="FulumaLightBufferPass.Lights"/> changed: which lights the pass draws at full resolution,
+		/// and so the scene depth those draws read, follow from the next frame.
+		/// </summary>
+		void OnLightBufferLightsChanged();
+
 #if FULUMA_RENDER_GRAPH
 		/// <summary>
 		/// Prepares this camera for the pass's draws, once per camera whichever pass asks first (culling, keywords,

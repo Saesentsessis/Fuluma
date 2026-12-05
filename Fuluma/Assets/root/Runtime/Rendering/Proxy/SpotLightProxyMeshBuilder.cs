@@ -93,8 +93,24 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 					screenSizes[lod] = math.min(screenSizes[lod], screenSizes[lod - 1]);
 			}
 
+			var bandCounts = new int[count];
+			var bandTotal = 0;
+			for (var lod = 0; lod < count; lod++)
+			{
+				bandCounts[lod] = data.GetBandResolutions(lod).Length;
+				bandTotal += bandCounts[lod];
+			}
+
+			var bands = new int[bandTotal];
+			for (int lod = 0, offset = 0; lod < count; lod++)
+			{
+				var lodBands = data.GetBandResolutions(lod);
+				for (var i = 0; i < lodBands.Length; i++)
+					bands[offset++] = lodBands[i];
+			}
+
 			var mesh = CreateMesh(data, 0, shapes);
-			return new SpotLightProxyLods(mesh, shapes, screenSizes, qualities);
+			return new SpotLightProxyLods(mesh, shapes, screenSizes, qualities, bands, bandCounts);
 		}
 
 		/// <summary>
@@ -156,24 +172,31 @@ namespace Saesentsessis.Fuluma.Rendering.Proxy
 					var lod = firstLod + i;
 					var lodVertices = vertices.GetSubArray(vertexOffset, vertexCounts[i]);
 					var lodIndices = indices.GetSubArray(indexOffset, indexCounts[i]);
-					Describe(data, lod, out var cone, out var cap);
+					var bands = data.GetBandResolutions(lod);
 
-					// Only the cone's triangles are kept: its vertices are the apex and the rim ring, which the cap writes
-					// again (proxy layout: apex, then the cap's vertices, its band 0 doubling as the cone's ring).
-					MeshGenerator.GenerateHollowConeMeshData(in cone, lodVertices.Slice(0, cone.VertexCount),
-						lodIndices.Slice(0, cone.IndexCount));
-					MeshGenerator.GenerateHollowHalfSphereMeshData(in cap, lodVertices.Slice(1), lodIndices.Slice(cone.IndexCount),
-						baseVertexIndex: 1);
-
-					new SpotLightProxyLodJob
+					// A LOD depends only on its bands: one built before is copied (the fit is nearly all of a build).
+					if (SpotLightProxyLodCache.TryCopy(bands, lodVertices, lodIndices, out shapes[i]) == false)
 					{
-						Vertices = lodVertices,
-						Bands = data.GetBandResolutions(lod),
-						Indices = lodIndices,
-						CapIndexStart = coneIndexCounts[i],
-						Shape = shape
-					}.Run();
-					shapes[i] = shape.Value;
+						Describe(data, lod, out var cone, out var cap);
+
+						// Only the cone's triangles are kept: its vertices are the apex and the rim ring, which the cap writes
+						// again (proxy layout: apex, then the cap's vertices, its band 0 doubling as the cone's ring).
+						MeshGenerator.GenerateHollowConeMeshData(in cone, lodVertices.Slice(0, cone.VertexCount),
+							lodIndices.Slice(0, cone.IndexCount));
+						MeshGenerator.GenerateHollowHalfSphereMeshData(in cap, lodVertices.Slice(1), lodIndices.Slice(cone.IndexCount),
+							baseVertexIndex: 1);
+
+						new SpotLightProxyLodJob
+						{
+							Vertices = lodVertices,
+							Bands = bands,
+							Indices = lodIndices,
+							CapIndexStart = coneIndexCounts[i],
+							Shape = shape
+						}.Run();
+						shapes[i] = shape.Value;
+						SpotLightProxyLodCache.Add(bands, lodVertices, lodIndices, shapes[i]);
+					}
 
 					meshData.SetSubMesh(i, new SubMeshDescriptor(indexOffset, indexCounts[i])
 					{
