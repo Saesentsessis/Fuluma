@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.2] - 2026-12-08
+
+### Changed
+
+- Requires `com.saesentsessis.unity-collections-specialized` **0.4.0** (was 0.3.1), which renamed its namespace and
+  assembly from `Unity.Collections.Specialized` to `Saesentsessis.Collections`. Nothing changes in Fuluma's own API;
+  projects that use that package directly follow its migration note.
+
+### Fixed
+
+- Lights could stop drawing after the lookup table changed a second time while the game runs (Lookup Table Rows or
+  its other table settings): point lights, and spot lights with a light profile, stayed dark until some other change
+  rebaked the table. The passes kept the previous table's texture bound when the new table happened to be at the
+  version number the previous one was bound at.
+- Every point light stopped drawing in the Editor after an asset was imported while the game ran (seen on Unity
+  6000.3, for example a screenshot tool saving its image into `Assets`), until the render feature's passes were
+  rebuilt. The import reset the light model and the two-color profile textures on the point lights' materials, which
+  their shader didn't declare as properties. Editor only: players import no assets.
+
 ## [0.4.1] - 2026-12-05
 
 ### Added
@@ -493,6 +512,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   support compute shaders and structured buffers in vertex shaders: verified on Direct3D 11 and 12 and on Vulkan
   (Mali-G52, Mali-G77); OpenGL ES 3.x isn't supported yet (Mali's drivers have no vertex-stage structured buffers).
 
+[0.4.2]: https://github.com/Saesentsessis/Fuluma/releases/tag/0.4.2
 [0.4.1]: https://github.com/Saesentsessis/Fuluma/releases/tag/0.4.1
 [0.4.0]: https://github.com/Saesentsessis/Fuluma/releases/tag/0.4.0
 [0.3.1]: https://github.com/Saesentsessis/Fuluma/releases/tag/0.3.1

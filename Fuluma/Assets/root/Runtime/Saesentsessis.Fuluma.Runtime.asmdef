@@ -2,7 +2,7 @@
     "name": "Saesentsessis.Fuluma.Runtime",
     "rootNamespace": "",
     "references": [
-        "Unity.Collections.Specialized",
+        "Saesentsessis.Collections",
         "Unity.RenderPipelines.Universal.Runtime",
         "Unity.RenderPipelines.Core.Runtime",
         "Unity.Collections",

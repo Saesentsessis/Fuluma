@@ -72,6 +72,8 @@ namespace Saesentsessis.Fuluma.Tests
 		private Camera _firstCamera;
 		private Camera _secondCamera;
 		private Texture2D _readback;
+		private FidelityFeatures _fidelityBefore;
+		private bool _fidelityReplaced;
 
 		[UnitySetUp]
 		public IEnumerator SetUp()
@@ -112,6 +114,11 @@ namespace Saesentsessis.Fuluma.Tests
 				_store.Remove(light);
 
 			_lights.Clear();
+			if (_fidelityReplaced)
+			{
+				_feature.FidelityFeatures = _fidelityBefore;
+				_fidelityReplaced = false;
+			}
 
 			foreach (var obj in _created)
 			{
@@ -290,6 +297,68 @@ namespace Saesentsessis.Fuluma.Tests
 			AssertDark(nextFrame.LeftGreen, nextFrame.LeftBlue, "The next frame's poll picks the change up", nextFrame);
 			AssertLit(nextFrame.RightGreen, "The Editor Only light is untouched", nextFrame);
 		}
+
+#if UNITY_EDITOR
+		/// <summary>
+		/// An asset imported while the game runs (a screenshot tool imports its image after every capture) resets the
+		/// passes' runtime materials, and only what a shader declares in its Properties block survives. The point shader
+		/// read three values it didn't declare (the light model, the colored table, the profile colors), set once: in 0.4.1
+		/// every point light stayed dark after the first import, until the passes were rebuilt. An unprofiled light on the
+		/// left and a light with a two-color profile on the right must draw the same before and after.
+		/// <para>Play mode only: an import in Edit mode doesn't reset the materials.</para>
+		/// </summary>
+		[UnityTest]
+		public IEnumerator PointLights_AfterAnAssetImport_KeepDrawing()
+		{
+			// The feature's defaults (lookup table, profiles and profile colors on), whatever the renderer asset saved.
+			_fidelityBefore = _feature.FidelityFeatures;
+			_fidelityReplaced = true;
+			_feature.FidelityFeatures = FulumaRenderFeature.DefaultFidelityFeatures;
+
+			var profile = ScriptableObject.CreateInstance<Rendering.Lookup.LightProfile>();
+			_created.Add(profile);
+			profile.ColorMode = Rendering.Lookup.LightProfileColorMode.TwoColorGradient;
+			profile.CoreColor = new Color(1f, 0.45f, 0.1f);
+			profile.EdgeColor = new Color(0.15f, 0.4f, 1f);
+
+			_lights.Add(_store.AddPointLight(new float3(-2f, 0f, 6f), PointLight(new Color32(255, 255, 255, 255))));
+			var profiled = _store.AddPointLight(new float3(2f, 0f, 6f), PointLight(new Color32(255, 255, 255, 255)));
+			_lights.Add(profiled);
+			Assert.IsTrue(_store.SetProfile(profiled, profile));
+
+			// The lookup tables bake during the first frames.
+			var before = default(Picture);
+			for (var frame = 0; frame < 60 && (before.Left > 1.0 && before.Right > 1.0) == false; frame++)
+			{
+				yield return null;
+				before = Render(_firstCamera);
+			}
+
+			Assert.AreEqual(0, before.BadPixels);
+			AssertLit(before.Left, "The unprofiled light draws before the import", before);
+			AssertLit(before.Right, "The two-color light draws before the import", before);
+
+			var path = $"Assets/FulumaImportProbe_{System.Guid.NewGuid():N}.png";
+			var image = new Texture2D(4, 4);
+			_created.Add(image);
+			try
+			{
+				System.IO.File.WriteAllBytes(path, image.EncodeToPNG());
+				UnityEditor.AssetDatabase.ImportAsset(path, UnityEditor.ImportAssetOptions.ForceSynchronousImport);
+
+				yield return null;
+				var after = Render(_firstCamera);
+				Debug.Log($"ASSET IMPORT before: {before}; after: {after}");
+				Assert.AreEqual(0, after.BadPixels);
+				AssertSame(before.Left, after.Left, "The unprofiled light after the import");
+				AssertSame(before.Right, after.Right, "The two-color light after the import");
+			}
+			finally
+			{
+				UnityEditor.AssetDatabase.DeleteAsset(path);
+			}
+		}
+#endif
 
 		private Camera CreateCamera(string name)
 		{

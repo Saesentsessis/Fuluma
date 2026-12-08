@@ -4,7 +4,7 @@
     "references": [
         "Saesentsessis.Fuluma.Runtime",
         "Saesentsessis.Shaders.Stripping.Editor",
-        "Unity.Collections.Specialized",
+        "Saesentsessis.Collections",
         "Unity.Mathematics",
         "Unity.RenderPipelines.Universal.Runtime",
         "Unity.RenderPipelines.Core.Runtime"

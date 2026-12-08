@@ -2,7 +2,7 @@ using System;
 using Saesentsessis.Fuluma.Core;
 using Saesentsessis.Fuluma.Core.Lifecycle;
 using Saesentsessis.Fuluma.Data;
-using Unity.Collections.Specialized;
+using Saesentsessis.Collections;
 using UnityEngine;
 using UnityEngine.Serialization;
 

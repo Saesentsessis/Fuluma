@@ -2,7 +2,7 @@ using System;
 using Saesentsessis.Fuluma.Data;
 using Saesentsessis.Rendering.Buffers;
 using Unity.Collections;
-using Unity.Collections.Specialized;
+using Saesentsessis.Collections;
 using Unity.Mathematics;
 
 namespace Saesentsessis.Fuluma.Core.Pools

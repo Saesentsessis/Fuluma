@@ -642,7 +642,7 @@ As a practical floor, Fuluma is profiled on a budget phone with a Mali-G51 GPU (
 - [`com.unity.burst`](https://docs.unity3d.com/Packages/com.unity.burst@latest) **1.8.25** or newer
 - [`com.unity.collections`](https://docs.unity3d.com/Packages/com.unity.collections@latest) **2.6.2** or newer
 - [`com.unity.mathematics`](https://docs.unity3d.com/Packages/com.unity.mathematics@latest) **1.3.3** or newer
-- [`com.saesentsessis.unity-collections-specialized`](https://github.com/Saesentsessis/Unity-Collections-Specialized) **0.3.1** or newer
+- [`com.saesentsessis.unity-collections-specialized`](https://github.com/Saesentsessis/Unity-Collections-Specialized) **0.4.0** or newer
 - [`com.saesentsessis.unity-meshgen`](https://github.com/Saesentsessis/Unity-MeshGen) **0.3.0** or newer
 - [`com.saesentsessis.unity-shaderworks`](https://github.com/Saesentsessis/unity-shaderworks) **0.2.1** or newer
 
@@ -681,7 +681,7 @@ Unity MeshGen and ShaderWorks).
 ### Method 2: Unity package installer
 
 1. Download the latest `.unitypackage` from [GitHub Releases page](https://github.com/Saesentsessis/Fuluma/releases).
-   - _Direct Link:_ [Fuluma-Installer.unitypackage](https://github.com/Saesentsessis/Fuluma/releases/download/0.4.1/Fuluma-Installer.unitypackage)
+   - _Direct Link:_ [Fuluma-Installer.unitypackage](https://github.com/Saesentsessis/Fuluma/releases/download/0.4.2/Fuluma-Installer.unitypackage)
 2. Import the downloaded package into your Unity project.
 3. The installer will automatically configure OpenUPM in your `manifest.json` file and install the package dependencies.
 
@@ -704,7 +704,7 @@ Git dependencies of a git package are not resolved by Unity, so add the three de
 way:
 
 ```
-https://github.com/Saesentsessis/Unity-Collections-Specialized.git?path=Unity-Collections-Specialized/Assets/root#0.3.1
+https://github.com/Saesentsessis/Unity-Collections-Specialized.git?path=Unity-Collections-Specialized/Assets/root#0.4.0
 ```
 
 ```

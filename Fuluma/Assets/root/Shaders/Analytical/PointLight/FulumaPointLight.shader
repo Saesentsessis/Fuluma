@@ -35,6 +35,12 @@ Shader "Hidden/Fuluma/Analytical/PointLight"
         _FulumaPointChordScale("Chord Table Addressing", Vector) = (1, 0, 1, 0)
         // The closed form's Henyey-Greenstein constants (FulumaPointLightRenderPass.ClosedFormPhase): a, b, m, kappa.
         _FulumaPhase("Phase Constants", Vector) = (1, 1, 0, 1)
+        // Set once by FulumaPointLightRenderPass, not per camera, so declared: an asset import while the game runs resets
+        // every undeclared value of the passes' materials (Unity 6000.3; every point light drew black until the passes were
+        // rebuilt). The light model (ApplyModelKeywords), the colored table and the profiles' two colors (ApplyLookupTable).
+        _FulumaPointLightModel("Light Model", Vector) = (0, 0, 0, 0)
+        [NoScaleOffset] _FulumaPointColoredTable("Colored Table", 2DArray) = "" {}
+        [NoScaleOffset] _FulumaPointProfileColors("Profile Colors", 2D) = "black" {}
     }
 
     SubShader

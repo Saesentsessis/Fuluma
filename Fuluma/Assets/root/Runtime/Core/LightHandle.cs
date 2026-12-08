@@ -1,6 +1,6 @@
 using System;
 using System.Runtime.InteropServices;
-using Unity.Collections.Specialized;
+using Saesentsessis.Collections;
 
 namespace Saesentsessis.Fuluma.Core
 {

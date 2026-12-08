@@ -9,7 +9,7 @@ using Saesentsessis.Fuluma.Rendering.Components;
 using Saesentsessis.Fuluma.Rendering.Lookup;
 using Saesentsessis.Fuluma.Utils;
 using Unity.Collections;
-using Unity.Collections.Specialized;
+using Saesentsessis.Collections;
 using Unity.Jobs;
 using Unity.Mathematics;
 #if UNITY_6000_5_OR_NEWER

@@ -2,7 +2,7 @@ using Saesentsessis.Fuluma.Core;
 using Saesentsessis.Fuluma.Data;
 using Saesentsessis.Fuluma.Utils;
 using Unity.Collections.LowLevel.Unsafe;
-using Unity.Collections.Specialized;
+using Saesentsessis.Collections;
 using Unity.Mathematics;
 using UnityEditor;
 #if UNITY_6000_5_OR_NEWER

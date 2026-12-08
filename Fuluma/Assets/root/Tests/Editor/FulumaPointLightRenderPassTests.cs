@@ -1028,6 +1028,30 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.Greater(math.abs(Total(scene.RenderLightContribution()) - reference), reference * 0.05, "g 0.9 should change the picture.");
 		}
 
+		// A table's LayoutVersion counts within that table only. Switching to a fresh table that is at the version the
+		// previous one was bound at must still rebind: 0.4.1 kept the previous table's texture, destroyed once nothing held
+		// that table, and no light drew until some other change rebaked. Row counts no other test uses, so every switch
+		// goes to a table created for it.
+		[Test]
+		public void Render_LookupTable_SwitchingToFreshTablesRepeatedly_KeepsDrawing()
+		{
+			using var scene = new RenderScene(1, Size);
+			scene.SetCamera(Vector3.zero, Vector3.forward);
+			scene.UseScattering(ScatteringPhase.HenyeyGreenstein, 0.6f, DistanceFalloff.RangeScaled, LampGlare.None);
+			scene.UsePointLightLookupTable(128, LookupTableBaking.Cpu);
+			scene.AddPointLight(new Vector3(0f, 0f, 7f), RenderScene.DefaultTestPointLight());
+
+			var reference = Total(scene.RenderLightContribution());
+			Assert.Greater(reference, 0.0);
+
+			foreach (var rows in new[] { 97, 98, 99, 100, 101 })
+			{
+				scene.Feature.LookupTableRows = rows;
+				var total = Total(scene.RenderLightContribution());
+				Assert.AreEqual(reference, total, reference * 0.02, $"{rows} rows");
+			}
+		}
+
 		[Test]
 		public void Render_LookupTable_Resolution_IsClamped()
 		{
