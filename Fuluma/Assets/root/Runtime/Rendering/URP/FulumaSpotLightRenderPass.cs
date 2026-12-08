@@ -626,7 +626,11 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// </summary>
 		private Unity.Collections.NativeList<short> _remap;
 		private Unity.Collections.NativeList<BoundKey> _boundKeys;
-		private int _remapLayout = -1;
+		// A table's LayoutVersion only counts within that table: UnboundLayout after the drawn tables change, since a new
+		// table may be at the version the old one was bound at.
+		private const int UnboundLayout = int.MinValue;
+
+		private int _remapLayout = UnboundLayout;
 		private bool _remapStale = true;
 		private bool _remapChanged = true;
 
@@ -685,7 +689,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// colored table layout the profile rows were written for.
 		/// </summary>
 		private bool _drawsGradients;
-		private int _coloredLayout = -1;
+		private int _coloredLayout = UnboundLayout;
 
 		/// <summary>
 		/// Whether profiled lights draw (some profile is set and the table has a texture), as of the prepared camera.
@@ -1201,6 +1205,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_innerTableKey = new LookupSliceKey(UnityObjectId.None, phase == ScatteringPhase.HenyeyGreenstein ? anisotropy : 0f, falloff,
 				glare);
 			_innerTableLayout = -1;
+			_remapLayout = UnboundLayout;
+			_coloredLayout = UnboundLayout;
 			_holderVersion++;
 		}
 
@@ -1385,6 +1391,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			}
 
 			_innerTableLayout = -1;
+			_remapLayout = UnboundLayout;
+			_coloredLayout = UnboundLayout;
 			_holderVersion++;
 		}
 
@@ -1414,6 +1422,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_nextColoredTable = null;
 			_nextChordTableSettled = false;
 			_innerTableLayout = -1;
+			// The holders still bind the old tables' textures, destroyed once nothing holds those tables.
+			_remapLayout = UnboundLayout;
+			_coloredLayout = UnboundLayout;
 			_remapStale = true;
 		}
 

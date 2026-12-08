@@ -544,8 +544,12 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 		/// Per profile slot, the slice key it last drew with (<see cref="UpdateProfileClasses"/>).
 		/// </summary>
 		private Unity.Collections.NativeList<BoundKey> _boundKeys;
-		private int _remapChordLayout = -1;
-		private int _remapColoredLayout = -1;
+		// A table's LayoutVersion only counts within that table: UnboundLayout after the drawn tables change, since a new
+		// table may be at the version the old one was bound at.
+		private const int UnboundLayout = int.MinValue;
+
+		private int _remapChordLayout = UnboundLayout;
+		private int _remapColoredLayout = UnboundLayout;
 		private bool _remapStale = true;
 
 		/// <summary>
@@ -1956,6 +1960,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			LookupTableRegistry.Release(_coloredTable);
 			_chordTable = null;
 			_coloredTable = null;
+			_remapChordLayout = UnboundLayout;
+			_remapColoredLayout = UnboundLayout;
 			_tableReady = false;
 			_remapStale = true;
 			ApplyModelKeywords(_material);
@@ -1977,6 +1983,8 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			{
 				_chordTable = LookupTableRegistry.Acquire(chordKey);
 				_coloredTable = LookupTableRegistry.Acquire(coloredKey);
+				_remapChordLayout = UnboundLayout;
+				_remapColoredLayout = UnboundLayout;
 				_remapStale = true;
 				return;
 			}
@@ -2014,6 +2022,9 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 			_nextChordTable = null;
 			_nextColoredTable = null;
 			_nextTablesSettled = false;
+			// The holders still bind the old tables' textures, destroyed once nothing holds those tables.
+			_remapChordLayout = UnboundLayout;
+			_remapColoredLayout = UnboundLayout;
 			_remapStale = true;
 			ApplyModelKeywords(_material);
 			ApplyModelKeywords(_lowResolutionMaterial);

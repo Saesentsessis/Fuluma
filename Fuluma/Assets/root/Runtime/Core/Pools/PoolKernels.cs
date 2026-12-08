@@ -1,6 +1,6 @@
 using Saesentsessis.Fuluma.Data;
 using Unity.Burst;
-using Unity.Collections.Specialized;
+using Saesentsessis.Collections;
 using Unity.Mathematics;
 
 namespace Saesentsessis.Fuluma.Core.Pools

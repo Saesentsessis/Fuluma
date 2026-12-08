@@ -2,7 +2,7 @@ using System;
 using Saesentsessis.Fuluma.Rendering.Lookup;
 using Saesentsessis.Fuluma.Utils;
 using Unity.Collections;
-using Unity.Collections.Specialized;
+using Saesentsessis.Collections;
 using Unity.Mathematics;
 using UnityEngine;
 

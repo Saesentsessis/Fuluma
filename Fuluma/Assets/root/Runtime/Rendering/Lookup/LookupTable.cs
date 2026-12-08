@@ -2,7 +2,7 @@ using System;
 using System.Diagnostics;
 using Saesentsessis.Fuluma.Profiling;
 using Unity.Collections;
-using Unity.Collections.Specialized;
+using Saesentsessis.Collections;
 using Unity.Mathematics;
 using UnityEngine;
 using Unity.Collections.LowLevel.Unsafe;

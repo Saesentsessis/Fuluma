@@ -1,7 +1,7 @@
 using Saesentsessis.Fuluma.Data;
 using Unity.Burst;
 using Unity.Collections;
-using Unity.Collections.Specialized;
+using Saesentsessis.Collections;
 using Unity.Jobs;
 using Unity.Mathematics;
 
