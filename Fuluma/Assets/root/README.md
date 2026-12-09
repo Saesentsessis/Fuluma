@@ -681,7 +681,7 @@ Unity MeshGen and ShaderWorks).
 ### Method 2: Unity package installer
 
 1. Download the latest `.unitypackage` from [GitHub Releases page](https://github.com/Saesentsessis/Fuluma/releases).
-   - _Direct Link:_ [Fuluma-Installer.unitypackage](https://github.com/Saesentsessis/Fuluma/releases/download/0.4.2/Fuluma-Installer.unitypackage)
+   - _Direct Link:_ [Fuluma-Installer.unitypackage](https://github.com/Saesentsessis/Fuluma/releases/download/0.4.3/Fuluma-Installer.unitypackage)
 2. Import the downloaded package into your Unity project.
 3. The installer will automatically configure OpenUPM in your `manifest.json` file and install the package dependencies.
 

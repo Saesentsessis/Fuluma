@@ -625,7 +625,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			var boxCount = storeBoxes.IsCreated ? storeBoxes.Length : 0;
 
 			EnsureRows(ref _boxRemap, math.max(boxCount, 1));
-			EnsureRows(ref _boxTable, capacity * SpotLightRecords.BoxRows);
+			EnsureRows(ref _boxTable, math.max(capacity, 1) * SpotLightRecords.BoxRows);
 			if (_boxStats.IsCreated == false)
 				_boxStats = new NativeArray<int>(3, Allocator.Persistent);
 

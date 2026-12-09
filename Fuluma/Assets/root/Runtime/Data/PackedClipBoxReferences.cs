@@ -8,7 +8,7 @@ namespace Saesentsessis.Fuluma.Data
 	/// <summary>
 	/// GPU form of a light's clip box references: up to <see cref="Count"/> 16-bit references into its store's box array.
 	/// Each reference is the box index (15 bits) plus its <see cref="ClipBoxRole"/> in the top bit; <see cref="None"/>
-	/// marks an unused slot. Slot <c>i</c> is the 16 bits starting at bit <c>16·(i &amp; 1)</c> of
+	/// (0) marks an unused slot, so a zeroed struct has no references. Slot <c>i</c> is the 16 bits starting at bit <c>16·(i &amp; 1)</c> of
 	/// <see cref="Slots01"/> (i &lt; 2) or <see cref="Slots23"/>. Used slots always come first.
 	/// </summary>
 	[StructLayout(LayoutKind.Sequential, Size = Size)]
@@ -25,14 +25,22 @@ namespace Saesentsessis.Fuluma.Data
 		public const int Count = 4;
 
 		/// <summary>
-		/// An unused slot. Box index 0x7FFF is never handed out, so this can't collide with a real reference.
+		/// An unused slot: <see cref="EmptyBoxIndex"/> in the keep role. No box is ever handed that index, so this can't
+		/// collide with a real reference; and a shader reading the box of an unused slot (compilers may load it before the
+		/// branch that skips it) reads the store's reserved empty box, inside its buffer.
 		/// </summary>
-		public const ushort None = 0xFFFF;
+		public const ushort None = 0;
 
 		/// <summary>
-		/// Highest box index a reference can hold (indices are 0 to this, inclusive).
+		/// Box index reserved for the store's empty box (all zeros, on the CPU and in every GPU copy), which unused slots
+		/// point at. Real boxes start at 1.
 		/// </summary>
-		public const int MaxBoxIndex = 0x7FFE;
+		public const int EmptyBoxIndex = 0;
+
+		/// <summary>
+		/// Highest box index a reference can hold (real boxes are 1 to this, inclusive).
+		/// </summary>
+		public const int MaxBoxIndex = 0x7FFF;
 
 		/// <summary>
 		/// Role bit of a reference: set for <see cref="ClipBoxRole.Subtract"/>.
@@ -41,20 +49,20 @@ namespace Saesentsessis.Fuluma.Data
 		internal const int IndexMask = 0x7FFF;
 
 		/// <summary>
-		/// No references: the light is not clipped.
+		/// No references: the light is not clipped. All zeros, like <c>default</c>.
 		/// </summary>
-		public static PackedClipBoxReferences Empty => new() { Slots01 = uint.MaxValue, Slots23 = uint.MaxValue };
+		public static PackedClipBoxReferences Empty => default;
 
 		/// <summary>
 		/// Encodes one reference: the box index plus the role bit.
 		/// </summary>
-		/// <exception cref="ArgumentOutOfRangeException"><paramref name="boxIndex"/> is negative or above
-		/// <see cref="MaxBoxIndex"/>.</exception>
+		/// <exception cref="ArgumentOutOfRangeException"><paramref name="boxIndex"/> is <see cref="EmptyBoxIndex"/>
+		/// (reserved), negative or above <see cref="MaxBoxIndex"/>.</exception>
 		[MethodImpl(MethodImplOptions.AggressiveInlining)]
 		public static ushort Encode(int boxIndex, ClipBoxRole role)
 		{
-			if ((uint)boxIndex > MaxBoxIndex)
-				throw new ArgumentOutOfRangeException(nameof(boxIndex), boxIndex, $"Box indices go up to {MaxBoxIndex}.");
+			if (boxIndex <= EmptyBoxIndex || boxIndex > MaxBoxIndex)
+				throw new ArgumentOutOfRangeException(nameof(boxIndex), boxIndex, $"Box indices go from 1 to {MaxBoxIndex}.");
 
 			return (ushort)(boxIndex | (role == ClipBoxRole.Subtract ? SubtractBit : 0));
 		}

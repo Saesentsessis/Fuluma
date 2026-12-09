@@ -24,6 +24,11 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		private const uint SubtractBit = PackedClipBoxReferences.SubtractBit;
 
 		/// <summary>
+		/// Two unused slots in one 32-bit word.
+		/// </summary>
+		private const uint NoReferences = NoReference | (NoReference << 16);
+
+		/// <summary>
 		/// Records gathered for the camera's visible lights.
 		/// </summary>
 		public int LightCount;
@@ -34,7 +39,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		[ReadOnly] public NativeArray<uint4> StoreBoxes;
 
 		/// <summary>
-		/// Boxes the table holds.
+		/// Boxes the table holds, the empty box in row 0 included (at least 1).
 		/// </summary>
 		public int Capacity;
 
@@ -48,7 +53,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		public NativeArray<uint4> Table;
 
 		/// <summary>
-		/// Skipped lights, boxes in the table, distinct boxes the gathered lights reference.
+		/// Skipped lights, boxes in the table (the empty box included), distinct boxes the gathered lights reference.
 		/// </summary>
 		public NativeArray<int> Stats;
 
@@ -102,7 +107,12 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 			for (var box = 0; box < Remap.Length; box++)
 				Remap[box] = -1;
 
-			var used = 0;
+			// Table box 0 is the empty box (zeros), like the store's reserved box: unused slots (None, 0) point at it, so a
+			// shader reading an unused slot's box stays inside the table.
+			for (var r = 0; r < PointLightRecords.BoxRows; r++)
+				Table[r] = uint4.zero;
+
+			var used = 1;
 			var needed = 0;
 			var skipped = 0;
 			var storeBoxCount = StoreBoxes.Length / PointLightRecords.BoxRows;
@@ -112,7 +122,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 				var row = PointLightRecords.Row(light);
 				// The references are the data row's zw; its xy (the light data) stay as they are.
 				var data = Records[row + PointLightRecords.DataRow];
-				if (data.z == uint.MaxValue && data.w == uint.MaxValue)
+				if (data.z == NoReferences && data.w == NoReferences)
 					continue;
 
 				var fits = true;
@@ -130,7 +140,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 				transform.w = 0u;
 				Records[row] = transform;
 				data = Records[row + PointLightRecords.DataRow];
-				Records[row + PointLightRecords.DataRow] = new uint4(data.xy, uint.MaxValue, uint.MaxValue);
+				Records[row + PointLightRecords.DataRow] = new uint4(data.xy, NoReferences, NoReferences);
 				skipped++;
 			}
 

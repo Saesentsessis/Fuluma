@@ -304,11 +304,13 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.IsTrue(_mirror.ClipBoxes.FromRing, "A store with dynamic boxes uploads them through the ring.");
 			_mirror.CompleteUploads();
 
-			var boxes = Read<PackedClipBoxData>(_mirror.ClipBoxes.Buffer, 2);
-			Assert.IsTrue(boxes[0].Contains(new Unity.Mathematics.float3(1f, 1.5f, 2.5f)), "The static box is copied too.");
-			Assert.IsFalse(boxes[0].Contains(new Unity.Mathematics.float3(1f, 2.5f, 0f)));
-			Assert.IsTrue(boxes[1].Contains(new Unity.Mathematics.float3(0f, 6.5f, 0f)), "The dynamic box follows its transform.");
-			Assert.IsFalse(boxes[1].Contains(new Unity.Mathematics.float3(0f, 0f, 0f)));
+			// Index 0 is the store's reserved empty box; the two boxes follow it.
+			var boxes = Read<PackedClipBoxData>(_mirror.ClipBoxes.Buffer, 3);
+			Assert.AreEqual(default(PackedClipBoxData), boxes[0], "The reserved empty box is copied too.");
+			Assert.IsTrue(boxes[1].Contains(new Unity.Mathematics.float3(1f, 1.5f, 2.5f)), "The static box is copied too.");
+			Assert.IsFalse(boxes[1].Contains(new Unity.Mathematics.float3(1f, 2.5f, 0f)));
+			Assert.IsTrue(boxes[2].Contains(new Unity.Mathematics.float3(0f, 6.5f, 0f)), "The dynamic box follows its transform.");
+			Assert.IsFalse(boxes[2].Contains(new Unity.Mathematics.float3(0f, 0f, 0f)));
 
 			var buffer = _mirror.ClipBoxes.Buffer;
 			_mirror.Upload(); // same frame: the ring must not advance
@@ -332,7 +334,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			_mirror.CompleteUploads();
 
 			Assert.IsFalse(_mirror.ClipBoxes.FromRing, "Static boxes only: back to SetData.");
-			Assert.IsTrue(Read<PackedClipBoxData>(_mirror.ClipBoxes.Buffer, 1)[0].Contains(new Unity.Mathematics.float3(3.5f, 0f, 0f)));
+			Assert.IsTrue(Read<PackedClipBoxData>(_mirror.ClipBoxes.Buffer, 2)[1].Contains(new Unity.Mathematics.float3(3.5f, 0f, 0f)));
 		}
 
 		[Test]

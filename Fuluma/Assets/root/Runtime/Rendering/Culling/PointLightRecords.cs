@@ -29,9 +29,15 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 		public const int RowBytes = 16;
 
 		/// <summary>
-		/// Boxes one table window holds (341 for 16 KB, 1365 for 64 KB): the shader declares this many rows' worth.
+		/// Boxes one table window holds (341 for 16 KB, 1365 for 64 KB), the empty box in table box 0 included: the shader
+		/// declares this many rows' worth.
 		/// </summary>
 		public static int BoxCapacity(int windowRows) => windowRows / BoxRows;
+
+		/// <summary>
+		/// Distinct boxes a camera's visible lights can use (340 for 16 KB, 1364 for 64 KB): the table less its empty box.
+		/// </summary>
+		public static int ClipBoxLimit(int windowRows) => BoxCapacity(windowRows) - 1;
 
 		/// <summary>
 		/// The first record row of the light at <paramref name="compactIndex"/> in the draw layout.

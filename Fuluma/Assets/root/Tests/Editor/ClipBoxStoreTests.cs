@@ -257,6 +257,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			{
 				var handle = _store.AddClipBox(PlacementAt(float3.zero), ClipBoxData.Default);
 				Assert.LessOrEqual(handle.Slot.Index, PackedClipBoxReferences.MaxBoxIndex);
+				Assert.AreNotEqual(PackedClipBoxReferences.EmptyBoxIndex, handle.Slot.Index, "A box got the reserved index.");
 			}
 
 			Assert.AreEqual(32767, _store.ClipBoxCount);
@@ -281,7 +282,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.AreEqual(set[0], read[0]);
 			Assert.AreEqual(set[1], read[1]);
 
-			// GPU form: index in the low 15 bits, subtract in the top bit, unused slots 0xFFFF.
+			// GPU form: index in the low 15 bits, subtract in the top bit, unused slots 0 (the reserved empty box).
 			var packed = _store.GetSpotLightClipBoxReferences(LightTransformMode.Dynamic)[0];
 			Assert.AreEqual((ushort)keep.Slot.Index, packed[0]);
 			Assert.AreEqual((ushort)(subtract.Slot.Index | 0x8000), packed[1]);
@@ -471,7 +472,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			_store.ClearClipBoxes();
 
 			Assert.AreEqual(0, _store.ClipBoxCount);
-			Assert.AreEqual(0, _store.ClipBoxIndexCount, "No indices are in use after a clear.");
+			Assert.AreEqual(1, _store.ClipBoxIndexCount, "Only the reserved empty box's index is in use after a clear.");
 			foreach (var handle in old)
 				Assert.IsFalse(_store.Contains(handle), "A box from before the clear.");
 
@@ -523,8 +524,9 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 						Assert.AreEqual(b == c, boxes[indices[b]].Contains(centers[c]), $"Box {b} (index {indices[b]}) and the center of box {c}.");
 				}
 
-				// Indices without a live box hold a box that contains nothing.
-				for (var index = 0; index < _store.ClipBoxIndexCount; index++)
+				// Indices without a live box hold a box that contains nothing (the reserved empty box at 0 stays zeros).
+				Assert.AreEqual(default(PackedClipBoxData), boxes[PackedClipBoxReferences.EmptyBoxIndex], "The reserved empty box.");
+				for (var index = 1; index < _store.ClipBoxIndexCount; index++)
 				{
 					if (indices.Contains(index))
 						continue;
@@ -537,7 +539,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			}
 
 			TestContext.WriteLine($"Indices after the clear: {string.Join(", ", indices)}");
-			Assert.AreNotEqual(0, indices[0],
+			Assert.AreNotEqual(1, indices[0],
 				"The setup no longer makes the first box after the clear skip indices: this test doesn't reach the holes any more.");
 
 			// Lights reference the new boxes like any others (packed with the new indices).
@@ -579,7 +581,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		{
 			var a = _store.AddClipBox(PlacementAt(float3.zero), ClipBoxData.Default);
 			var b = _store.AddClipBox(PlacementAt(float3.zero), ClipBoxData.Default);
-			Assert.AreEqual(new BufferRange(0, 2), _store.ConsumeClipBoxDirtyRange());
+			// The reserved empty box at index 0 is dirty from the store's allocation, boxes a and b follow it.
+			Assert.AreEqual(new BufferRange(0, 3), _store.ConsumeClipBoxDirtyRange());
 			Assert.IsTrue(_store.ConsumeClipBoxDirtyRange().IsEmpty);
 
 			_store.SetClipBoxShape(b, ClipBoxData.Default);
@@ -635,6 +638,8 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			Assert.AreEqual(ClipBoxRole.Subtract, role);
 			Assert.IsFalse(PackedClipBoxReferences.TryDecode(references[3], out _, out _));
 			Assert.Throws<ArgumentOutOfRangeException>(() => PackedClipBoxReferences.Encode(PackedClipBoxReferences.MaxBoxIndex + 1, ClipBoxRole.Keep));
+			Assert.Throws<ArgumentOutOfRangeException>(() => PackedClipBoxReferences.Encode(PackedClipBoxReferences.EmptyBoxIndex, ClipBoxRole.Keep),
+				"The reserved empty box can't be referenced.");
 
 			Assert.IsTrue(references.RemoveBox(PackedClipBoxReferences.MaxBoxIndex));
 			Assert.AreEqual(2, references.UsedCount);

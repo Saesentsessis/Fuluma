@@ -4,6 +4,7 @@ using NUnit.Framework;
 using Saesentsessis.Fuluma.Core;
 using Saesentsessis.Fuluma.Data;
 using Saesentsessis.Fuluma.Profiling;
+using Saesentsessis.Fuluma.Rendering.Culling;
 using Saesentsessis.Fuluma.Rendering.URP;
 using Saesentsessis.Fuluma.Tests.Editor.Utils;
 using Saesentsessis.Rendering.Capabilities;
@@ -151,7 +152,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		}
 
 		/// <summary>
-		/// More distinct clip boxes than one table holds (341 with 16 KB windows): the lights whose boxes don't fit are
+		/// More distinct clip boxes than one table holds (340 with 16 KB windows, the empty box aside): the lights whose boxes don't fit are
 		/// skipped and counted, with one warning; the rest draw.
 		/// </summary>
 		[Test]
@@ -160,7 +161,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			RequireBothBufferTypes();
 
 			const int lights = 400;
-			var capacity = GpuCapabilities.MinimumConstantWindowBytes / 16 / 3;
+			var capacity = SpotLightRecords.ClipBoxLimit(GpuCapabilities.MinimumConstantWindowBytes / SpotLightRecords.RowBytes);
 
 			LogAssert.Expect(LogType.Warning, new Regex($"{lights - capacity} fake spot lights were not drawn.*{capacity} distinct clip boxes"));
 			var glow = Render(GpuBufferType.Constant, true, scene =>

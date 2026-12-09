@@ -758,12 +758,18 @@ namespace Saesentsessis.Fuluma.Tests.Editor.Utils
 
 			try
 			{
+				// Each render is a frame for the lights, as in Render: without it removals made after a frame's upload never
+				// flush (Time.frameCount stays put in a test), and every run draws the previous runs' lights too.
+				LightGpuMirror.ForgetFrameGuardsForTests();
 				_camera.Render(); // warm-up: uploads, pipeline state, shader variants
 				SyncGpu();
 
 				var stopwatch = Stopwatch.StartNew();
 				for (var i = 0; i < frames; i++)
+				{
+					LightGpuMirror.ForgetFrameGuardsForTests();
 					_camera.Render();
+				}
 				SyncGpu();
 				stopwatch.Stop();
 

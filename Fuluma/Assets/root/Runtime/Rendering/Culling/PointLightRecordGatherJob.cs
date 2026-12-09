@@ -50,7 +50,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 				var index = (int)Indices[i];
 				var dynamic = slot >= SlotsPerPool;
 				var references = dynamic ? DynamicReferences : StaticReferences;
-				var packed = index < references.Length ? references[index] : new uint2(uint.MaxValue, uint.MaxValue);
+				var packed = index < references.Length ? references[index] : default; // no references: None (0) in every slot
 				var light = dynamic ? DynamicLights[index] : StaticLights[index];
 
 				var row = PointLightRecords.Row(i);
