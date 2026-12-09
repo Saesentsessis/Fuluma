@@ -27,7 +27,7 @@ for another, for example a room that keeps its own lamp in and cuts out a neighb
 
 > [!WARNING]
 > **Box limit with constant buffers** (the render feature's GPU Buffer Type Constant, or Auto on OpenGL ES 3, OpenGL
-> Core and WebGL): the lights a camera sees can use at most 341 distinct boxes, or 1,365 on devices that bind 64 KB
+> Core and WebGL): the lights a camera sees can use at most 340 distinct boxes, or 1,364 on devices that bind 64 KB
 > constant buffers. Lights whose boxes don't fit are not drawn (never drawn without their boxes), and a warning is
 > logged once. Share boxes between lights to stay far below it: one Keep box per room for all of its lamps, one Subtract
 > box per pillar. See [GPU Buffer Type](FulumaRenderFeature.md#properties).

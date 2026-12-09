@@ -56,7 +56,7 @@ uint _FulumaVisibleOffset;
 
 #if defined(FULUMA_CLIPPING)
 // The store's clip boxes, by box index, and this draw's pool's per-light references (index-aligned with
-// _FulumaPointLights; 0xFFFF slots for a light without boxes).
+// _FulumaPointLights; 0 in every slot for a light without boxes).
 StructuredBuffer<FulumaPackedClipBox> _FulumaClipBoxes;
 StructuredBuffer<uint2> _FulumaPointClipBoxReferences;
 #endif
@@ -66,7 +66,7 @@ StructuredBuffer<uint2> _FulumaPointClipBoxReferences;
 // Loader
 
 // The instance's light: its packed transform and data, and its clip box references (four 16-bit slots: 15-bit box index +
-// Subtract bit, 0xFFFF unused).
+// Subtract bit, 0 unused).
 void FulumaLoadDrawPointLight(uint instanceID, out FulumaPackedPointTransformData transform,
     out FulumaPackedPointLightData data, out uint2 clipBoxReferences)
 {
@@ -90,7 +90,7 @@ void FulumaLoadDrawPointLight(uint instanceID, out FulumaPackedPointTransformDat
 #if defined(FULUMA_CLIPPING)
     clipBoxReferences = _FulumaPointClipBoxReferences[lightIndex];
 #else
-    clipBoxReferences = uint2(0xFFFFFFFFu, 0xFFFFFFFFu);
+    clipBoxReferences = uint2(0u, 0u);
 #endif
 #endif
 }

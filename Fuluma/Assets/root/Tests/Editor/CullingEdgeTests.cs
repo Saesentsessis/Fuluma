@@ -61,7 +61,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			};
 
 			for (var i = 0; i < roles.Length; i++)
-				references[i] = PackedClipBoxReferences.Encode((salt * 7 + i) % 1000, roles[i]);
+				references[i] = PackedClipBoxReferences.Encode(1 + (salt * 7 + i) % 1000, roles[i]);
 
 			return references;
 		}
@@ -603,7 +603,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 			var checkedCombinations = 0;
 			for (var count = 0; count <= PackedClipBoxReferences.Count; count++)
 			for (var roles = 0; roles < 1 << count; roles++)
-			foreach (var firstIndex in new[] { 0, 1, 77, PackedClipBoxReferences.MaxBoxIndex - 3 })
+			foreach (var firstIndex in new[] { 1, 2, 77, PackedClipBoxReferences.MaxBoxIndex - 3 })
 			{
 				var references = PackedClipBoxReferences.Empty;
 				var subtracts = 0;
@@ -1042,20 +1042,22 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 		[Test]
 		public void ClipBoxTable_SharesBoxes_AndSkipsOnlyLightsThatDontFit([Values(false, true)] bool pointLights)
 		{
-			const int capacity = 3;
-			const int storeBoxCount = 6;
+			// Three real boxes plus the empty box in table box 0.
+			const int capacity = 4;
+			const int storeBoxCount = 7;
 
-			// Store boxes: three rows each, recognizable.
+			// Store boxes: three rows each, recognizable; store box 0 is the store's empty box (zeros).
 			var storeBoxes = new NativeArray<uint4>(storeBoxCount * 3, Allocator.TempJob);
-			for (var b = 0; b < storeBoxCount; b++)
+			for (var b = 1; b < storeBoxCount; b++)
 			for (var r = 0; r < 3; r++)
 				storeBoxes[b * 3 + r] = new uint4((uint)(1000 + b * 10 + r), 1u, 2u, 3u);
 
+			// Box n below is store box n + 1 and, once in the table, table box n + 1 (the first-use order is 1, 2, 3).
 			static PackedClipBoxReferences References(params (int box, ClipBoxRole role)[] boxes)
 			{
 				var references = PackedClipBoxReferences.Empty;
 				for (var i = 0; i < boxes.Length; i++)
-					references[i] = boxes[i].box == 99 ? (ushort)99 : PackedClipBoxReferences.Encode(boxes[i].box, boxes[i].role);
+					references[i] = boxes[i].box == 99 ? (ushort)99 : PackedClipBoxReferences.Encode(boxes[i].box + 1, boxes[i].role);
 				return references;
 			}
 
@@ -1151,13 +1153,15 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 					}.Run();
 				}
 
-				// The table: boxes 0, 1 and 2 in the order they were first used.
-				for (var entry = 0; entry < capacity; entry++)
+				// The table: the empty box, then store boxes 1, 2 and 3 in the order they were first used.
+				for (var r = 0; r < 3; r++)
+					Assert.AreEqual(uint4.zero, table[r], $"Table entry 0 (the empty box), row {r}.");
+				for (var entry = 1; entry < capacity; entry++)
 				for (var r = 0; r < 3; r++)
 					Assert.AreEqual(storeBoxes[entry * 3 + r], table[entry * 3 + r], $"Table entry {entry}, row {r}.");
 
-				Assert.AreEqual(3, stats[SpotLightClipBoxTableJob.UsedBoxesStat], "Boxes in the table.");
-				Assert.AreEqual(5, stats[SpotLightClipBoxTableJob.NeededBoxesStat], "Boxes the visible lights use (0 to 4).");
+				Assert.AreEqual(4, stats[SpotLightClipBoxTableJob.UsedBoxesStat], "Boxes in the table, the empty box included.");
+				Assert.AreEqual(5, stats[SpotLightClipBoxTableJob.NeededBoxesStat], "Boxes the visible lights use (1 to 5).");
 				Assert.AreEqual(3, stats[SpotLightClipBoxTableJob.SkippedLightsStat], "Lights skipped.");
 				Assert.AreEqual(SpotLightClipBoxTableJob.UsedBoxesStat, PointLightClipBoxTableJob.UsedBoxesStat, "Both jobs report alike.");
 				Assert.AreEqual(SpotLightClipBoxTableJob.NeededBoxesStat, PointLightClipBoxTableJob.NeededBoxesStat);

@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using Saesentsessis.Fuluma.Data;
 using Saesentsessis.Rendering.Buffers;
 using Unity.Collections;
@@ -13,17 +14,23 @@ namespace Saesentsessis.Fuluma.Core.Pools
 	/// while its box lives; removed boxes leave holes that later boxes reuse.
 	/// </summary>
 	/// <remarks>
-	/// The per-index lists (<see cref="Boxes"/>, <see cref="Shapes"/>, <see cref="Placements"/>,
+	/// Index <see cref="ReservedIndex"/> holds the store's empty box from creation on (all zeros, never handed out,
+	/// removed or written): unused reference slots point at it, so a GPU read of an unused slot stays inside the buffer
+	/// and reads zeros. The per-index lists (<see cref="Boxes"/>, <see cref="Shapes"/>, <see cref="Placements"/>,
 	/// <see cref="DynamicIndices"/>) grow to cover the highest index handed out. Dynamic boxes are also listed densely in
 	/// <see cref="DynamicBoxes"/>, which a <c>TransformAccessArray</c> in the store mirrors with the same swap-back.
 	/// </remarks>
 	internal struct ClipBoxArray : IDisposable
 	{
 		/// <summary>
-		/// Most boxes per store: a light's reference holds a 15-bit index, and index 0x7FFF is reserved for "none"
-		/// (with this many live boxes at most, the allocator never hands it out).
+		/// The reserved empty box's index (<see cref="PackedClipBoxReferences.EmptyBoxIndex"/>).
 		/// </summary>
-		public const int MaxBoxes = PackedClipBoxReferences.MaxBoxIndex + 1;
+		public const int ReservedIndex = PackedClipBoxReferences.EmptyBoxIndex;
+
+		/// <summary>
+		/// Most boxes per store: a light's reference holds a 15-bit index, and index 0 is the reserved empty box.
+		/// </summary>
+		public const int MaxBoxes = PackedClipBoxReferences.MaxBoxIndex;
 
 		public UnsafeSlotAllocator Allocator;
 
@@ -66,17 +73,19 @@ namespace Saesentsessis.Fuluma.Core.Pools
 			DynamicIndices = new NativeList<int>(initialCapacity, allocator);
 			DynamicBoxes = new NativeList<int>(allocator);
 			BoxesDirty = default;
+			ReserveEmptyBox();
 		}
 
 		public readonly bool IsCreated => Allocator.IsCreated;
 
 		/// <summary>
-		/// Live boxes.
+		/// Live boxes (the reserved empty box not included).
 		/// </summary>
-		public readonly int Count => Allocator.IsCreated ? Allocator.Length : 0;
+		public readonly int Count => Allocator.IsCreated ? Allocator.Length - 1 : 0;
 
 		/// <summary>
-		/// Length of the per-index lists: every live box index is below it. Read from <see cref="DynamicIndices"/>, which
+		/// Length of the per-index lists: every live box index is below it, and so is the reserved one (at least 1 once
+		/// created). Read from <see cref="DynamicIndices"/>, which
 		/// no job touches, so it stays readable while the dynamic box sync writes <see cref="Boxes"/>.
 		/// </summary>
 		public readonly int IndexCount => DynamicIndices.IsCreated ? DynamicIndices.Length : 0;
@@ -125,17 +134,22 @@ namespace Saesentsessis.Fuluma.Core.Pools
 
 			BoxesDirty.Mark(index);
 			slot = new StableIndexHandle(index, version);
+			CheckEmptyBox();
 			return index;
 		}
 
+		/// <summary>
+		/// Whether <paramref name="slot"/> is a live box's (never the reserved empty box's: a default handle points at it).
+		/// </summary>
 		public readonly bool IsValid(in StableIndexHandle slot)
-			=> Allocator.IsCreated && Allocator.IsValid(slot.Index, slot.Version);
+			=> slot.Index != ReservedIndex && Allocator.IsCreated && Allocator.IsValid(slot.Index, slot.Version);
 
 		/// <summary>
-		/// Whether a box lives at <paramref name="index"/> (false for a hole or an index past the allocator's range).
+		/// Whether a box lives at <paramref name="index"/> (false for a hole, the reserved empty box or an index past the
+		/// allocator's range).
 		/// </summary>
 		public readonly unsafe bool IsAlive(int index)
-			=> (uint)index < (uint)Allocator.Capacity && Allocator.IndicesPtr[index] < Allocator.Length;
+			=> index != ReservedIndex && (uint)index < (uint)Allocator.Capacity && Allocator.IndicesPtr[index] < Allocator.Length;
 
 		public readonly bool IsDynamic(int index) => DynamicIndices[index] >= 0;
 
@@ -172,6 +186,7 @@ namespace Saesentsessis.Fuluma.Core.Pools
 			DynamicIndices[index] = -1;
 			Boxes[index] = PackedClipBoxData.Empty;
 			BoxesDirty.Mark(index);
+			CheckEmptyBox();
 			return true;
 		}
 
@@ -180,6 +195,7 @@ namespace Saesentsessis.Fuluma.Core.Pools
 		/// </summary>
 		public void Set(int index, in ClipBoxData shape, in float4x4 placement, in PackedClipBoxData packed)
 		{
+			CheckNotReserved(index);
 			Boxes[index] = packed;
 			Shapes[index] = shape;
 			Placements[index] = placement;
@@ -187,7 +203,7 @@ namespace Saesentsessis.Fuluma.Core.Pools
 		}
 
 		/// <summary>
-		/// Removes every box. Previously issued slots fail validation afterwards.
+		/// Removes every box (the reserved empty box stays). Previously issued slots fail validation afterwards.
 		/// </summary>
 		public void Clear()
 		{
@@ -201,6 +217,58 @@ namespace Saesentsessis.Fuluma.Core.Pools
 			DynamicIndices.Clear();
 			DynamicBoxes.Clear();
 			BoxesDirty.Reset();
+			ReserveEmptyBox();
+		}
+
+		/// <summary>
+		/// Takes index <see cref="ReservedIndex"/> for the empty box: zeros in every per-index list (a static box at the
+		/// origin with no shape, so nothing re-packs it) and dirty, so the GPU copies get it with their first upload.
+		/// </summary>
+		/// <remarks>The allocator hands out the ID at its first dense position, which holds ID 0 from creation on: the
+		/// reserved ID is never released, so a release's swap-back never moves it.</remarks>
+		private void ReserveEmptyBox()
+		{
+			var index = Allocator.Allocate(out _);
+			CheckReservedIndex(index);
+
+			Boxes.Add(default);
+			Shapes.Add(default);
+			Placements.Add(default);
+			DynamicIndices.Add(-1);
+			BoxesDirty.Mark(index);
+			CheckEmptyBox();
+		}
+
+		[Conditional("ENABLE_UNITY_COLLECTIONS_CHECKS"), Conditional("UNITY_EDITOR")]
+		private static void CheckReservedIndex(int index)
+		{
+			if (index != ReservedIndex)
+				throw new InvalidOperationException($"The empty clip box got index {index}, expected {ReservedIndex}.");
+		}
+
+		[Conditional("ENABLE_UNITY_COLLECTIONS_CHECKS"), Conditional("UNITY_EDITOR")]
+		private static void CheckNotReserved(int index)
+		{
+			if (index == ReservedIndex)
+				throw new InvalidOperationException("The reserved empty clip box can't be written.");
+		}
+
+		/// <summary>
+		/// Whether the reserved box is still the empty box: zeros, static, in the per-index lists.
+		/// </summary>
+		[Conditional("ENABLE_UNITY_COLLECTIONS_CHECKS"), Conditional("UNITY_EDITOR")]
+		private readonly unsafe void CheckEmptyBox()
+		{
+			if (Boxes.Length <= ReservedIndex || DynamicIndices[ReservedIndex] != -1)
+				throw new InvalidOperationException("The reserved empty clip box is missing or dynamic.");
+
+			var box = Boxes[ReservedIndex];
+			var words = (uint*)&box;
+			for (var i = 0; i < PackedClipBoxData.Size / sizeof(uint); i++)
+			{
+				if (words[i] != 0u)
+					throw new InvalidOperationException("The reserved empty clip box isn't all zeros.");
+			}
 		}
 
 		/// <summary>

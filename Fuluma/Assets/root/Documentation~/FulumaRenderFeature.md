@@ -104,7 +104,7 @@ The lookup table and profile flags:
 > |---|---|---|
 > | Lights per draw without clip boxes | 512 | 2,048 |
 > | Lights per draw with clip boxes | 341 | 1,365 |
-> | Distinct clip boxes a camera's visible lights can use | 341 | 1,365 |
+> | Distinct clip boxes a camera's visible lights can use | 340 | 1,364 |
 >
 > More lights than a draw holds just take more draws. Lights sharing boxes (a room's keep box for all its lights) count
 > each box once.

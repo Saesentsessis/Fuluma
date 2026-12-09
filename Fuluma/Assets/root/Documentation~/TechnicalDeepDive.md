@@ -153,7 +153,8 @@ binds a window of the records at an aligned offset and draws as many lights as f
 64 KB window is a shader variant, picked at runtime when the device binds that much.
 
 **Clip boxes.** Per camera, the boxes the visible lights reference are copied into a table of one window's size (341
-or 1,365 boxes) and the lights' references rewritten to table indices. A light whose boxes don't fit is skipped,
+or 1,365 boxes, the first of them an empty box that unused reference slots point at) and the lights' references
+rewritten to table indices. A light whose boxes don't fit is skipped,
 never drawn without them.
 
 **OpenGL ES 3.0.** The light buffer's shader has a second SubShader that reads texels one by one instead of with

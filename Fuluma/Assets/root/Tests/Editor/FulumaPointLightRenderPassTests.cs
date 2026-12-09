@@ -2036,7 +2036,7 @@ namespace Saesentsessis.Fuluma.Tests.Editor
 
 			Assert.AreEqual(400, visible);
 			Assert.AreEqual(400, needed);
-			Assert.AreEqual(400 - PointLightRecords.BoxCapacity(1024), skipped);
+			Assert.AreEqual(400 - PointLightRecords.ClipBoxLimit(1024), skipped);
 			Assert.Greater(Total(glow), 0.0, "The lights whose boxes fit still draw.");
 			Assert.AreEqual(0, glow.BadPixelCount);
 		}

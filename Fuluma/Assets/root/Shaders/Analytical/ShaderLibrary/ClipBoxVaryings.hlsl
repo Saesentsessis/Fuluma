@@ -36,17 +36,13 @@
 //   vector, and the box-space image of the view vector interpolates linearly (interpolated). The pixel rescales it.
 // - Orthographic: the direction is the camera's forward axis (flat, in box space); the origin, on the camera plane, is
 //   an affine function of the vertex position (interpolated).
-// No reference (0xFFFF): both terms 0, which the slab test reads as an unlimited box.
+// No reference (0): box 0, the store's empty box (zeros), gives both terms 0 in perspective (the orthographic direction
+// gets the minimum below); either way the slot's role marks it unused. Loaded like any box, without a branch: FXC
+// flattened the branch this function used to skip it with, and Metal then read out of range (Unity translates FXC's
+// output); a load that is always in range can't fault wherever it ends up.
 void FulumaClipBoxVaryings(uint reference, float3 cameraPosition, float3 viewVector, out float3 flatTerm,
     out float3 interpolatedTerm)
 {
-    flatTerm = 0.0;
-    interpolatedTerm = 0.0;
-
-    UNITY_BRANCH
-    if (reference == FULUMA_CLIP_BOX_NONE)
-        return;
-
     FulumaPackedClipBox box = FulumaLoadClipBox(reference & FULUMA_CLIP_BOX_INDEX_MASK);
     float3x3 toBox = float3x3(box.row0.xyz, box.row1.xyz, box.row2.xyz);
     float3 offset = float3(box.row0.w, box.row1.w, box.row2.w);

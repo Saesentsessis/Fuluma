@@ -2223,7 +2223,7 @@ namespace Saesentsessis.Fuluma.Rendering.URP
 				return;
 
 			Debug.LogWarning(StringUtils.PrependFulumaPrefix(string.Format(SkippedClipBoxLightsMessage,
-				_culler.SkippedClipBoxLights, SpotLightRecords.BoxCapacity(_constantWindows.WindowRows), _culler.NeededClipBoxes)));
+				_culler.SkippedClipBoxLights, SpotLightRecords.ClipBoxLimit(_constantWindows.WindowRows), _culler.NeededClipBoxes)));
 			_warnedSkippedClipBoxLights = true;
 		}
 

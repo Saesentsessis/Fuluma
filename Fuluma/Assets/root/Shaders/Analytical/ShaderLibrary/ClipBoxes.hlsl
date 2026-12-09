@@ -6,7 +6,9 @@
 // boxes. Along a view ray that region is a few intervals ("pieces"), each integrated like the whole ray used to be.
 //
 // Layouts must match Runtime/Data/PackedClipBoxData.cs (48 B: world-to-box rows mapping the box onto [-1, 1]^3) and
-// Runtime/Data/PackedClipBoxReferences.cs (8 B: four 16-bit references, 15-bit box index + Subtract bit, 0xFFFF unused).
+// Runtime/Data/PackedClipBoxReferences.cs (8 B: four 16-bit references, 15-bit box index + Subtract bit, 0 unused).
+// Box 0 is the store's reserved empty box (zeros; row 0 of the constant-buffer box table too): an unused slot's
+// reference is index 0, so reading its box stays inside the buffer even where the compiler loads it unconditionally.
 //
 // Kept light on registers on purpose: the four box intervals live in two float4 (no arrays), and the pieces are walked
 // breakpoint by breakpoint (FulumaClipNextBreakpoint, FulumaClipInside) and integrated as they close, instead of sorting
@@ -15,7 +17,7 @@
 
 #define FULUMA_CLIP_BOX_SLOTS 4
 #define FULUMA_MAX_CLIP_PIECES 5
-#define FULUMA_CLIP_BOX_NONE 0xFFFFu
+#define FULUMA_CLIP_BOX_NONE 0u
 #define FULUMA_CLIP_BOX_SUBTRACT 0x8000u
 #define FULUMA_CLIP_BOX_INDEX_MASK 0x7FFFu
 

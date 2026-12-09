@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.3] - 2026-12-10
+
+### Fixed
+
+- Metal (iOS, macOS): clipped lights in the general clip class (three clip boxes, or four) could make the GPU fault
+  ("GPU Address Fault", `kIOGPUCommandBufferCallbackErrorPageFault`) or the frame be rejected, depending on what the app
+  had allocated before. The shader compiler loaded the box of the light's unused reference slot without the check that
+  skipped it, and that slot pointed far past the clip box buffer. Direct3D reads zeros there, so it never showed on
+  Windows. Unused slots now point at an empty box every store keeps at index 0 (and the constant-buffer box table in
+  its first entry), so every read stays inside the buffer. Clip variants' vertex programs are a few instructions
+  shorter; nothing else changes in cost.
+
+### Changed
+
+- With constant buffers (OpenGL ES 3, WebGL, or GPU Buffer Type Constant), the lights a camera sees can use 340
+  distinct clip boxes (1,364 with 64 KB constant buffers), one fewer than before: the table's first entry is the empty
+  box.
+
 ## [0.4.2] - 2026-12-08
 
 ### Changed

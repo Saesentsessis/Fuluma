@@ -60,7 +60,7 @@ namespace Saesentsessis.Fuluma.Rendering.Culling
 					continue;
 
 				var references = dynamic ? DynamicReferences : StaticReferences;
-				var packed = index < references.Length ? references[index] : new uint2(uint.MaxValue, uint.MaxValue);
+				var packed = index < references.Length ? references[index] : default; // no references: None (0) in every slot
 				Records[row + 2] = new uint4(packed, 0u, 0u);
 			}
 		}
