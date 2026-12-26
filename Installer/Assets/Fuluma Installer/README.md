@@ -12,3 +12,6 @@ symbols) keeps the installer from editing this project's own manifest.
 
 The release workflow calls `Saesentsessis.Fuluma.Installer.PackageExporter.ExportPackage` through GameCI `unity-builder` to produce
 `Fuluma-Installer.unitypackage`. `commands/bump-version.ps1` keeps `Installer.Version` in step with `package.json`.
+
+The tests aren't in the exported package: they don't compile in a project without the Unity Test Framework, and the installer
+doesn't run in a project with compile errors.
